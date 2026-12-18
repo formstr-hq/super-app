@@ -43,16 +43,18 @@ export function KanbanSidebar({
         overflowY: "auto",
       }}
     >
-      <Button
-        variant="contained"
-        size="small"
-        startIcon={<Plus size={16} />}
-        onClick={onNew}
-        fullWidth
-        sx={{ mb: 1 }}
-      >
-        New Board
-      </Button>
+      {activeKey !== null && (
+        <Button
+          variant="contained"
+          size="small"
+          startIcon={<Plus size={16} />}
+          onClick={onNew}
+          fullWidth
+          sx={{ mb: 1 }}
+        >
+          New Board
+        </Button>
+      )}
 
       <SidebarRow
         label="All boards"

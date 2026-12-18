@@ -12,6 +12,7 @@ import { CalendarSidebar } from "../components/calendar/CalendarSidebar";
 import { EventDetailsDialog } from "../components/calendar/EventDetailsDialog";
 import { EventDialog } from "../components/calendar/EventDialog";
 import { InvitationsView } from "../components/calendar/InvitationsView";
+import { PublicEventsView } from "../components/calendar/PublicEventsView";
 import { MobileRailDrawer } from "../components/MobileRailDrawer";
 import { PageHeader } from "../components/PageHeader";
 import type { AppCalendarEvent, CalendarList } from "../lib/calendar/types";
@@ -46,9 +47,9 @@ export function CalendarPage() {
   );
   const fetchBookings = useBookingStore((s) => s.fetchAll);
 
-  const [view, setView] = useState<"calendar" | "invitations" | "bookings" | "availability">(
-    "calendar",
-  );
+  const [view, setView] = useState<
+    "calendar" | "invitations" | "bookings" | "availability" | "public"
+  >("calendar");
   const [viewMode, setViewMode] = useState<"month" | "list">("month");
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
   const [editEvent, setEditEvent] = useState<AppCalendarEvent | null>(null);
@@ -56,11 +57,10 @@ export function CalendarPage() {
   const [manageOpen, setManageOpen] = useState(false);
   const [editCalendar, setEditCalendar] = useState<CalendarList | null>(null);
   const [visibleCalendarIds, setVisibleCalendarIds] = useState<Set<string>>(new Set());
-  const [showAllPublic, setShowAllPublic] = useState(false);
 
   useEffect(() => {
-    fetchCalendars();
-  }, [fetchCalendars]);
+    if (pubkey) fetchCalendars();
+  }, [pubkey, fetchCalendars]);
   useEffect(() => {
     if (pubkey) fetchBookings();
   }, [pubkey, fetchBookings]);
@@ -69,19 +69,11 @@ export function CalendarPage() {
       setVisibleCalendarIds(new Set(calendars.map((c) => c.id)));
     }
   }, [calendars, visibleCalendarIds.size]);
-  // Fetch events independent of the viewed month: relays filter `since`/`until`
-  // on publish time, not the event's start, so a month-coupled window drops
-  // events created in a different month than they occur. We fetch the user's
-  // events broadly (+ private members once calendars load) and the views filter
-  // by date client-side. Month navigation is purely client-side. "Show all
-  // public" browses a recent window of public events instead.
+  // Relay time bounds apply to publication dates. Fetch the user's events once
+  // their calendars load and let month navigation filter by the event date.
   useEffect(() => {
-    if (!showAllPublic && !pubkey) return;
-    const opts = showAllPublic
-      ? { since: Math.floor((Date.now() - 1000 * 60 * 60 * 24 * 90) / 1000) }
-      : { authors: [pubkey!] };
-    fetchEvents(opts);
-  }, [fetchEvents, showAllPublic, pubkey, calendars.length]);
+    if (pubkey) fetchEvents({ authors: [pubkey] });
+  }, [fetchEvents, pubkey, calendars.length]);
 
   const year = selectedDate.getFullYear();
   const month = selectedDate.getMonth();
@@ -133,10 +125,12 @@ export function CalendarPage() {
         openEditCalendar(c);
         onNavigate();
       }}
-      showAllPublic={showAllPublic}
-      onToggleShowAllPublic={setShowAllPublic}
       pendingInvitations={pendingInvitations}
       view={view}
+      onOpenPublicEvents={() => {
+        setView("public");
+        onNavigate();
+      }}
       onOpenInvitations={() => {
         setView("invitations");
         onNavigate();
@@ -169,7 +163,13 @@ export function CalendarPage() {
           p: { xs: 2, sm: 3 },
         }}
       >
-        {view === "invitations" ? (
+        {view === "public" ? (
+          <PublicEventsView
+            key={pubkey ?? "guest"}
+            onBack={() => setView("calendar")}
+            currentUserPubkey={pubkey}
+          />
+        ) : view === "invitations" ? (
           <InvitationsView onBack={() => setView("calendar")} />
         ) : view === "bookings" ? (
           <BookingsView onBack={() => setView("calendar")} />
@@ -198,7 +198,6 @@ export function CalendarPage() {
               onPrev={() => setSelectedDate(new Date(year, month - 1, 1))}
               onNext={() => setSelectedDate(new Date(year, month + 1, 1))}
               onToday={() => setSelectedDate(new Date())}
-              onNewEvent={openCreate}
             />
 
             {error && (
@@ -209,7 +208,7 @@ export function CalendarPage() {
 
             {viewMode === "month" && (
               <CalendarMonthView
-                events={filteredEvents}
+                events={filteredEvents.filter((event) => event.isPrivate)}
                 year={year}
                 month={month}
                 calendars={calendars}
