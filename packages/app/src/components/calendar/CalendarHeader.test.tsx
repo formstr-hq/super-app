@@ -13,7 +13,6 @@ function setup(over = {}) {
     onPrev: vi.fn(),
     onNext: vi.fn(),
     onToday: vi.fn(),
-    onNewEvent: vi.fn(),
     ...over,
   };
   render(<CalendarHeader {...props} />);
@@ -34,12 +33,6 @@ describe("CalendarHeader", () => {
     expect(p.onPrev).toHaveBeenCalledOnce();
     expect(p.onNext).toHaveBeenCalledOnce();
     expect(p.onToday).toHaveBeenCalledOnce();
-  });
-
-  it("fires onNewEvent", () => {
-    const p = setup();
-    fireEvent.click(screen.getByRole("button", { name: /new event/i }));
-    expect(p.onNewEvent).toHaveBeenCalledOnce();
   });
 
   it("switches the view mode", () => {

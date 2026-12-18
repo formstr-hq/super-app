@@ -11,6 +11,7 @@ export interface DiscoveryOptions {
   authors?: string[];
   since?: number;
   until?: number;
+  limit?: number;
 }
 
 async function selfPubkey(): Promise<string | undefined> {
@@ -127,6 +128,7 @@ export async function fetchEventsForUser(options: DiscoveryOptions = {}): Promis
       ...(authors.length > 0 && { authors }),
       ...(options.since !== undefined && { since: options.since }),
       ...(options.until !== undefined && { until: options.until }),
+      ...(options.limit !== undefined && { limit: options.limit }),
     }),
   ]);
 

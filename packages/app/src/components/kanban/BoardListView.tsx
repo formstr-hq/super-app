@@ -1,6 +1,6 @@
 import type { KanbanBoard } from "@formstr/kanban-sdk";
-import { Box, Button, Skeleton, Typography } from "@mui/material";
-import { Plus, SquareKanban } from "lucide-react";
+import { Box, Skeleton, Typography } from "@mui/material";
+import { SquareKanban } from "lucide-react";
 
 import { boardKey } from "../../kanban/boardKey";
 import { EmptyState } from "../EmptyState";
@@ -13,7 +13,6 @@ interface BoardListViewProps {
   loading: boolean;
   loggedIn: boolean;
   onOpen: (board: KanbanBoard) => void;
-  onCreate: () => void;
   onSignIn: () => void;
 }
 
@@ -23,7 +22,6 @@ export function BoardListView({
   loading,
   loggedIn,
   onOpen,
-  onCreate,
   onSignIn,
 }: BoardListViewProps) {
   if (!loggedIn) {
@@ -54,29 +52,15 @@ export function BoardListView({
         icon={SquareKanban}
         title="No boards yet"
         description="A board holds columns and cards, and syncs with any NIP-100 client — including kanbanstr.com."
-        actionLabel="New board"
-        onAction={onCreate}
       />
     );
   }
 
   return (
     <Box sx={{ p: 3, overflowY: "auto" }}>
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          mb: 2,
-        }}
-      >
-        <Typography variant="subtitle1" fontWeight={600}>
-          Boards
-        </Typography>
-        <Button size="small" variant="contained" startIcon={<Plus size={14} />} onClick={onCreate}>
-          New board
-        </Button>
-      </Box>
+      <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
+        Boards
+      </Typography>
 
       <Box sx={{ display: "grid", gridTemplateColumns: GRID_COLUMNS, gap: 2 }}>
         {boards.map((board) => (

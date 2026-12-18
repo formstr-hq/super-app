@@ -10,12 +10,7 @@ const fetchCards = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock("../kanban/sdk", () => ({ kanbanSdk: {} }));
 
-// The board-list and board surfaces are covered by their own component tests;
-// this file is about the page's ownership gate around deletion.
 vi.mock("../components/kanban/BoardView", () => ({ BoardView: () => <div>board view</div> }));
-vi.mock("../components/kanban/BoardListView", () => ({
-  BoardListView: () => <div>board list</div>,
-}));
 vi.mock("../components/MobileRailDrawer", () => ({ MobileRailDrawer: () => null }));
 
 import { naddrForCoordinate } from "../kanban/boardKey";
@@ -45,10 +40,10 @@ function makeBoard(overrides: Partial<KanbanBoard> = {}): KanbanBoard {
   };
 }
 
-function renderAtBoard(board: KanbanBoard, pubkey: string | null, segment?: string) {
+function renderAtBoard(board: KanbanBoard | null, pubkey: string | null, segment?: string) {
   useAuthStore.setState({ pubkey, openAuthModal: vi.fn() } as never);
   useKanbanStore.setState({
-    boards: [board],
+    boards: board ? [board] : [],
     cardsByBoard: { [BOARD_KEY]: [] },
     isLoadingBoards: false,
     isLoadingCards: false,
@@ -70,6 +65,17 @@ function renderAtBoard(board: KanbanBoard, pubkey: string | null, segment?: stri
 
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
+
+describe("KanbanPage board creation", () => {
+  it.each([
+    { state: "empty", board: null },
+    { state: "populated", board: makeBoard() },
+  ])("opens the sole New board action on the $state list", ({ board }) => {
+    renderAtBoard(board, OWNER, "");
+    fireEvent.click(screen.getByRole("button", { name: /new board/i }));
+    expect(screen.getByRole("dialog", { name: /new board/i })).toBeInTheDocument();
+  });
+});
 
 describe("KanbanPage board routing", () => {
   it("opens the board an naddr segment points at", () => {

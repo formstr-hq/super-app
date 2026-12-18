@@ -102,7 +102,7 @@ function parseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
-const storedTheme = (localStorage.getItem("formstr:theme") as ThemeMode) ?? "light";
+const storedTheme: ThemeMode = localStorage.getItem("formstr:theme") === "dark" ? "dark" : "light";
 applyTheme(storedTheme);
 
 migrateAISettings();
