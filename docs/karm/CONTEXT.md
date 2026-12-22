@@ -1,0 +1,138 @@
+# Karm: project context
+
+_Read this first. It is the hand-off from the design and planning sessions (22 Dec 2026) and is meant
+to be the "Context" page of the **Build Karm** project once Karm can hold pages. Keep it current:
+when a decision changes, edit it here._
+
+---
+
+## 1. What Karm is
+
+One app for serious work: **docs, sheets, boards, files and conversations, shared by you, your team
+and your agents.** You describe the work in a sentence; your agent sets up the project, keeps it
+current, and you review and decide. Built on the existing Formstr apps (Pages, Sheets, Kanban,
+Calendar, Forms, Drive, Mail), which stay as the deep editors behind "Open in…".
+
+**Name:** Karm (कर्म, "work, action"). It was called "Karma" during design; the founder renamed it
+on 22 Dec so it reads as work rather than cosmic payback.
+
+Design, prototype and pitch: `formstr/marketing/karma-people/` (`CONCEPT.md`, `prototype/index.html`,
+`pitch/`), still under the old name. A different concept by another AI is in
+`formstr/marketing/karma/`.
+Don't mix them up and don't edit that folder.
+
+### Product direction from the founder (Abhay). Treat these as requirements.
+
+- Capture **all work**: solo, team and company. Not a social app; not retail.
+- **Serious office work**, not a flashy pitch, but **welcoming for newcomers**.
+- **The board is not the centre.** A project has docs, sheets, a board, files and its own
+  conversation. Keep the social layer (project conversations, DMs, team channels, personal groups),
+  just not as the sole purpose.
+- **Office apps are the UI for artifacts made by agents and people.** Agents do most of the work:
+  write research for me to read, draft budgets for me to review, move cards to track progress.
+  I can edit anything but shouldn't need to.
+- **Teammates and their agents** get the same boards, docs, sheets and access, in one share.
+  My agent and theirs talk to each other in the open.
+- **Don't replace the standalone apps**, at least initially. "Open in Pages/Sheets/Kanban" for depth.
+- Big companies: same app, more policy (see `formstr/ENTERPRISE-FLOW.md`: invisible keys, managed
+  recovery, admins can remove access but can't read keys).
+- **Build Karm using Karm.** The founder wants to talk to the agent (Claude Code) from inside the
+  app, and to ship a **desktop app** that includes everything the home node needs, released on
+  GitHub.
+
+## 2. Architecture decisions so far
+
+- **Repo:** `formstr-hq/super-app`. Karm is the evolution of `packages/app`. Reuse its CI/deploy.
+- **Agent protocol: ACP (Agent Client Protocol), unchanged.** We do not invent a Nostr ACP.
+  Nostr is only a transport. Any ACP agent works: Claude Code via
+  `@zed-industries/claude-agent-acp` (renamed from `claude-code-acp`), opencode (`opencode acp`),
+  Gemini (`gemini --experimental-acp`).
+- **Transport:** `packages/transport` (`@formstr/nostr-transport`). A reliable, encrypted, two-way
+  byte stream between two npubs over relays: ephemeral kind 20050 (NIP-44), optional kind 21059
+  gift wrap. It knows nothing about ACP. Details in `packages/transport/DESIGN.md`.
+- **Home node:** `packages/home-node`. A daemon on the user's machine. It holds its own key,
+  allowlists device npubs, starts one ACP agent per connection in a working folder and pipes bytes,
+  and has an admin page on localhost. It keeps code, credentials and the model on the machine.
+- **Relay reliability:** public relays drop ephemeral events and rate-limit (on 22 Dec: damus 503,
+  `relay.formstr.app` 429). Plan: **embed a tiny relay in the home node** (WebSocket; only kinds
+  20050/21059; only the node and allowlisted devices; no storage; optional NIP-42). The app lists it
+  first (`ws://localhost:<port>`) with `relay.formstr.app` as fallback. No transport changes.
+- **Desktop app:** **Tauri 2** (Formstr already ships Pages with Tauri, see
+  `nostr-docs/src-tauri`) with the home node as a **sidecar built with `bun build --compile`**.
+  Verified 22 Dec: the Claude ACP adapter runs under bun (answered in 4.7s). The desktop app
+  connects to its own home node on localhost, so no relay or HTTPS problems locally.
+- **Files on disk (desktop mode):** mirror each project to a folder (e.g.
+  `~/Karm/<project>/`): pages as `.md`, sheets as `.csv`, the board as markdown, plus
+  `CONTEXT.md`. Any agent or editor can read the project without Formstr tools. Opt-in per project,
+  because these are plaintext copies of encrypted data.
+- **Agent acting on Karm objects:** pass the Formstr MCP server (`@formstr/mcp`, published from
+  `common-packages`) in ACP `session/new` `mcpServers`, signing with the **agent's own key**
+  (the project is shared with the agent's npub). Tools for this already exist in
+  `common-packages/packages/agent/src/tools/{pages,sheets,kanban}.ts` (create/update pages,
+  sheet cells/rows, kanban boards/cards, move/claim cards, share).
+- **Approvals:** ACP `session/request_permission` becomes an approval card in the app. Claude's
+  permission modes (`default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) map to
+  Karm's "what may your agent do" settings.
+
+## 3. State on 22 Dec 2026
+
+Worktree `formstr/super-app-karm`, branch **`feat/karm`** (from `origin/main` 079560a).
+**Uncommitted:** a merge of `feat/acp-nostr-home-node` (the September ACP prototype), with
+`packages/mcp` dropped (main moved it to common-packages) and `pnpm-lock.yaml` regenerated, plus:
+
+- `packages/home-node`: depends on `@zed-industries/claude-agent-acp`; the harness map prefers
+  `claude-agent-acp`; `e2e.mts` takes `E2E_RELAYS` and `E2E_DEBUG=1` (per-step timing) and no
+  longer crashes on a dead tunnel.
+
+Verified:
+| Check | Result |
+|---|---|
+| Transport unit tests | 19/19 |
+| App ACP client tests | 2/2 |
+| Claude Code over ACP, direct stdio (node and bun) | ✅ ~4.7s |
+| App-equivalent client → Nostr → home node → Claude Code, **local relay** | ✅ 2/2; handshake 0.1s, session ~4s, prompt ~2.5s |
+| Same over public relays | ❌ relays refused (503 / 429) |
+
+Gotchas:
+
+- Run the home node as the **tsup bundle**: `pnpm --filter @formstr/home-node build`, then
+  `node dist/index.js <config.json>`. tsx fails because `@formstr/core` exports only the `import`
+  condition.
+- The config needs a non-empty `whitelist`. The e2e adds its own key via the admin API
+  (`POST /api/whitelist`).
+- Browser transport identity is a device-local key (`formstr:transport-nsec` in localStorage),
+  **not** the login key; one event is signed per frame, so a NIP-07/46 signer would prompt
+  endlessly. Whitelist the transport npub shown in Settings → AI & Models → Home node.
+- HTTPS pages can't open `ws://` except to localhost; LAN/Yggdrasil needs `wss://`.
+- `pkill -f <pattern>` from an agent shell can match the shell itself; kill by PID.
+
+E2E recipe:
+
+```sh
+pnpm --filter @formstr/home-node build
+PATH="$PWD/packages/home-node/node_modules/.bin:$PATH" node packages/home-node/dist/index.js /path/to/config.json &
+cd packages/home-node && E2E_DEBUG=1 E2E_RELAYS=ws://127.0.0.1:7777 pnpm exec tsx e2e.mts <home-npub> 2
+```
+
+## 4. Plan
+
+1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses
+   Claude Code via ACP; permission requests become approval cards. Commit the merge first.
+2. **Desktop app.** Tauri 2 shell around `packages/app` + home-node sidecar (bun-compiled):
+   first-run setup (detect/install agents, sign in to Claude, pick a folder, pair a phone by QR
+   with the node's npub), autostart, files-on-disk mirror. GitHub Releases on tag (Linux
+   AppImage/deb, macOS dmg, Windows msi). macOS notarisation needs an Apple developer account.
+3. **Karm shell.** Inbox, My work, Agents, Projects, Conversations; project = docs + sheets +
+   board + files + conversation, one share; "Open in…" the standalone apps.
+4. **Build Karm in Karm.** A "Build Karm" project: this file as its Context page, the board
+   seeded from the prototype, the agent moving cards and writing docs through the Formstr MCP
+   tools under its own key.
+5. **Agents in full.** Standing permissions, signed versions with author and approver,
+   agent-to-agent access requests, multiple projects.
+
+## 5. Open questions
+
+- Which inline editing lives in Karm vs. "Open in…" for v1?
+- Default agent host for newcomers: Formstr-hosted (easy) or home node (private)?
+- Rate-limit policy for kinds 20050/21059 on `relay.formstr.app`.
+- Name: Karm. Needs a trademark check before release.
