@@ -49,18 +49,29 @@ export interface PairingDeps {
   state: HomeNodeState;
 }
 
-/** This machine's private-network IPv4 addresses (for the phone-on-the-same-Wi-Fi path). */
+/** Virtual interfaces a phone can't reach: containers, VMs, VPNs, bridges. */
+const VIRTUAL =
+  /^(docker|br-|veth|virbr|vmnet|vboxnet|lxc|lxd|cni|flannel|podman|tailscale|zt|tun|tap|utun|wg|ygg|awdl|llw|bridge)/i;
+
+/**
+ * This machine's addresses on real local networks (Wi-Fi, Ethernet), for the
+ * phone-on-the-same-network path. At most three, to keep the QR code small.
+ */
 function lanAddresses(): string[] {
-  const out: string[] = [];
-  for (const list of Object.values(networkInterfaces()))
+  const physical: string[] = [];
+  const other: string[] = [];
+  for (const [name, list] of Object.entries(networkInterfaces())) {
+    if (VIRTUAL.test(name)) continue;
     for (const a of list ?? [])
       if (
         a.family === "IPv4" &&
         !a.internal &&
         /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)
       )
-        out.push(a.address);
-  return out;
+        // Ethernet and Wi-Fi first; anything else (often a VPN) only if there's nothing better.
+        (/^(en|eth|wl)/i.test(name) ? physical : other).push(a.address);
+  }
+  return (physical.length ? physical : other).slice(0, 3);
 }
 
 export class Pairing {

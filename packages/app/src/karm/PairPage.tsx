@@ -179,13 +179,17 @@ export function PairPage() {
     setStep({ name: "done", computer });
   };
 
-  // A pair link passed in the URL (e.g. opened from the code with the phone's camera).
+  // A pair link in the URL: opened from the code with the phone's camera, or
+  // handed over while this screen is already open (a karm:// link).
+  const linkParam = params.get("link");
+  const started = useRef<string | null>(null);
   useEffect(() => {
-    const link = parsePairLink(params.get("link") ?? "");
-    if (link) void pair(link);
-    // Only on first render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const link = parsePairLink(linkParam ?? "");
+    if (!link || started.current === linkParam) return;
+    started.current = linkParam;
+    void pair(link);
+    // pair() only uses setters and stable helpers.
+  }, [linkParam]);
 
   const page = (children: React.ReactNode) => (
     <Box
