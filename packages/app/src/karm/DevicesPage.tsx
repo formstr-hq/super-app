@@ -66,6 +66,7 @@ export function DevicesPage() {
   const [pair, setPair] = useState<PairStatus | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const me = getTransportNpub();
 
@@ -175,7 +176,7 @@ export function DevicesPage() {
               onClick={() => void showCode()}
               disabled={!status}
             >
-              Connect your phone
+              {(status?.devices.length ?? 0) > 1 ? "Connect another phone" : "Connect your phone"}
             </Button>
           )
         }
@@ -228,12 +229,31 @@ export function DevicesPage() {
               sx={{ mt: 1.5 }}
               startIcon={copied ? <Check size={14} /> : <Copy size={14} />}
               onClick={() => {
-                void navigator.clipboard.writeText(pair.offer!.link);
-                setCopied(true);
+                navigator.clipboard.writeText(pair.offer!.link).then(
+                  () => setCopied(true),
+                  () => setCopyFailed(true),
+                );
               }}
             >
               {copied ? "Copied" : "Can't scan? Copy the link"}
             </Button>
+            {copyFailed && (
+              <Box
+                component="code"
+                sx={{
+                  display: "block",
+                  mt: 1,
+                  p: 1,
+                  fontSize: 11,
+                  wordBreak: "break-all",
+                  userSelect: "all",
+                  bgcolor: "action.hover",
+                  borderRadius: 1,
+                }}
+              >
+                {pair.offer.link}
+              </Box>
+            )}
           </Box>
         </Box>
       )}

@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router-dom";
 
 import "./index.css";
+import { listenForPairLinks } from "./karm/deepLinks";
 import { connectToOwnNode } from "./karm/desktopNode";
 import { isDesktopApp } from "./karm/platform";
 import { router } from "./router";
@@ -16,6 +17,8 @@ useAuthStore.getState().init();
 
 // In the desktop app, connect to the home node bundled with it.
 if (isDesktopApp()) void connectToOwnNode();
+// In the phone app, pairing links (karm://pair…) open the pairing screen.
+listenForPairLinks((to) => void router.navigate(to));
 
 function ThemedApp() {
   const themeMode = useSettingsStore((s) => s.themeMode);
