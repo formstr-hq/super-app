@@ -10,7 +10,7 @@ import {
   Tooltip,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { FileText, Calendar, HardDrive, SquareKanban, LogIn } from "lucide-react";
+import { FileText, Calendar, HardDrive, SquareKanban, LogIn, Sparkles } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { AccountMenu } from "../components/AccountMenu";
@@ -21,6 +21,7 @@ export const SIDEBAR_WIDTH = 240;
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
 
 const NAV_ITEMS = [
+  { label: "Agent", path: "/agent", icon: Sparkles },
   { label: "Forms", path: "/forms", icon: FileText },
   { label: "Calendar", path: "/calendar", icon: Calendar },
   { label: "Kanban", path: "/kanban", icon: SquareKanban },

@@ -11,6 +11,7 @@ import { useAuthStore, useSettingsStore } from "../stores";
 import { MONO_FONT } from "../theme";
 
 const NAV_ITEMS = [
+  { label: "Agent", path: "/agent" },
   { label: "Forms", path: "/forms" },
   { label: "Calendar", path: "/calendar" },
   { label: "Kanban", path: "/kanban" },

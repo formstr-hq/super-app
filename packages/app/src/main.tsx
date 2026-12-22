@@ -6,11 +6,16 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router-dom";
 
 import "./index.css";
+import { connectToOwnNode } from "./karm/desktopNode";
+import { isDesktopApp } from "./karm/platform";
 import { router } from "./router";
 import { useAuthStore, useSettingsStore } from "./stores";
 import { getTheme } from "./theme";
 
 useAuthStore.getState().init();
+
+// In the desktop app, connect to the home node bundled with it.
+if (isDesktopApp()) void connectToOwnNode();
 
 function ThemedApp() {
   const themeMode = useSettingsStore((s) => s.themeMode);

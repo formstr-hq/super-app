@@ -1,9 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { hostname } from "node:os";
 
 import { nip19 } from "nostr-tools";
 
-import { updateModel, updateWhitelist, type ResolvedConfig } from "../config.js";
+import { rememberDevice, updateModel, updateWhitelist, type ResolvedConfig } from "../config.js";
 import { resolveAdminHosts, toUrl } from "../net.js";
 import type { HomeNodeState } from "../state.js";
 
@@ -26,6 +27,8 @@ function buildStatus(deps: AdminDeps) {
       npub: nip19.npubEncode(myPubkey),
       relays: cfg.relays,
       localRelay: cfg.relay?.url ?? null,
+      cwd: cfg.harness.cwd ?? cfg.raw.cwd ?? null,
+      name: hostname(),
       privacy: cfg.privacy,
       harnessAuto: cfg.harnessAuto,
       model: cfg.model,
@@ -215,6 +218,12 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
         const action = body.action === "remove" ? "remove" : "add";
         try {
           updateWhitelist(cfg, npub, action);
+          if (action === "add" && typeof body.name === "string")
+            rememberDevice(cfg, npub, {
+              name: body.name.slice(0, 60),
+              platform: typeof body.platform === "string" ? body.platform.slice(0, 20) : undefined,
+              addedAt: new Date().toISOString(),
+            });
           state.emit("change");
           json(res, 200, { ok: true });
         } catch (e) {

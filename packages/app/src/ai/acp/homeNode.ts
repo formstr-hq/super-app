@@ -12,7 +12,7 @@ import { getTransportIdentity } from "./transportIdentity";
  * plain-SimplePool setup that works headless.
  */
 let transportRuntime: NostrRuntimeContract | null = null;
-function getTransportRuntime(): NostrRuntimeContract {
+export function getTransportRuntime(): NostrRuntimeContract {
   if (!transportRuntime) transportRuntime = new NostrRuntime();
   return transportRuntime;
 }

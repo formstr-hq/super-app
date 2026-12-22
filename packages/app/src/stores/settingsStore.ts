@@ -158,7 +158,8 @@ function persistSavedPrompts(prompts: SavedPrompt[]) {
 
 export const useSettingsStore = create<SettingsStore>((set) => ({
   themeMode: storedTheme,
-  sidebarOpen: true,
+  // Only the phone/tablet overlay drawer uses this; it must start closed.
+  sidebarOpen: false,
   sidebarCollapsed: false,
   formsView: (localStorage.getItem("formstr:forms-view") as FormsView) ?? "grid",
   publishBusyTimes: readPublishBusyTimes(),

@@ -144,10 +144,15 @@ export async function pairPictures(
 ): Promise<Array<{ emoji: string; name: string }>> {
   const data = new TextEncoder().encode(`karm-pair:${secret}:${devicePubkey}:${nodePubkey}`);
   const hash = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", data));
-  return [0, 1, 2].map((i) => {
-    const [emoji, name] = PAIR_PICTURES[hash[i] % PAIR_PICTURES.length];
-    return { emoji, name };
-  });
+  // Three different pictures: on a repeat, step to the next unused one. Both
+  // sides run the same steps, so they still agree.
+  const picked: number[] = [];
+  for (let i = 0; picked.length < 3; i++) {
+    let n = hash[i] % PAIR_PICTURES.length;
+    while (picked.includes(n)) n = (n + 1) % PAIR_PICTURES.length;
+    picked.push(n);
+  }
+  return picked.map((n) => ({ emoji: PAIR_PICTURES[n][0], name: PAIR_PICTURES[n][1] }));
 }
 
 export interface PairRequest {
@@ -163,6 +168,8 @@ export interface PairResult {
   ok: boolean;
   /** The computer's name, shown on the device. */
   nodeName?: string;
+  /** The computer's default work folder (absolute); agent sessions start there. */
+  cwd?: string;
   reason?: string;
 }
 

@@ -132,7 +132,9 @@ export class Pairing {
     await sendPairResult(
       { runtime: this.deps.runtime, signer: this.deps.signer, relays: this.deps.relays },
       devicePubkey,
-      ok ? { ok, nodeName: hostname() } : { ok, reason: "declined" },
+      ok
+        ? { ok, nodeName: hostname(), cwd: this.deps.cfg.harness.cwd ?? this.deps.cfg.raw.cwd }
+        : { ok, reason: "declined" },
     ).catch(() => {});
   }
 

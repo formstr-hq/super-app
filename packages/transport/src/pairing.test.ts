@@ -76,6 +76,14 @@ describe("pair pictures", () => {
     expect(await pairPictures("s3cret", phone, node)).toEqual(a);
     expect(await pairPictures("s3cret", other, node)).not.toEqual(a);
   });
+
+  it("never repeats a picture", async () => {
+    const node = getPublicKey(generateSecretKey());
+    for (let i = 0; i < 200; i++) {
+      const pics = await pairPictures(`s${i}`, getPublicKey(generateSecretKey()), node);
+      expect(new Set(pics.map((p) => p.name)).size).toBe(3);
+    }
+  });
 });
 
 describe("requestPairing", () => {

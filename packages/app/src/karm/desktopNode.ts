@@ -1,0 +1,93 @@
+/**
+ * The desktop app talks to its own home node (the bundled sidecar) through the
+ * node's admin API, with the token the app generated at launch.
+ */
+import { invoke } from "@tauri-apps/api/core";
+
+import { getTransportNpub } from "../ai/acp/transportIdentity";
+
+import { saveHomeNode, savedHomeNode } from "./homeNodeLink";
+import { isDesktopApp } from "./platform";
+
+interface HomeNodeInfo {
+  adminUrl: string;
+  adminToken: string;
+  localRelay: string;
+}
+
+export interface Picture {
+  emoji: string;
+  name: string;
+}
+
+export interface NodeStatus {
+  node: {
+    npub: string;
+    name: string;
+    cwd: string | null;
+    localRelay: string | null;
+    exposed: Array<{ name: string; command: string; default: boolean }>;
+  };
+  devices: Array<{ npub: string; name?: string; platform?: string; addedAt?: string }>;
+  sessions: Array<{ id: string; status: string; peerNpub: string }>;
+}
+
+export interface PairStatus {
+  offer: { link: string; expiresAt: number } | null;
+  pending: { name: string; platform?: string; pictures: Picture[] } | null;
+}
+
+let info: Promise<HomeNodeInfo | null> | null = null;
+
+export function homeNodeInfo(): Promise<HomeNodeInfo | null> {
+  if (!isDesktopApp()) return Promise.resolve(null);
+  info ??= invoke<HomeNodeInfo | null>("home_node_info").catch(() => null);
+  return info;
+}
+
+export async function adminApi<T>(path: string, body?: unknown): Promise<T> {
+  const node = await homeNodeInfo();
+  if (!node) throw new Error("No home node on this computer");
+  const res = await fetch(node.adminUrl + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { authorization: `Bearer ${node.adminToken}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`Home node: ${res.status}`);
+  return (await res.json()) as T;
+}
+
+/**
+ * Connect this desktop app to its own home node: allowlist this window's
+ * transport key (as "This computer") and point the agent at the node's local
+ * relay. Retries while the node is still starting.
+ */
+export async function connectToOwnNode(): Promise<NodeStatus | null> {
+  const node = await homeNodeInfo();
+  if (!node) return null;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    try {
+      const status = await adminApi<NodeStatus>("/api/status");
+      const me = getTransportNpub();
+      if (!status.devices.some((d) => d.npub === me))
+        await adminApi("/api/whitelist", {
+          npub: me,
+          action: "add",
+          name: "This computer",
+          platform: "desktop",
+        });
+      const current = savedHomeNode();
+      if (current?.npub !== status.node.npub || current.relays[0] !== node.localRelay)
+        saveHomeNode({
+          npub: status.node.npub,
+          relays: [node.localRelay],
+          name: status.node.name,
+          cwd: status.node.cwd ?? ".",
+        });
+      return status;
+    } catch {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  return null;
+}
