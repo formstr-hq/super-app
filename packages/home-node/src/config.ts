@@ -1,6 +1,8 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname } from "node:path";
 
-import { nip19 } from "nostr-tools";
+import { generateSecretKey, nip19 } from "nostr-tools";
 
 import { detectHarnesses, resolveCommand, type DetectedHarness } from "./harnesses.js";
 
@@ -60,6 +62,7 @@ export interface ResolvedConfig {
 }
 
 export const DEFAULT_ADMIN_PORT = 4577;
+export const DEFAULT_RELAYS = ["wss://relay.formstr.app", "wss://relay.damus.io", "wss://nos.lol"];
 
 function decodeNsec(nsec: string): Uint8Array {
   const { type, data } = nip19.decode(nsec);
@@ -76,7 +79,7 @@ function decodeNpub(npub: string): string {
 export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig {
   if (!raw.nsec) throw new Error("config.nsec is required");
   if (!raw.relays?.length) throw new Error("config.relays must be non-empty");
-  if (!raw.whitelist?.length) throw new Error("config.whitelist must be non-empty");
+  // An empty whitelist is valid: a fresh desktop install has no paired devices yet.
 
   const detected = detectHarnesses();
   let harness: HarnessConfig;
@@ -98,21 +101,25 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
       ...detected.filter((d) => d.command !== raw.harness!.command),
     ];
   } else {
-    if (detected.length === 0) {
-      throw new Error(
-        "no harness configured and none detected on PATH — install opencode, " +
-          "claude-code-acp, or gemini, or set config.harness",
-      );
-    }
     harnessAuto = true;
     exposed = detected;
-    harness = { command: detected[0].command, args: detected[0].args, cwd: raw.cwd };
+    if (detected.length === 0) {
+      // Not fatal: the node still runs and pairs devices; sessions fail until
+      // an agent is installed (the desktop app's setup screen handles that).
+      console.warn(
+        "home-node: no ACP agent found on PATH (claude-agent-acp, opencode, gemini); " +
+          "sessions will fail until one is installed or config.harness is set",
+      );
+      harness = { command: "claude-agent-acp", args: [], cwd: raw.cwd };
+    } else {
+      harness = { command: detected[0].command, args: detected[0].args, cwd: raw.cwd };
+    }
   }
 
   return {
     secretKey: decodeNsec(raw.nsec),
     relays: raw.relays,
-    whitelist: new Set(raw.whitelist.map(decodeNpub)),
+    whitelist: new Set((raw.whitelist ?? []).map(decodeNpub)),
     harness,
     exposed,
     harnessAuto,
@@ -124,9 +131,30 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
   };
 }
 
-/** Load config from a JSON file path (argv[2] or $HOME_NODE_CONFIG). */
+/** A fresh config: new node key, default relays, no paired devices yet. */
+export function defaultConfig(): HomeNodeConfig {
+  return {
+    nsec: nip19.nsecEncode(generateSecretKey()),
+    relays: DEFAULT_RELAYS,
+    whitelist: [],
+    cwd: homedir(),
+    privacy: "nip44",
+    admin: { port: DEFAULT_ADMIN_PORT, host: "127.0.0.1" },
+  };
+}
+
+/**
+ * Load config from a JSON file path (argv[2] or $HOME_NODE_CONFIG). If the
+ * file doesn't exist, create it with defaultConfig() (owner-only, it holds the
+ * node's secret key). This is the desktop app's first run.
+ */
 export function loadConfig(): ResolvedConfig {
   const path = process.argv[2] ?? process.env.HOME_NODE_CONFIG ?? "home-node.config.json";
+  if (!existsSync(path)) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(defaultConfig(), null, 2) + "\n", { mode: 0o600 });
+    console.log(`home-node: created a new config at ${path}`);
+  }
   let raw: HomeNodeConfig;
   try {
     raw = JSON.parse(readFileSync(path, "utf8")) as HomeNodeConfig;

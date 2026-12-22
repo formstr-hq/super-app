@@ -76,13 +76,13 @@ Don't mix them up and don't edit that folder.
 
 ## 3. State on 22 Dec 2026
 
-Worktree `formstr/super-app-karm`, branch **`feat/karm`** (from `origin/main` 079560a).
-**Uncommitted:** a merge of `feat/acp-nostr-home-node` (the September ACP prototype), with
-`packages/mcp` dropped (main moved it to common-packages) and `pnpm-lock.yaml` regenerated, plus:
-
-- `packages/home-node`: depends on `@zed-industries/claude-agent-acp`; the harness map prefers
-  `claude-agent-acp`; `e2e.mts` takes `E2E_RELAYS` and `E2E_DEBUG=1` (per-step timing) and no
-  longer crashes on a dead tunnel.
+Worktree `formstr/super-app-karm`, branch **`feat/karm`**, **draft PR
+[#48](https://github.com/formstr-hq/super-app/pull/48)**. The founder merges it once the desktop
+app ships the home node and a phone can connect to it. On the branch: the September ACP prototype
+(`feat/acp-nostr-home-node`) merged onto main (with `packages/mcp` left deleted, as on main);
+Claude Code as a home-node harness (`@zed-industries/claude-agent-acp`); a typed e2e script
+(`E2E_RELAYS`, `E2E_DEBUG=1`); nostr-tools aligned on `^2.24.3` (signer 0.3.x needs it); CI and
+Vercel build fixes; this file.
 
 Verified:
 | Check | Result |
@@ -113,6 +113,36 @@ pnpm --filter @formstr/home-node build
 PATH="$PWD/packages/home-node/node_modules/.bin:$PATH" node packages/home-node/dist/index.js /path/to/config.json &
 cd packages/home-node && E2E_DEBUG=1 E2E_RELAYS=ws://127.0.0.1:7777 pnpm exec tsx e2e.mts <home-npub> 2
 ```
+
+### Desktop and Android builds (added 22 Dec, late)
+
+- **Desktop:** `packages/app/src-tauri` (Tauri 2, identifier `com.formstr.karm`). On launch it
+  starts the bundled home node (`karm-home-node` sidecar) with its config at
+  `<app data dir>/home-node.json`, and stops it on quit. `pnpm tauri dev` / `pnpm tauri build` from
+  `packages/app`; `beforeBuildCommand` builds core, the web app and the sidecar.
+- **Sidecar:** `pnpm --filter @formstr/home-node build:sidecar` (tsup, then
+  `scripts/build-sidecar.mjs` → `bun build --compile` for the target in `TAURI_ENV_TARGET_TRIPLE`,
+  named `binaries/karm-home-node-<rust triple>`; ~83 MB). Verified: runs and creates its config.
+- **Home node first run:** a missing config is created (fresh key, default relays, empty
+  allowlist, mode 600); an empty allowlist and "no agent installed" are no longer fatal.
+- **Android:** Capacitor 9 in `packages/app` (`capacitor.config.ts`, `android/`).
+- **CI:** `.github/workflows/build-apps.yml` builds Linux (deb/rpm/AppImage), Windows (msi/nsis),
+  macOS Apple Silicon and Intel (dmg; Intel cross-compiled), and an Android debug APK, on push to
+  main or by hand for any branch. Unsigned; artifacts only.
+- **Vercel** builds with only `pnpm run build` in `packages/app`; core and the transport are built
+  through TypeScript project references (`tsc -b`). Keep new workspace packages the app imports in
+  those references. The repo is also connected to a second Vercel project in Abhay's personal
+  account, reporting under the same status name.
+
+Follow-ups:
+
+- Bundle the **Claude ACP adapter** with the app. The sidecar only finds agents on PATH today
+  (opencode was found, `claude-agent-acp` wasn't). Option: ship the adapter's JS and run it with the
+  sidecar itself (`BUN_BE_BUN=1`).
+- **Signing:** macOS notarisation (Apple developer account), Windows code signing, Android release
+  keystore, then GitHub Releases on tag.
+- Real icons (`src-tauri/app-icon.png` is a placeholder; Android uses Capacitor's defaults).
+- Admin port 4577 is fixed; a second home node on the same machine will fail to start.
 
 ## 4. Plan
 
