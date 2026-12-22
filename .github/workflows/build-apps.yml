@@ -1,15 +1,23 @@
 name: Build apps
 
 # Desktop (Linux, Windows, macOS) and Android builds of Karm.
-# Runs on every push to main, by hand for any branch
-# (Actions → "Build apps" → Run workflow → pick the branch), and on a pull
-# request when it gets the `build-apps` label.
+# Runs on every push to main (everything), and on demand:
+# - by hand for any branch: Actions → "Build apps" → Run workflow → pick the
+#   branch and which platforms;
+# - on a pull request, by adding a label: `build-apps` (everything),
+#   `build-desktop` or `build-android`.
 # Builds are unsigned and uploaded as workflow artifacts.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which platforms to build
+        type: choice
+        options: [all, desktop, android]
+        default: all
   pull_request:
     types: [labeled]
 
@@ -23,7 +31,11 @@ permissions:
 jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
-    if: github.event_name != 'pull_request' || github.event.label.name == 'build-apps'
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'android') ||
+      (github.event_name == 'pull_request' &&
+        (github.event.label.name == 'build-apps' || github.event.label.name == 'build-desktop'))
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +109,11 @@ jobs:
 
   android:
     name: Android
-    if: github.event_name != 'pull_request' || github.event.label.name == 'build-apps'
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'desktop') ||
+      (github.event_name == 'pull_request' &&
+        (github.event.label.name == 'build-apps' || github.event.label.name == 'build-android'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
