@@ -23,6 +23,9 @@ const cfg = JSON.parse(readFileSync(process.argv[2], "utf8")) as {
 };
 const admin = `http://127.0.0.1:${cfg.admin.port ?? 4577}`;
 const localRelay = `ws://127.0.0.1:${cfg.relay?.port ?? 4578}`;
+// The phone's relays: the node's own relay by default, or E2E_PHONE_RELAYS
+// (e.g. only a public relay, to test the away-from-home path).
+const phoneRelays = process.env.E2E_PHONE_RELAYS?.split(",") ?? [localRelay];
 const auth = { authorization: `Bearer ${cfg.admin.token}`, "content-type": "application/json" };
 const T0 = Date.now();
 const step = (msg: string) => console.log(`+${((Date.now() - T0) / 1000).toFixed(1)}s ${msg}`);
@@ -77,7 +80,7 @@ const phoneSk = generateSecretKey();
 const phone = new LocalSigner(phoneSk);
 const runtime = new NostrRuntime();
 (runtime.pool as unknown as { _WebSocket: unknown })._WebSocket = WebSocket;
-const reachable = { ...parsed, relays: [localRelay] };
+const reachable = { ...parsed, relays: phoneRelays };
 let phonePictures = "";
 const pairing = requestPairing({
   runtime,
@@ -107,7 +110,7 @@ if (!devices.some((d) => d.name === "Test phone")) fail("the device list doesn't
 step("the computer lists “Test phone” as a device");
 
 // 4. The phone opens the tunnel and asks the agent something.
-const duplex = await connect({ runtime, signer: phone, relays: [localRelay] }, { to: parsed.pubkey });
+const duplex = await connect({ runtime, signer: phone, relays: phoneRelays }, { to: parsed.pubkey });
 step("tunnel open");
 const enc = new TextEncoder();
 const dec = new TextDecoder();

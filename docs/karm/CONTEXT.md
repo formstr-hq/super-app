@@ -178,8 +178,9 @@ Agent context (founder: "make it easy to manage, it might get out of hand"): one
 per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
 view of the pinned pages it starts from, and one session per project.
 
-Known gaps: the phone needs the home relay on the same network or a public relay that carries
-kinds 20050/20052 (relay.formstr.app rate-limited us on 22 Dec); no in-app Claude sign-in yet
+Away from home: verified 23 Dec through `relay.formstr.app` only (pair 3.5s, tunnel 4.7s, Claude
+answers ~18s; `NODE_RELAYS=… E2E_PHONE_RELAYS=… test:local`). It had rate-limited us on 22 Dec.
+Known gaps: no in-app Claude sign-in yet
 (uses Claude Code's existing login); unsigned builds; placeholder icons; fixed ports 4577/4578.
 
 ## 4. Plan

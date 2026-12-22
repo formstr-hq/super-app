@@ -26,7 +26,7 @@ import { generateSecretKey, nip19 } from 'nostr-tools';
 import { writeFileSync } from 'node:fs';
 writeFileSync('$CONFIG', JSON.stringify({
   nsec: nip19.nsecEncode(generateSecretKey()),
-  relays: ['ws://127.0.0.1:$RELAY_PORT'],
+  relays: process.env.NODE_RELAYS ? process.env.NODE_RELAYS.split(',') : ['ws://127.0.0.1:$RELAY_PORT'],
   whitelist: [],
   cwd: process.cwd(),
   ...(process.env.DESKTOP ? {} : { harness: { command: 'claude-agent-acp', args: [] } }),
