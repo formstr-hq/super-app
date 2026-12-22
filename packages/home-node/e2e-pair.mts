@@ -148,15 +148,18 @@ void (async () => {
 })();
 const init = await req("initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "e2e-pair", version: "1" } });
 if (init.error) fail(`initialize: ${init.error.message}`);
-const sn = await req("session/new", { cwd: process.cwd(), mcpServers: [] });
+// "." = whatever folder the computer is set to; the phone doesn't decide.
+const sn = await req("session/new", { cwd: ".", mcpServers: [] });
 if (sn.error || !sn.result) fail(`session/new: ${sn.error?.message}`);
 step("agent session started");
 const pr = await req("session/prompt", {
   sessionId: sn.result!.sessionId,
-  prompt: [{ type: "text", text: "Reply with exactly: paired and working. Do not use tools." }],
+  prompt: [{ type: "text", text: "What is your current working directory? Reply with only the absolute path, nothing else. Do not use tools." }],
 });
 if (pr.error) fail(`prompt: ${pr.error.message}`);
+const expectedCwd = (cfg as { cwd?: string }).cwd;
 step(`agent answered: ${JSON.stringify(answer.trim())}`);
+if (expectedCwd && !answer.includes(expectedCwd)) fail(`agent is in the wrong folder (wanted ${expectedCwd})`);
 await duplex.close();
 console.log("✅ all steps passed");
 process.exit(0);

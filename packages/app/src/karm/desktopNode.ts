@@ -57,6 +57,21 @@ export async function adminApi<T>(path: string, body?: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** Like adminApi, but returns the JSON body even for errors (e.g. `{ ok: false, error }`). */
+export async function adminApiRaw(
+  path: string,
+  body?: unknown,
+): Promise<{ ok: boolean; error?: string }> {
+  const node = await homeNodeInfo();
+  if (!node) return { ok: false, error: "No home node on this computer" };
+  const res = await fetch(node.adminUrl + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { authorization: `Bearer ${node.adminToken}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return (await res.json().catch(() => ({ ok: false }))) as { ok: boolean; error?: string };
+}
+
 /**
  * Connect this desktop app to its own home node: allowlist this window's
  * transport key (as "This computer") and point the agent at the node's local

@@ -2,14 +2,20 @@
  * On the computer: connect a phone (QR code + three-picture check) and manage
  * the devices that can use this computer's agent.
  */
-import { Box, Button, Dialog, Typography } from "@mui/material";
+import { Box, Button, Dialog, TextField, Typography } from "@mui/material";
 import { Check, Copy, Laptop, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
 
-import { adminApi, connectToOwnNode, type NodeStatus, type PairStatus } from "./desktopNode";
+import {
+  adminApi,
+  adminApiRaw,
+  connectToOwnNode,
+  type NodeStatus,
+  type PairStatus,
+} from "./desktopNode";
 import { isDesktopApp } from "./platform";
 
 function Row({
@@ -67,6 +73,9 @@ export function DevicesPage() {
   const [qr, setQr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  /** The work folder being edited, or null. */
+  const [folder, setFolder] = useState<string | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const me = getTransportNpub();
 
@@ -107,6 +116,15 @@ export function DevicesPage() {
     await adminApi("/api/pair/confirm", { accept });
     setPair(await adminApi<PairStatus>("/api/pair/status"));
     void refresh();
+  };
+
+  const saveFolder = async () => {
+    const result = await adminApiRaw("/api/cwd", { cwd: folder });
+    if (result.ok) {
+      setFolder(null);
+      setFolderError(null);
+      void refresh();
+    } else setFolderError(result.error ?? "That folder didn't work.");
   };
 
   const remove = async (npub: string) => {
@@ -162,8 +180,44 @@ export function DevicesPage() {
       <Row
         ok={!!status?.node.cwd}
         title={`Work folder: ${status?.node.cwd ?? "…"}`}
-        text="Where your agent may read and write."
+        text="Where your agent works. New conversations start here, from any device."
+        action={
+          folder === null && (
+            <Button onClick={() => setFolder(status?.node.cwd ?? "")} disabled={!status}>
+              Change
+            </Button>
+          )
+        }
       />
+      {folder !== null && (
+        <Box
+          sx={{
+            display: "flex",
+            gap: 1,
+            alignItems: "flex-start",
+            py: 1.5,
+            borderBottom: 1,
+            borderColor: "divider",
+          }}
+        >
+          <TextField
+            size="small"
+            fullWidth
+            autoFocus
+            label="Folder"
+            placeholder="/home/you/projects"
+            value={folder}
+            error={!!folderError}
+            helperText={folderError ?? "A full path, like /home/you/projects"}
+            onChange={(e) => setFolder(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void saveFolder()}
+          />
+          <Button variant="contained" onClick={() => void saveFolder()}>
+            Save
+          </Button>
+          <Button onClick={() => setFolder(null)}>Cancel</Button>
+        </Box>
+      )}
       <Row
         ok={(status?.devices.length ?? 0) > 1}
         title="Your phone"

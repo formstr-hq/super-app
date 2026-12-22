@@ -4,7 +4,13 @@ import { hostname } from "node:os";
 
 import { nip19 } from "nostr-tools";
 
-import { rememberDevice, updateModel, updateWhitelist, type ResolvedConfig } from "../config.js";
+import {
+  rememberDevice,
+  updateCwd,
+  updateModel,
+  updateWhitelist,
+  type ResolvedConfig,
+} from "../config.js";
 import { resolveAdminHosts, toUrl } from "../net.js";
 import type { HomeNodeState } from "../state.js";
 
@@ -208,6 +214,19 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
         updateModel(cfg, String(body.model ?? ""));
         state.emit("change");
         json(res, 200, { ok: true, model: cfg.model });
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/cwd") {
+      void readJson(req).then((body) => {
+        try {
+          updateCwd(cfg, String(body.cwd ?? "").trim());
+          state.emit("change");
+          json(res, 200, { ok: true, cwd: cfg.raw.cwd });
+        } catch (e) {
+          json(res, 400, { ok: false, error: (e as Error).message });
+        }
       });
       return;
     }

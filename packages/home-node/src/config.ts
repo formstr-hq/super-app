@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 import { generateSecretKey, nip19 } from "nostr-tools";
 
@@ -109,7 +109,8 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
 
   if (raw.harness?.command) {
     // Explicit override wins as the default; still surface detected ones.
-    harness = raw.harness;
+    // It works in its own folder if it names one, else the node's.
+    harness = { ...raw.harness, cwd: raw.harness.cwd ?? raw.cwd };
     harnessAuto = false;
     exposed = [
       {
@@ -240,6 +241,18 @@ export function updateWhitelist(
 /** Remember a paired device's name, and persist it. */
 export function rememberDevice(cfg: ResolvedConfig, npub: string, info: DeviceInfo): void {
   cfg.raw.devices = { ...cfg.raw.devices, [npub]: info };
+  writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
+}
+
+/**
+ * Set the work folder (where the agent works), for sessions started from now
+ * on, and persist it. Must be an existing folder, given as an absolute path.
+ */
+export function updateCwd(cfg: ResolvedConfig, cwd: string): void {
+  if (!isAbsolute(cwd)) throw new Error("use a full path, like /home/you/projects");
+  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`no such folder: ${cwd}`);
+  cfg.raw.cwd = cwd;
+  cfg.harness = { ...cfg.harness, cwd };
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
 }
 

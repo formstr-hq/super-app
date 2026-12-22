@@ -144,13 +144,19 @@ export const useAgentStore = create<AgentState>((set, get) => {
               return new Promise((resolve) => waiting.set(id, resolve));
             },
           });
-          await c.connect(node.cwd || ".");
+          // "." = the work folder the computer is set to (it decides, not the phone).
+          await c.connect(".");
           client = c;
           set({ status: "ready" });
           // When the tunnel drops, say so instead of hanging.
           duplex.closed?.then(() => client === c && lost(`Lost the connection to ${node.name}.`));
-        } catch {
-          lost(`Can't reach ${node.name}. Is it on, with Karm running?`);
+        } catch (e) {
+          const msg = (e as Error)?.message ?? "";
+          lost(
+            /auth|log ?in|sign ?in|credential|api key/i.test(msg)
+              ? `Claude isn't signed in on ${node.name}. On that computer, open a terminal, run \`claude\`, and sign in. Then try again.`
+              : `Can't reach ${node.name}. Is it on, with Karm running?`,
+          );
         } finally {
           connecting = null;
         }
@@ -202,7 +208,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (!client || !node) return;
       for (const resolve of waiting.values()) resolve(null);
       waiting.clear();
-      await client.newSession(node.cwd || ".");
+      await client.newSession(".");
       streamingId = null;
       set({
         items: [
