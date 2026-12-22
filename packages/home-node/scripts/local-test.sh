@@ -4,6 +4,11 @@
 # run e2e-pair.mts against it (admin token, home relay, pairing, Claude).
 #
 #   pnpm --filter @formstr/home-node test:local
+#
+# DESKTOP=1 tests what the desktop app runs instead: the compiled home node and
+# the bundled Claude (from packages/app/src-tauri/binaries; run build:sidecar
+# first), with a near-empty PATH like an app started from a menu, and no agent
+# named in the config.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,13 +29,20 @@ writeFileSync('$CONFIG', JSON.stringify({
   relays: ['ws://127.0.0.1:$RELAY_PORT'],
   whitelist: [],
   cwd: process.cwd(),
-  harness: { command: 'claude-agent-acp', args: [] },
+  ...(process.env.DESKTOP ? {} : { harness: { command: 'claude-agent-acp', args: [] } }),
   admin: { port: $ADMIN_PORT, host: '127.0.0.1' },
   relay: { port: $RELAY_PORT, host: '127.0.0.1' },
 }, null, 2), { mode: 0o600 });
 "
 
-PATH="$PWD/node_modules/.bin:$PATH" node dist/index.js "$CONFIG" > "$LOG" 2>&1 &
+if [ -n "${DESKTOP:-}" ]; then
+  BIN="$PWD/../app/src-tauri/binaries"
+  TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+  env -i HOME="$HOME" PATH=/usr/bin:/bin KARM_CLAUDE_BIN="$BIN/karm-claude-$TRIPLE" \
+    "$BIN/karm-home-node-$TRIPLE" "$CONFIG" > "$LOG" 2>&1 &
+else
+  PATH="$PWD/node_modules/.bin:$PATH" node dist/index.js "$CONFIG" > "$LOG" 2>&1 &
+fi
 NODE_PID=$!
 for _ in $(seq 1 50); do
   curl -s -o /dev/null "http://127.0.0.1:$ADMIN_PORT/" && break

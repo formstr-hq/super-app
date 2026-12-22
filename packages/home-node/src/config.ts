@@ -133,7 +133,12 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
       );
       harness = { command: "claude-agent-acp", args: [], cwd: raw.cwd };
     } else {
-      harness = { command: detected[0].command, args: detected[0].args, cwd: raw.cwd };
+      harness = {
+        command: detected[0].command,
+        args: detected[0].args,
+        env: detected[0].env,
+        cwd: raw.cwd,
+      };
     }
   }
 

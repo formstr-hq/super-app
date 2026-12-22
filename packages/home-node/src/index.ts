@@ -10,12 +10,14 @@ import { getPublicKey, nip19 } from "nostr-tools";
 import { startAdminServer } from "./admin/server.js";
 import { bridgeToHarness } from "./bridge.js";
 import { loadConfig, type ResolvedConfig } from "./config.js";
+import { extendPath } from "./harnesses.js";
 import { Pairing } from "./pairing.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
 
 function main(): void {
+  extendPath();
   const cfg: ResolvedConfig = loadConfig();
   const signer = new LocalSigner(cfg.secretKey);
   const { runtime, relayStatus } = createNodeRuntime();
