@@ -1,0 +1,41 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Karm",
+  "version": "0.1.0",
+  "identifier": "com.formstr.karm",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "pnpm --filter @formstr/home-node build:sidecar && pnpm dev",
+    "beforeBuildCommand": "pnpm --filter @formstr/core build && pnpm build && pnpm --filter @formstr/home-node build:sidecar"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Karm",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "Serious work in one place, with your team and your agents",
+    "externalBin": ["binaries/karm-home-node"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

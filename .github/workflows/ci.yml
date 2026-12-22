@@ -26,7 +26,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm --filter @formstr/core build
+      - run: pnpm --filter @formstr/core --filter @formstr/nostr-transport build
 
       - run: pnpm typecheck
 

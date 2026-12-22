@@ -1,0 +1,213 @@
+name: Build apps
+
+# Desktop (Linux, Windows, macOS) and Android builds of Karm.
+# Runs on every push to main (everything), and on demand:
+# - by hand for any branch: Actions → "Build apps" → Run workflow → pick the
+#   branch and which platforms;
+# - on a pull request, by adding a label: `build-apps` (everything),
+#   `build-desktop` or `build-android`.
+# Builds are unsigned and uploaded as workflow artifacts. On main, once every
+# platform has built, they are also published as a GitHub pre-release.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which platforms to build
+        type: choice
+        options: [all, desktop, android]
+        default: all
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: build-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.name }})
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'android') ||
+      (github.event_name == 'pull_request' &&
+        (github.event.label.name == 'build-apps' || github.event.label.name == 'build-desktop'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          # Cross-compiled on the Apple Silicon runner; Intel runners are being retired.
+          - name: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Compiles the home node into the app's sidecar binary.
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: packages/app/src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - run: pnpm install --frozen-lockfile
+
+      # tauri.conf.json's beforeBuildCommand builds core, the web app and the
+      # home-node sidecar for this target.
+      - name: Build
+        working-directory: packages/app
+        run: pnpm tauri build --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: karm-desktop-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/rpm/*.rpm
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+
+  android:
+    name: Android
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.platforms != 'desktop') ||
+      (github.event_name == 'pull_request' &&
+        (github.event.label.name == 'build-apps' || github.event.label.name == 'build-android'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      # Capacitor 9's CLI needs Node 24+.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build web app
+        run: |
+          pnpm --filter @formstr/core build
+          pnpm --filter @formstr/app build
+
+      - name: Sync Capacitor
+        working-directory: packages/app
+        run: pnpm exec cap sync android
+
+      - name: Build debug APK
+        working-directory: packages/app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Name the APK
+        run: |
+          version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
+          mkdir -p apk
+          cp packages/app/android/app/build/outputs/apk/debug/app-debug.apk "apk/Karm_${version}_android-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: karm-android-debug
+          if-no-files-found: error
+          path: apk/*.apk
+
+  release:
+    name: Release
+    # Only for pushes to main, and only if every platform built.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: karm-*
+          path: release
+          merge-multiple: true
+
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
+          tag="karm-v${version}-build.${{ github.run_number }}"
+          short=$(git rev-parse --short HEAD)
+          ls -la release
+          cat > notes.md <<NOTES
+          Karm ${version}, build ${{ github.run_number }}, from \`main\` at ${short}.
+
+          **These builds are unsigned.** macOS will say the app can't be checked
+          (right-click → Open, or System Settings → Privacy & Security → Open
+          Anyway); Windows SmartScreen will warn (More info → Run anyway).
+
+          | Platform | File |
+          |---|---|
+          | Linux | \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora), \`.AppImage\` (any) |
+          | Windows | \`-setup.exe\` or \`.msi\` |
+          | macOS Apple Silicon | \`_aarch64.dmg\` |
+          | macOS Intel | \`_x64.dmg\` |
+          | Android | \`_android-debug.apk\` (debug build) |
+
+          The desktop app includes the home node, which starts with the app.
+          NOTES
+          gh release create "$tag" release/* \
+            --target "${{ github.sha }}" \
+            --title "Karm ${version} (build ${{ github.run_number }})" \
+            --notes-file notes.md \
+            --prerelease
