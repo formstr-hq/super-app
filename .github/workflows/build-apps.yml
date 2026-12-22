@@ -188,7 +188,10 @@ jobs:
           version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
           tag="karm-v${version}-build.${{ github.run_number }}"
           short=$(git rev-parse --short HEAD)
-          ls -la release
+          # Desktop builds arrive in sub-folders (deb/, dmg/, msi/, …): upload
+          # every file, not the folders.
+          mapfile -t files < <(find release -type f | sort)
+          printf '%s\n' "${files[@]}"
           cat > notes.md <<NOTES
           Karm ${version}, build ${{ github.run_number }}, from \`main\` at ${short}.
 
@@ -206,7 +209,7 @@ jobs:
 
           The desktop app includes the home node, which starts with the app.
           NOTES
-          gh release create "$tag" release/* \
+          gh release create "$tag" "${files[@]}" \
             --target "${{ github.sha }}" \
             --title "Karm ${version} (build ${{ github.run_number }})" \
             --notes-file notes.md \
