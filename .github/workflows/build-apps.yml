@@ -6,7 +6,8 @@ name: Build apps
 #   branch and which platforms;
 # - on a pull request, by adding a label: `build-apps` (everything),
 #   `build-desktop` or `build-android`.
-# Builds are unsigned and uploaded as workflow artifacts.
+# Builds are unsigned and uploaded as workflow artifacts. On main, once every
+# platform has built, they are also published as a GitHub pre-release.
 
 on:
   push:
@@ -151,8 +152,62 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Name the APK
+        run: |
+          version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
+          mkdir -p apk
+          cp packages/app/android/app/build/outputs/apk/debug/app-debug.apk "apk/Karm_${version}_android-debug.apk"
+
       - uses: actions/upload-artifact@v4
         with:
           name: karm-android-debug
           if-no-files-found: error
-          path: packages/app/android/app/build/outputs/apk/debug/*.apk
+          path: apk/*.apk
+
+  release:
+    name: Release
+    # Only for pushes to main, and only if every platform built.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: karm-*
+          path: release
+          merge-multiple: true
+
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
+          tag="karm-v${version}-build.${{ github.run_number }}"
+          short=$(git rev-parse --short HEAD)
+          ls -la release
+          cat > notes.md <<NOTES
+          Karm ${version}, build ${{ github.run_number }}, from \`main\` at ${short}.
+
+          **These builds are unsigned.** macOS will say the app can't be checked
+          (right-click → Open, or System Settings → Privacy & Security → Open
+          Anyway); Windows SmartScreen will warn (More info → Run anyway).
+
+          | Platform | File |
+          |---|---|
+          | Linux | \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora), \`.AppImage\` (any) |
+          | Windows | \`-setup.exe\` or \`.msi\` |
+          | macOS Apple Silicon | \`_aarch64.dmg\` |
+          | macOS Intel | \`_x64.dmg\` |
+          | Android | \`_android-debug.apk\` (debug build) |
+
+          The desktop app includes the home node, which starts with the app.
+          NOTES
+          gh release create "$tag" release/* \
+            --target "${{ github.sha }}" \
+            --title "Karm ${version} (build ${{ github.run_number }})" \
+            --notes-file notes.md \
+            --prerelease
