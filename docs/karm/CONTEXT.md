@@ -181,6 +181,13 @@ next start), the node exits when the app goes away (`KARM_DESKTOP`), and the age
 by itself and offers "Send again" for a message lost in a drop. nos.lol is out of the defaults.
 The work folder is set on the computer (Devices → Change, `POST /api/cwd`); sessions ask for ".".
 
+Android verified 23 Dec on an emulator (Pixel 9 Pro, Android 15) with the CI-built APK: welcome →
+`karm://pair` link → computer sees the device and its pictures → Connected → agent ready → message →
+permission card → Allow once → file written on the computer. Not yet tested: scanning a real QR code
+with a phone camera (the emulator can't show one). CI debug APKs are signed with a throwaway key per
+runner, so an update won't install over the previous build until the `ANDROID_DEBUG_KEYSTORE_BASE64`
+secret is set (key generated at `~/.config/karm/karm-debug.keystore` on the founder's machine).
+
 Agent context (founder: "make it easy to manage, it might get out of hand"): one agent session
 per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
 view of the pinned pages it starts from, and one session per project.

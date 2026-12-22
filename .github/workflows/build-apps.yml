@@ -110,6 +110,12 @@ jobs:
 
   android:
     name: Android
+    env:
+      # Optional: one debug signing key for every build, so a new APK installs
+      # over the previous one (otherwise each runner makes its own key and
+      # Android refuses the update). Set with:
+      #   gh secret set ANDROID_DEBUG_KEYSTORE_BASE64 < <(base64 -w0 karm-debug.keystore)
+      ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
     if: >-
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.platforms != 'desktop') ||
@@ -145,6 +151,10 @@ jobs:
       - name: Sync Capacitor
         working-directory: packages/app
         run: pnpm exec cap sync android
+
+      - name: Use the shared debug signing key
+        if: env.ANDROID_DEBUG_KEYSTORE_BASE64 != ''
+        run: mkdir -p ~/.android && echo "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
 
       - name: Build debug APK
         working-directory: packages/app/android
