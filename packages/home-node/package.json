@@ -17,6 +17,7 @@
   "dependencies": {
     "@formstr/core": "workspace:*",
     "@formstr/nostr-transport": "workspace:*",
+    "@zed-industries/claude-agent-acp": "^0.23.1",
     "nostr-tools": "^2.16.0",
     "ws": "^8.18.0"
   },

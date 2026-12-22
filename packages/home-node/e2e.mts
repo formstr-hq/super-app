@@ -9,7 +9,12 @@ import WebSocket from "ws";
 useWebSocketImplementation(WebSocket);
 const homeHex = nip19.decode(process.argv[2]).data as string;
 const N = Number(process.argv[3] ?? 3);
-const relays = ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"];
+const relays = process.env.E2E_RELAYS?.split(",") ?? ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"];
+
+const T0 = Date.now();
+const log = (n: number, msg: string) => { if (process.env.E2E_DEBUG) console.log(`  #${n} +${((Date.now() - T0) / 1000).toFixed(1)}s ${msg}`); };
+// A dead tunnel errors the readable stream from a timer; report it, don't crash.
+process.on("unhandledRejection", (e) => console.log(`  (stream error: ${(e as Error)?.message ?? e})`));
 
 async function once(n: number) {
   const sk = generateSecretKey();
@@ -17,8 +22,10 @@ async function once(n: number) {
   await fetch("http://127.0.0.1:4577/api/whitelist", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ npub: myNpub, action: "add" }) });
   const runtime = new NostrRuntime();
   (runtime.pool as any)._WebSocket = WebSocket;
+  log(n, "connecting");
   const duplex = await connect({ runtime, signer: new LocalSigner(sk), relays }, { to: homeHex });
   const enc = new TextEncoder(); const dec = new TextDecoder();
+  log(n, "connected (handshake done)");
   const writer = duplex.writable.getWriter();
   let id = 0; const pending = new Map<number, (m: any) => void>();
   const send = (m: unknown) => writer.write(enc.encode(JSON.stringify(m) + "\n"));
@@ -28,14 +35,18 @@ async function once(n: number) {
     for (;;) { const { value, done } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true });
       let nl: number; while ((nl = buf.indexOf("\n")) !== -1) { const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1); if (!line) continue;
         const m = JSON.parse(line);
+        log(n, `<- ${m.method ?? `result #${m.id}`}${m.method === "session/update" ? `:${m.params.update.sessionUpdate}` : ""}`);
         if (m.id && pending.has(m.id)) { pending.get(m.id)!(m); pending.delete(m.id); }
         else if (m.method === "session/update" && m.params.update.sessionUpdate === "agent_message_chunk") answer += m.params.update.content?.text ?? "";
         else if (m.method && m.id) void send({ jsonrpc: "2.0", id: m.id, result: null });
       } }
   })();
+  log(n, "-> initialize");
   await req("initialize", { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "e2e", version: "1" } });
+  log(n, "-> session/new");
   const sn = await req("session/new", { cwd: ".", mcpServers: [] });
   const t0 = Date.now();
+  log(n, "-> session/prompt");
   const pr = await req("session/prompt", { sessionId: sn.result.sessionId, prompt: [{ type: "text", text: "reply with exactly two words: hello there" }] });
   const ms = Date.now() - t0;
   await duplex.close();

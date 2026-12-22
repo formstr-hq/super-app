@@ -22,8 +22,15 @@ export interface DetectedHarness extends KnownHarness {
  */
 export const KNOWN_HARNESSES: KnownHarness[] = [
   { id: "opencode", name: "opencode", command: "opencode", args: ["acp"] },
-  // Zed's Claude Code ACP adapter (npm: @zed-industries/claude-code-acp).
-  { id: "claude-code", name: "Claude Code", command: "claude-code-acp", args: [] },
+  // Zed's Claude Code ACP adapter (npm: @zed-industries/claude-agent-acp,
+  // formerly claude-code-acp). Bundled as a dependency, so it's always found.
+  { id: "claude-code", name: "Claude Code", command: "claude-agent-acp", args: [] },
+  {
+    id: "claude-code-legacy",
+    name: "Claude Code (legacy adapter)",
+    command: "claude-code-acp",
+    args: [],
+  },
   { id: "gemini", name: "Gemini CLI", command: "gemini", args: ["--experimental-acp"] },
 ];
 
