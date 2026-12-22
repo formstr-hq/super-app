@@ -83,7 +83,7 @@ export interface ResolvedConfig {
 
 export const DEFAULT_ADMIN_PORT = 4577;
 export const DEFAULT_RELAY_PORT = 4578;
-export const DEFAULT_RELAYS = ["wss://relay.formstr.app", "wss://relay.damus.io", "wss://nos.lol"];
+export const DEFAULT_RELAYS = ["wss://relay.formstr.app", "wss://relay.damus.io"];
 
 function decodeNsec(nsec: string): Uint8Array {
   const { type, data } = nip19.decode(nsec);
@@ -207,6 +207,12 @@ export function loadConfig(): ResolvedConfig {
     raw = JSON.parse(readFileSync(path, "utf8")) as HomeNodeConfig;
   } catch (err) {
     throw new Error(`could not read config at ${path}: ${(err as Error).message}`);
+  }
+  // Configs made with the old defaults also listed nos.lol, which dropped
+  // connections and once crashed the node: move them to the new defaults.
+  if (JSON.stringify(raw.relays) === JSON.stringify([...DEFAULT_RELAYS, "wss://nos.lol"])) {
+    raw.relays = DEFAULT_RELAYS;
+    writeFileSync(path, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
   }
   if (!raw.admin?.token) {
     raw.admin = { ...raw.admin, token: newToken() };

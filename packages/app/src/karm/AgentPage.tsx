@@ -35,8 +35,10 @@ function StatusChip() {
       : status === "connecting"
         ? `Connecting to ${node?.name ?? "your computer"}…`
         : status === "offline"
-          ? `${node?.name ?? "Your computer"} is unreachable`
-          : `On ${node?.name ?? "your computer"}`;
+          ? `${node?.name ?? "Your computer"} is unreachable · retrying`
+          : status === "idle"
+            ? "Not connected yet"
+            : `On ${node?.name ?? "your computer"}`;
   return (
     <Chip
       size="small"
@@ -165,6 +167,27 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
   );
 }
 
+function SendAgain({ text }: { text: string }) {
+  const send = useAgentStore((s) => s.send);
+  const status = useAgentStore((s) => s.status);
+  const [sent, setSent] = useState(false);
+  if (sent) return null;
+  const reconnecting = status === "offline" || status === "connecting";
+  return (
+    <Button
+      size="small"
+      disabled={status !== "ready"}
+      onClick={() => {
+        setSent(true);
+        void send(text);
+      }}
+      sx={{ display: "block", mx: "auto" }}
+    >
+      {reconnecting ? "Send again (reconnecting…)" : "Send again"}
+    </Button>
+  );
+}
+
 function Item({ item }: { item: AgentItem }) {
   switch (item.kind) {
     case "user":
@@ -263,13 +286,12 @@ function Item({ item }: { item: AgentItem }) {
       return <PermissionCard item={item} />;
     case "note":
       return (
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          sx={{ display: "block", textAlign: "center", px: 3, py: 1 }}
-        >
-          {item.text}
-        </Typography>
+        <Box sx={{ textAlign: "center", px: 3, py: 1 }}>
+          <Typography variant="caption" color="text.secondary">
+            {item.text}
+          </Typography>
+          {item.retry && <SendAgain text={item.retry} />}
+        </Box>
       );
   }
 }

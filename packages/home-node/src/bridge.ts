@@ -4,6 +4,7 @@ import { Readable, Writable } from "node:stream";
 import type { NostrDuplex } from "@formstr/nostr-transport";
 import { nip19 } from "nostr-tools";
 
+import { agentSpawnOptions, agentStarted, stopAgent } from "./agents.js";
 import type { HarnessConfig } from "./config.js";
 import type { HomeNodeState } from "./state.js";
 
@@ -31,11 +32,16 @@ export function bridgeToHarness(
   const child = spawn(harness.command, harness.args ?? [], {
     cwd: harness.cwd,
     env: { ...process.env, ...harness.env },
-    stdio: ["pipe", "pipe", "inherit"],
+    // Not "inherit": an agent holding the node's own output open would hide the
+    // node exiting from the desktop app (which restarts it).
+    stdio: ["pipe", "pipe", "pipe"],
+    ...agentSpawnOptions,
   });
+  agentStarted(child);
+  child.stderr?.on("data", (d: Buffer) => process.stderr.write(d));
 
   const kill = () => {
-    if (!child.killed) child.kill();
+    stopAgent(child);
     void duplex.close().catch(() => {});
   };
 

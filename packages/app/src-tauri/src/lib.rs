@@ -1,4 +1,6 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::Manager;
@@ -24,7 +26,14 @@ struct HomeNodeInfo {
 struct HomeNode {
   child: Mutex<Option<CommandChild>>,
   info: HomeNodeInfo,
+  /** Set when the app is quitting, so the node isn't restarted. */
+  exiting: AtomicBool,
+  restarts: AtomicU32,
 }
+
+/// Give up restarting a home node that keeps dying, rather than spin.
+#[cfg(desktop)]
+const MAX_RESTARTS: u32 = 20;
 
 const ADMIN_PORT: u16 = 4577;
 const RELAY_PORT: u16 = 4578;
@@ -73,6 +82,7 @@ pub fn run() {
       #[cfg(desktop)]
       if let tauri::RunEvent::Exit = _event {
         if let Some(state) = _app.try_state::<HomeNode>() {
+          state.exiting.store(true, Ordering::SeqCst);
           if let Some(child) = state.child.lock().unwrap().take() {
             let _ = child.kill();
           }
@@ -84,11 +94,27 @@ pub fn run() {
 /// Start the home node with its config in the app's data folder. On first run
 /// the home node creates that config itself (new key, default relays, no
 /// paired devices). It gets a fresh admin token and the path of the bundled
-/// Claude Code (`karm-claude`, next to the app's executable).
+/// Claude Code (`karm-claude`, next to the app's executable). If it ever exits
+/// while the app is running, it's restarted.
 #[cfg(desktop)]
 fn start_home_node(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+  app.manage(HomeNode {
+    child: Mutex::new(None),
+    info: HomeNodeInfo {
+      admin_url: format!("http://127.0.0.1:{ADMIN_PORT}"),
+      admin_token: new_token(),
+      local_relay: format!("ws://127.0.0.1:{RELAY_PORT}"),
+    },
+    exiting: AtomicBool::new(false),
+    restarts: AtomicU32::new(0),
+  });
+  spawn_home_node(app.clone())
+}
+
+#[cfg(desktop)]
+fn spawn_home_node(app: tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+  let state = app.state::<HomeNode>();
   let config = app.path().app_data_dir()?.join("home-node.json");
-  let token = new_token();
   let claude = std::env::current_exe()?
     .parent()
     .map(|dir| dir.join(if cfg!(windows) { "karm-claude.exe" } else { "karm-claude" }))
@@ -98,22 +124,16 @@ fn start_home_node(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
     .shell()
     .sidecar("karm-home-node")?
     .arg(config.to_string_lossy().to_string())
-    .env("HOME_NODE_ADMIN_TOKEN", &token);
+    .env("HOME_NODE_ADMIN_TOKEN", &state.info.admin_token)
+    // Tells the node it's inside the app: it stops when the app goes away.
+    .env("KARM_DESKTOP", "1");
   if let Some(claude) = &claude {
     command = command.env("KARM_CLAUDE_BIN", claude.to_string_lossy().to_string());
   } else {
     log::warn!("bundled Claude Code (karm-claude) not found next to the app");
   }
   let (mut events, child) = command.spawn()?;
-
-  app.manage(HomeNode {
-    child: Mutex::new(Some(child)),
-    info: HomeNodeInfo {
-      admin_url: format!("http://127.0.0.1:{ADMIN_PORT}"),
-      admin_token: token,
-      local_relay: format!("ws://127.0.0.1:{RELAY_PORT}"),
-    },
-  });
+  *state.child.lock().unwrap() = Some(child);
 
   tauri::async_runtime::spawn(async move {
     while let Some(event) = events.recv().await {
@@ -126,6 +146,19 @@ fn start_home_node(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
         }
         CommandEvent::Terminated(status) => {
           log::warn!("home-node exited with {:?}", status.code);
+          let state = app.state::<HomeNode>();
+          if state.exiting.load(Ordering::SeqCst) {
+            break;
+          }
+          let n = state.restarts.fetch_add(1, Ordering::SeqCst) + 1;
+          if n > MAX_RESTARTS {
+            log::error!("home-node keeps exiting; not restarting again");
+            break;
+          }
+          tokio::time::sleep(Duration::from_secs(2)).await;
+          if let Err(err) = spawn_home_node(app.clone()) {
+            log::error!("could not restart the home node: {err}");
+          }
           break;
         }
         _ => {}

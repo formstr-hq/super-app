@@ -30,7 +30,12 @@ export type AgentItem =
       /** The option chosen, once answered. */
       answer?: string;
     }
-  | { kind: "note"; id: string; text: string };
+  | {
+      kind: "note";
+      id: string;
+      text: string;
+      /** A message to offer sending again. */ retry?: string;
+    };
 
 interface AgentState {
   status: AgentStatus;
@@ -52,6 +57,11 @@ let connecting: Promise<void> | null = null;
 const waiting = new Map<string, (optionId: string | null) => void>();
 /** The agent message being streamed in this turn, if any. */
 let streamingId: string | null = null;
+/** The message the agent is working on, until it answers. */
+let inFlight: string | null = null;
+/** Automatic reconnection after a dropped connection. */
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let retries = 0;
 
 /** A one-line description of what a tool wants to do. */
 function describe(
@@ -76,7 +86,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
     streamingId = null;
     for (const resolve of waiting.values()) resolve(null);
     waiting.clear();
+    if (inFlight !== null) {
+      push({
+        kind: "note",
+        id: uuid(),
+        text: "The connection dropped before the agent answered.",
+        retry: inFlight,
+      });
+      inFlight = null;
+    }
     set({ status: "offline", problem: why });
+    // Keep trying in the background: the computer may be restarting Karm, or
+    // the network coming back. 2s, 5s, 10s, then every 30s.
+    clearTimeout(retryTimer);
+    const delay = [2000, 5000, 10000][retries] ?? 30000;
+    retries++;
+    retryTimer = setTimeout(() => {
+      if (!client && get().status === "offline") void get().connect();
+    }, delay);
   };
 
   return {
@@ -147,7 +174,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
           // "." = the work folder the computer is set to (it decides, not the phone).
           await c.connect(".");
           client = c;
-          set({ status: "ready" });
+          retries = 0;
+          set({ status: "ready", problem: null });
           // When the tunnel drops, say so instead of hanging.
           duplex.closed?.then(() => client === c && lost(`Lost the connection to ${node.name}.`));
         } catch (e) {
@@ -172,8 +200,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (!client) return;
       streamingId = null;
       set({ status: "working" });
+      inFlight = t;
       try {
         const stop = await client.prompt(t);
+        inFlight = null;
         if (stop === "max_tokens" || stop === "max_turn_requests")
           push({
             kind: "note",
@@ -188,6 +218,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         }
       } finally {
         streamingId = null;
+        if (client) inFlight = null;
       }
     },
 

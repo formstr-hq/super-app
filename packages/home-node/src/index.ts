@@ -8,6 +8,7 @@ import type { NostrDuplex } from "@formstr/nostr-transport";
 import { getPublicKey, nip19 } from "nostr-tools";
 
 import { startAdminServer } from "./admin/server.js";
+import { trackAgents } from "./agents.js";
 import { bridgeToHarness } from "./bridge.js";
 import { loadConfig, type ResolvedConfig } from "./config.js";
 import { extendPath } from "./harnesses.js";
@@ -16,9 +17,52 @@ import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
 
+/**
+ * A relay refusing a connection or dropping one must never take the home node
+ * down (it did, on 22 Dec, via an unhandled socket error). Network errors are
+ * logged and ignored; anything else still stops the process, so real bugs
+ * aren't hidden (the desktop app restarts it).
+ */
+const NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "ECONNABORTED",
+  "ERR_SSL_WRONG_VERSION_NUMBER",
+]);
+function isNetworkError(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  return (
+    !!e &&
+    (NETWORK_CODES.has(e.code ?? "") || /websocket|socket hang up|network/i.test(e.message ?? ""))
+  );
+}
+function guard(kind: string) {
+  return (err: unknown) => {
+    if (isNetworkError(err)) {
+      console.warn(`relay connection problem (ignored): ${(err as Error)?.message ?? err}`);
+      return;
+    }
+    console.error(`${kind}:`, err);
+    process.exit(1);
+  };
+}
+process.on("uncaughtException", guard("uncaught exception"));
+process.on("unhandledRejection", guard("unhandled rejection"));
+
 function main(): void {
   extendPath();
   const cfg: ResolvedConfig = loadConfig();
+  // Stop agents left over from a run that was killed outright.
+  trackAgents(
+    `${cfg.path}.agents`,
+    (cmd) => cfg.exposed.some((h) => cmd.includes(h.command)) || cmd.includes("karm-claude"),
+  );
   const signer = new LocalSigner(cfg.secretKey);
   const { runtime, relayStatus } = createNodeRuntime();
   const myPubkey = getPublicKey(cfg.secretKey);
@@ -88,6 +132,13 @@ function main(): void {
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  // Inside the desktop app, stop when the app goes away (its pipe to us closes),
+  // even if it was killed without a chance to stop us.
+  if (process.env.KARM_DESKTOP) {
+    process.stdin.on("end", shutdown);
+    process.stdin.on("close", shutdown);
+    process.stdin.resume();
+  }
 }
 
 main();
