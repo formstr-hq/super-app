@@ -174,6 +174,13 @@ Built and verified:
   (add `DESKTOP=1` for the compiled sidecars with a near-empty PATH), plus the browser flows in
   phone-size Chrome (pair → agent → permission → file written on the computer).
 
+Robustness (found by running the real desktop app, 23 Dec): a refused relay connection crashed the
+bundled node; now network errors are ignored, the desktop app restarts the node if it exits, agents
+run in their own process group and die with the node (leftovers from a hard kill are stopped on the
+next start), the node exits when the app goes away (`KARM_DESKTOP`), and the agent screen reconnects
+by itself and offers "Send again" for a message lost in a drop. nos.lol is out of the defaults.
+The work folder is set on the computer (Devices → Change, `POST /api/cwd`); sessions ask for ".".
+
 Agent context (founder: "make it easy to manage, it might get out of hand"): one agent session
 per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
 view of the pinned pages it starts from, and one session per project.

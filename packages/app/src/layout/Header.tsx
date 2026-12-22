@@ -6,6 +6,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import { AccountMenu } from "../components/AccountMenu";
 import { RelayStatus } from "../components/RelayStatus";
 import { Wordmark } from "../components/Wordmark";
+import { isDesktopApp } from "../karm/platform";
 import { moduleForPath } from "../lib/moduleAccent";
 import { useAuthStore, useSettingsStore } from "../stores";
 import { MONO_FONT } from "../theme";
@@ -17,6 +18,10 @@ const NAV_ITEMS = [
   { label: "Kanban", path: "/kanban" },
   { label: "Drive", path: "/drive" },
 ] as const;
+
+/** In the desktop app, also the page for connecting phones and other devices. */
+const navItems = () =>
+  isDesktopApp() ? [...NAV_ITEMS, { label: "Devices", path: "/devices" } as const] : NAV_ITEMS;
 
 const ROUTE_LABELS: Record<string, string> = {
   "/forms": "Forms",
@@ -69,7 +74,7 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
 
         {/* Module tabs (desktop) */}
         <Box sx={{ display: { xs: "none", md: "flex" }, alignItems: "center", gap: 0.25, ml: 1 }}>
-          {NAV_ITEMS.map(({ label, path }) => (
+          {navItems().map(({ label, path }) => (
             <NavLink key={path} to={path} style={{ textDecoration: "none" }}>
               {({ isActive }) => (
                 <Box

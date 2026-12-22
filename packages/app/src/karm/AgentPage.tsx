@@ -9,7 +9,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { ArrowUp, Check, RotateCcw, Square, Terminal, X } from "lucide-react";
+import { ArrowUp, Check, RotateCcw, Smartphone, Square, Terminal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -368,6 +368,15 @@ export function AgentPage() {
           Your agent
         </Typography>
         <StatusChip />
+        {isDesktopApp() && (
+          <Button
+            size="small"
+            startIcon={<Smartphone size={15} />}
+            onClick={() => navigate("/devices")}
+          >
+            Connect your phone
+          </Button>
+        )}
         <Tooltip title="Start fresh: a new conversation with an empty context">
           <span>
             <IconButton
