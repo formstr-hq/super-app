@@ -25,7 +25,7 @@
     "@formstr/calendar-sdk": "^0.1.0",
     "@formstr/core": "workspace:*",
     "@noble/hashes": "^1.8.0",
-    "nostr-tools": "^2.23.3",
+    "nostr-tools": "^2.24.3",
     "zod": "^3.24.0",
     "zod-to-json-schema": "^3.24.0"
   },

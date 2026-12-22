@@ -54,8 +54,8 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0
       nostr-tools:
-        specifier: ^2.23.3
-        version: 2.23.3(typescript@5.9.3)
+        specifier: ^2.24.3
+        version: 2.24.3(typescript@5.9.3)
       zod:
         specifier: ^3.24.0
         version: 3.25.76
@@ -118,8 +118,8 @@ importers:
         specifier: ^1.8.0
         version: 1.8.0(react@19.2.5)
       nostr-tools:
-        specifier: ^2.23.3
-        version: 2.23.3(typescript@5.9.3)
+        specifier: ^2.24.3
+        version: 2.24.3(typescript@5.9.3)
       notistack:
         specifier: ^3.0.1
         version: 3.0.2(csstype@3.2.3)(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
@@ -191,8 +191,8 @@ importers:
         specifier: ^2.0.1
         version: 2.0.1
       nostr-tools:
-        specifier: ^2.16.0
-        version: 2.23.3(typescript@5.9.3)
+        specifier: ^2.24.3
+        version: 2.24.3(typescript@5.9.3)
     devDependencies:
       '@vitest/coverage-v8':
         specifier: ^3.2.4
@@ -2903,14 +2903,6 @@ packages:
   node-releases@2.0.37:
     resolution: {integrity: sha512-1h5gKZCF+pO/o3Iqt5Jp7wc9rH3eJJ0+nh/CIoiRwjRxde/hAHyLPXYN4V3CqKAbiZPSeJFSWHmJsbkicta0Eg==}
 
-  nostr-tools@2.23.3:
-    resolution: {integrity: sha512-AALyt9k8xPdF4UV2mlLJ2mgCn4kpTB0DZ8t2r6wjdUh6anfx2cTVBsHUlo9U0EY/cKC5wcNyiMAmRJV5OVEalA==}
-    peerDependencies:
-      typescript: '>=5.0.0'
-    peerDependenciesMeta:
-      typescript:
-        optional: true
-
   nostr-tools@2.24.3:
     resolution: {integrity: sha512-8vPgdWuje+H0v2bnxo1/hZOi8VLLMqGjfO+Oxqkx+J22r76rIt/iICKZKBoTXWAP2qTYKCQv89M4A3PRc48JYw==}
     peerDependencies:
@@ -4389,7 +4381,7 @@ snapshots:
   '@formstr/calendar-sdk@0.1.0(@formstr/local-relay@0.6.1(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
       '@noble/hashes': 1.8.0
-      nostr-tools: 2.23.3(typescript@5.9.3)
+      nostr-tools: 2.24.3(typescript@5.9.3)
       rrule: 2.8.1
     optionalDependencies:
       '@formstr/local-relay': 0.6.1(typescript@5.9.3)
@@ -4399,7 +4391,7 @@ snapshots:
   '@formstr/kanban-sdk@0.1.1(typescript@5.9.3)':
     dependencies:
       '@noble/hashes': 1.8.0
-      nostr-tools: 2.23.3(typescript@5.9.3)
+      nostr-tools: 2.24.3(typescript@5.9.3)
     transitivePeerDependencies:
       - typescript
 
@@ -6444,18 +6436,6 @@ snapshots:
       semver: 6.3.1
 
   node-releases@2.0.37: {}
-
-  nostr-tools@2.23.3(typescript@5.9.3):
-    dependencies:
-      '@noble/ciphers': 2.1.1
-      '@noble/curves': 2.0.1
-      '@noble/hashes': 2.0.1
-      '@scure/base': 2.0.0
-      '@scure/bip32': 2.0.1
-      '@scure/bip39': 2.0.1
-      nostr-wasm: 0.1.0
-    optionalDependencies:
-      typescript: 5.9.3
 
   nostr-tools@2.24.3(typescript@5.9.3):
     dependencies:
