@@ -147,6 +147,41 @@ Follow-ups:
 - Real icons (`src-tauri/app-icon.png` is a placeholder; Android uses Capacitor's defaults).
 - Admin port 4577 is fixed; a second home node on the same machine will fail to start.
 
+### Phone + pairing (branch `feat/karm-phone`, 23 Dec)
+
+Design first: `marketing/karma-people/prototype/phone.html` (pairing handoff, desktop + phone side
+by side; phone app screens). The founder approved it before the build.
+
+Built and verified:
+
+- **Admin API locked down** (it used to accept any web page's POST): token on every `/api/*`
+  call (generated on first run; the desktop app passes its own via `HOME_NODE_ADMIN_TOKEN`), Host
+  check, JSON-only POSTs, CORS only for Karm's windows and localhost.
+- **Home node's own relay** (`relay.ts`, port 4578, all interfaces): only tunnel kinds + pair
+  requests, signature-checked, paired devices only, nothing stored.
+- **Pairing** (`transport/src/pairing.ts` + `home-node/src/pairing.ts`): one-time 10-minute
+  `karm://pair?n=&s=&r=` link (the QR code), encrypted request/result on kind 20052, three
+  distinct pictures from the secret and both keys, confirmed on the computer. Admin routes
+  `/api/pair/start|status|confirm`. Devices have names.
+- **Claude Code ships with the desktop app**: the adapter compiled into `karm-claude` (it embeds
+  Claude Code's CLI) and run via a `bun` shim that is the binary itself (`BUN_BE_BUN=1`); the home
+  node extends PATH with the usual install dirs. Only a Claude login is needed.
+- **App screens** (`packages/app/src/karm/`): `/pair` (phone), `/devices` (desktop), `/agent`
+  (ACP chat: streamed replies, tool lines, Allow once / Always here / Deny cards, context meter +
+  Start fresh, Stop). Phone app opens on `/agent` (or `/pair`), desktop on `/agent`.
+- **Android**: camera permission, `karm://pair` deep links, ws:// to the LAN relay.
+- **Local tests** (run before every push): `pnpm --filter @formstr/home-node test:local`
+  (add `DESKTOP=1` for the compiled sidecars with a near-empty PATH), plus the browser flows in
+  phone-size Chrome (pair → agent → permission → file written on the computer).
+
+Agent context (founder: "make it easy to manage, it might get out of hand"): one agent session
+per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
+view of the pinned pages it starts from, and one session per project.
+
+Known gaps: the phone needs the home relay on the same network or a public relay that carries
+kinds 20050/20052 (relay.formstr.app rate-limited us on 22 Dec); no in-app Claude sign-in yet
+(uses Claude Code's existing login); unsigned builds; placeholder icons; fixed ports 4577/4578.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses
