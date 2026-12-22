@@ -10,6 +10,8 @@ import { getPublicKey, nip19 } from "nostr-tools";
 import { startAdminServer } from "./admin/server.js";
 import { bridgeToHarness } from "./bridge.js";
 import { loadConfig, type ResolvedConfig } from "./config.js";
+import { Pairing } from "./pairing.js";
+import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
 
@@ -20,9 +22,21 @@ function main(): void {
   const myPubkey = getPublicKey(cfg.secretKey);
   const state = new HomeNodeState();
 
+  // Our own relay first: devices that can reach this machine use it, the rest
+  // use the public relays.
+  const localRelay = cfg.relay
+    ? startEmbeddedRelay({
+        port: cfg.relay.port,
+        host: cfg.relay.host,
+        nodePubkey: myPubkey,
+        isDevice: (pk) => cfg.whitelist.has(pk),
+      })
+    : null;
+  const relays = [...new Set(cfg.relay ? [cfg.relay.url, ...cfg.relays] : cfg.relays)];
+
   console.log("formstr home node");
   console.log("  npub:   ", nip19.npubEncode(myPubkey));
-  console.log("  relays: ", cfg.relays.join(", "));
+  console.log("  relays: ", relays.join(", "));
   console.log("  privacy:", cfg.privacy);
   console.log(
     `  exposed: ${cfg.exposed.map((h) => h.command).join(", ")}` +
@@ -30,9 +44,8 @@ function main(): void {
   );
   console.log("  default:", cfg.harness.command, (cfg.harness.args ?? []).join(" "));
 
-  const listener = listen(
-    { runtime, signer, relays: cfg.relays, privacy: cfg.privacy },
-    (pubkey: string) => cfg.whitelist.has(pubkey),
+  const listener = listen({ runtime, signer, relays, privacy: cfg.privacy }, (pubkey: string) =>
+    cfg.whitelist.has(pubkey),
   );
   const ocConfigPath = join(tmpdir(), "formstr-home-node-opencode.json");
   listener.onConnection((duplex: NostrDuplex) => {
@@ -51,15 +64,24 @@ function main(): void {
     bridgeToHarness(duplex, { ...cfg.harness, env }, state);
   });
 
-  const admin = startAdminServer({ cfg, state, myPubkey, relayStatus });
+  const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
+  const stopPairing = pairing.start();
+  const admin = startAdminServer({
+    cfg,
+    state,
+    myPubkey,
+    relayStatus,
+    extraRoutes: pairing.routes,
+  });
   console.log("  admin:  ", admin.urls.join("  "));
-  if (admin.ygg)
-    console.log("  (reachable over Yggdrasil — the admin UI has no auth; trust your mesh)");
+  if (admin.ygg) console.log("  (also reachable over Yggdrasil; the admin API needs the token)");
   console.log("listening — waiting for whitelisted edge devices…");
 
   const shutdown = () => {
     console.log("\nshutting down…");
     admin.close();
+    stopPairing();
+    localRelay?.close();
     void listener.close().finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);

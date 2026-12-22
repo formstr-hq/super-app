@@ -49,6 +49,15 @@ export interface HomeNodeConfig {
    * don't depend on public relays. Set `enabled: false` to turn it off.
    */
   relay?: { enabled?: boolean; port?: number; host?: string };
+  /** Names for paired devices, by npub (the whitelist stays the source of truth). */
+  devices?: Record<string, DeviceInfo>;
+}
+
+export interface DeviceInfo {
+  name: string;
+  platform?: string;
+  /** ISO date. */
+  addedAt: string;
 }
 
 /** Resolved config with keys decoded to hex. Keeps `raw`+`path` for persistence. */
@@ -148,7 +157,9 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
         ? null
         : (() => {
             const port = raw.relay?.port ?? DEFAULT_RELAY_PORT;
-            const host = raw.relay?.host ?? "127.0.0.1";
+            // All interfaces by default, so a phone on the same network can use it.
+            // It only carries paired-device traffic (see relay.ts).
+            const host = raw.relay?.host ?? "0.0.0.0";
             const shown = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
             return { port, host, url: `ws://${shown}:${port}` };
           })(),
@@ -219,6 +230,12 @@ export function updateWhitelist(
   cfg.raw.whitelist = [...npubs];
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
   return hex;
+}
+
+/** Remember a paired device's name, and persist it. */
+export function rememberDevice(cfg: ResolvedConfig, npub: string, info: DeviceInfo): void {
+  cfg.raw.devices = { ...cfg.raw.devices, [npub]: info };
+  writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
 }
 
 /** Set the model live (affects newly spawned sessions) and persist it. */

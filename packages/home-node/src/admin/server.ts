@@ -39,6 +39,7 @@ function buildStatus(deps: AdminDeps) {
     },
     relayStatus: relayStatus(),
     whitelist: cfg.raw.whitelist,
+    devices: cfg.raw.whitelist.map((npub) => ({ npub, ...cfg.raw.devices?.[npub] })),
     sessions: state.snapshot().sessions,
   };
 }
