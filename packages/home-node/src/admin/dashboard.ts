@@ -108,19 +108,21 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
     ).join("") || '<div class="empty">none — nobody can connect</div>';
   }
 
-  async function killSession(id) { await fetch('/api/sessions/kill', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id})}); }
-  async function removeNpub(npub) { await fetch('/api/whitelist', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({npub,action:'remove'})}); }
+  const TOKEN = '__ADMIN_TOKEN__';
+  const H = {'content-type':'application/json', authorization: 'Bearer ' + TOKEN};
+  async function killSession(id) { await fetch('/api/sessions/kill', {method:'POST',headers:H,body:JSON.stringify({id})}); }
+  async function removeNpub(npub) { await fetch('/api/whitelist', {method:'POST',headers:H,body:JSON.stringify({npub,action:'remove'})}); }
   $("modelBtn").onclick = async () => {
-    await fetch('/api/model', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:$("modelInput").value.trim()})});
+    await fetch('/api/model', {method:'POST',headers:H,body:JSON.stringify({model:$("modelInput").value.trim()})});
   };
   $("addBtn").onclick = async () => {
     const npub = $("npubInput").value.trim();
     if (!npub) return;
-    const res = await fetch('/api/whitelist', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({npub,action:'add'})});
+    const res = await fetch('/api/whitelist', {method:'POST',headers:H,body:JSON.stringify({npub,action:'add'})});
     if (res.ok) $("npubInput").value = ''; else alert('Invalid npub');
   };
 
-  const es = new EventSource('/api/events');
+  const es = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   es.onmessage = (e) => render(JSON.parse(e.data));
 </script>
 </body>

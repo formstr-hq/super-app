@@ -14,3 +14,15 @@ export { connect, listen } from "./transport";
 export type { TransportOptions, NostrDuplex, Listener, Allowlist, PrivacyMode } from "./types";
 export { FrameType } from "./frame";
 export type { Frame } from "./frame";
+export {
+  PAIR_KIND,
+  PAIR_PICTURES,
+  buildPairLink,
+  parsePairLink,
+  newPairSecret,
+  pairPictures,
+  openPairEvent,
+  sendPairResult,
+  requestPairing,
+} from "./pairing";
+export type { PairLink, PairRequest, PairResult } from "./pairing";

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
@@ -38,8 +39,16 @@ export interface HomeNodeConfig {
   model?: string;
   /** Wire privacy mode. Default "nip44". */
   privacy?: "nip44" | "nip59";
-  /** Local admin dashboard. `host` may be "yggdrasil" to bind the mesh address. */
-  admin?: { port?: number; host?: string };
+  /**
+   * Local admin dashboard. `host` may be "yggdrasil" to bind the mesh address.
+   * `token` is required on every API call; generated on first run.
+   */
+  admin?: { port?: number; host?: string; token?: string };
+  /**
+   * The home node's own small relay, so devices that can reach this machine
+   * don't depend on public relays. Set `enabled: false` to turn it off.
+   */
+  relay?: { enabled?: boolean; port?: number; host?: string };
 }
 
 /** Resolved config with keys decoded to hex. Keeps `raw`+`path` for persistence. */
@@ -56,12 +65,15 @@ export interface ResolvedConfig {
   /** Model to run (OPENCODE_MODEL for opencode), or null for the harness default. */
   model: string | null;
   privacy: "nip44" | "nip59";
-  admin: { port: number; host: string };
+  admin: { port: number; host: string; token: string };
+  /** The embedded relay, or null if disabled. */
+  relay: { port: number; host: string; url: string } | null;
   path: string;
   raw: HomeNodeConfig;
 }
 
 export const DEFAULT_ADMIN_PORT = 4577;
+export const DEFAULT_RELAY_PORT = 4578;
 export const DEFAULT_RELAYS = ["wss://relay.formstr.app", "wss://relay.damus.io", "wss://nos.lol"];
 
 function decodeNsec(nsec: string): Uint8Array {
@@ -125,7 +137,21 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
     harnessAuto,
     model: raw.model ?? null,
     privacy: raw.privacy ?? "nip44",
-    admin: { port: raw.admin?.port ?? DEFAULT_ADMIN_PORT, host: raw.admin?.host ?? "127.0.0.1" },
+    admin: {
+      port: raw.admin?.port ?? DEFAULT_ADMIN_PORT,
+      host: raw.admin?.host ?? "127.0.0.1",
+      // The desktop app passes its own token so it can call the API.
+      token: process.env.HOME_NODE_ADMIN_TOKEN || raw.admin?.token || "",
+    },
+    relay:
+      raw.relay?.enabled === false
+        ? null
+        : (() => {
+            const port = raw.relay?.port ?? DEFAULT_RELAY_PORT;
+            const host = raw.relay?.host ?? "127.0.0.1";
+            const shown = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+            return { port, host, url: `ws://${shown}:${port}` };
+          })(),
     path,
     raw,
   };
@@ -139,8 +165,12 @@ export function defaultConfig(): HomeNodeConfig {
     whitelist: [],
     cwd: homedir(),
     privacy: "nip44",
-    admin: { port: DEFAULT_ADMIN_PORT, host: "127.0.0.1" },
+    admin: { port: DEFAULT_ADMIN_PORT, host: "127.0.0.1", token: newToken() },
   };
+}
+
+function newToken(): string {
+  return randomBytes(24).toString("base64url");
 }
 
 /**
@@ -160,6 +190,10 @@ export function loadConfig(): ResolvedConfig {
     raw = JSON.parse(readFileSync(path, "utf8")) as HomeNodeConfig;
   } catch (err) {
     throw new Error(`could not read config at ${path}: ${(err as Error).message}`);
+  }
+  if (!raw.admin?.token) {
+    raw.admin = { ...raw.admin, token: newToken() };
+    writeFileSync(path, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
   }
   return resolveConfig(raw, path);
 }

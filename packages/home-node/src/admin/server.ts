@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import { nip19 } from "nostr-tools";
@@ -14,6 +15,8 @@ export interface AdminDeps {
   myPubkey: string;
   /** Live relay connection status, e.g. from NostrRuntime.pool.listConnectionStatus(). */
   relayStatus: () => Record<string, boolean>;
+  /** Extra routes (e.g. pairing), tried before the built-in ones. Return true if handled. */
+  extraRoutes?: (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 }
 
 function buildStatus(deps: AdminDeps) {
@@ -22,6 +25,7 @@ function buildStatus(deps: AdminDeps) {
     node: {
       npub: nip19.npubEncode(myPubkey),
       relays: cfg.relays,
+      localRelay: cfg.relay?.url ?? null,
       privacy: cfg.privacy,
       harnessAuto: cfg.harnessAuto,
       model: cfg.model,
@@ -39,7 +43,7 @@ function buildStatus(deps: AdminDeps) {
   };
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
   try {
@@ -49,10 +53,48 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
-const json = (res: ServerResponse, code: number, body: unknown) => {
+export const json = (res: ServerResponse, code: number, body: unknown) => {
   res.writeHead(code, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
 };
+
+/**
+ * Origins allowed to call the API from a browser: Karm's own windows (Tauri,
+ * Capacitor) and local development. Every call still needs the token; this
+ * only decides which pages may read the responses.
+ */
+function allowedOrigin(origin: string | undefined): string | null {
+  if (!origin) return null;
+  if (
+    origin === "tauri://localhost" ||
+    origin === "http://tauri.localhost" ||
+    origin === "https://tauri.localhost" ||
+    origin === "capacitor://localhost" ||
+    origin === "https://localhost" ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+  )
+    return origin;
+  return null;
+}
+
+function tokenMatches(given: string | null, expected: string): boolean {
+  if (!given || !expected) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The token from `Authorization: Bearer …`, or `?token=` (EventSource can't set headers). */
+function requestToken(req: IncomingMessage, url: URL): string | null {
+  const auth = req.headers.authorization;
+  if (auth?.startsWith("Bearer ")) return auth.slice(7);
+  return url.searchParams.get("token");
+}
+
+const LOCKED_HTML = `<!doctype html><meta charset="utf-8"><title>Karm home node</title>
+<body style="font:15px system-ui;max-width:520px;margin:80px auto;color:#222">
+<h2>Karm home node</h2><p>Open this page from the Karm app, or use the link with the token that the
+home node printed when it started.</p></body>`;
 
 export interface AdminServer {
   /** Browser URLs the dashboard is reachable on (localhost + Yggdrasil, etc.). */
@@ -62,26 +104,76 @@ export interface AdminServer {
   close(): void;
 }
 
-/** Start the admin dashboard, binding localhost and/or the Yggdrasil address. */
+/**
+ * Start the admin dashboard and API, binding localhost and/or the Yggdrasil
+ * address. Every API call needs the admin token; requests must name one of the
+ * bound hosts (blocks DNS rebinding); POST bodies must be JSON (blocks plain
+ * cross-site form posts).
+ */
 export function startAdminServer(deps: AdminDeps): AdminServer {
   const { cfg, state } = deps;
   const { hosts, ygg } = resolveAdminHosts(cfg.admin.host);
+  const okHosts = new Set([
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
+    ...hosts.map((h) => (h.includes(":") ? `[${h}]` : h)),
+  ]);
 
   const handler = (req: IncomingMessage, res: ServerResponse) => {
-    const url = req.url ?? "/";
-
-    if (req.method === "GET" && (url === "/" || url === "/index.html")) {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(DASHBOARD_HTML);
+    const hostHeader = (req.headers.host ?? "").replace(/:\d+$/, "");
+    if (!okHosts.has(hostHeader)) {
+      res.writeHead(403);
+      res.end();
       return;
     }
 
-    if (req.method === "GET" && url === "/api/status") {
+    const origin = allowedOrigin(req.headers.origin);
+    if (origin) {
+      res.setHeader("access-control-allow-origin", origin);
+      res.setHeader("vary", "origin");
+      res.setHeader("access-control-allow-headers", "authorization, content-type");
+      res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+    }
+    if (req.method === "OPTIONS") {
+      res.writeHead(origin ? 204 : 403);
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const authed = tokenMatches(requestToken(req, url), cfg.admin.token);
+
+    if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+      res.writeHead(authed ? 200 : 401, { "content-type": "text/html; charset=utf-8" });
+      res.end(authed ? DASHBOARD_HTML.replace("__ADMIN_TOKEN__", cfg.admin.token) : LOCKED_HTML);
+      return;
+    }
+
+    if (!url.pathname.startsWith("/api/")) {
+      json(res, 404, { error: "not found" });
+      return;
+    }
+    if (!authed) {
+      json(res, 401, { error: "missing or wrong admin token" });
+      return;
+    }
+    if (
+      req.method === "POST" &&
+      !(req.headers["content-type"] ?? "").startsWith("application/json")
+    ) {
+      json(res, 415, { error: "send JSON" });
+      return;
+    }
+
+    if (deps.extraRoutes?.(req, res, url)) return;
+
+    if (req.method === "GET" && url.pathname === "/api/status") {
       json(res, 200, buildStatus(deps));
       return;
     }
 
-    if (req.method === "GET" && url === "/api/events") {
+    if (req.method === "GET" && url.pathname === "/api/events") {
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -99,16 +191,16 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
       return;
     }
 
-    if (req.method === "POST" && url === "/api/sessions/kill") {
-      void readBody(req).then((body) => {
+    if (req.method === "POST" && url.pathname === "/api/sessions/kill") {
+      void readJson(req).then((body) => {
         const ok = state.kill(String(body.id ?? ""));
         json(res, ok ? 200 : 404, { ok });
       });
       return;
     }
 
-    if (req.method === "POST" && url === "/api/model") {
-      void readBody(req).then((body) => {
+    if (req.method === "POST" && url.pathname === "/api/model") {
+      void readJson(req).then((body) => {
         updateModel(cfg, String(body.model ?? ""));
         state.emit("change");
         json(res, 200, { ok: true, model: cfg.model });
@@ -116,8 +208,8 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
       return;
     }
 
-    if (req.method === "POST" && url === "/api/whitelist") {
-      void readBody(req).then((body) => {
+    if (req.method === "POST" && url.pathname === "/api/whitelist") {
+      void readJson(req).then((body) => {
         const npub = String(body.npub ?? "");
         const action = body.action === "remove" ? "remove" : "add";
         try {
@@ -146,7 +238,7 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
   });
 
   return {
-    urls: hosts.map((h) => toUrl(h, cfg.admin.port)),
+    urls: hosts.map((h) => `${toUrl(h, cfg.admin.port)}/?token=${cfg.admin.token}`),
     ygg,
     close: () => servers.forEach((s) => s.close()),
   };
