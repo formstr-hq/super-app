@@ -144,7 +144,6 @@ Follow-ups:
   sidecar itself (`BUN_BE_BUN=1`).
 - **Signing:** macOS notarisation (Apple developer account), Windows code signing, Android release
   keystore, then GitHub Releases on tag.
-- Real icons (`src-tauri/app-icon.png` is a placeholder; Android uses Capacitor's defaults).
 - Admin port 4577 is fixed; a second home node on the same machine will fail to start.
 
 ### Phone + pairing (branch `feat/karm-phone`, 23 Dec)
@@ -195,7 +194,7 @@ view of the pinned pages it starts from, and one session per project.
 Away from home: verified 23 Dec through `relay.formstr.app` only (pair 3.5s, tunnel 4.7s, Claude
 answers ~18s; `NODE_RELAYS=… E2E_PHONE_RELAYS=… test:local`). It had rate-limited us on 22 Dec.
 Known gaps: no in-app Claude sign-in yet
-(uses Claude Code's existing login); unsigned builds; placeholder icons; fixed ports 4577/4578.
+(uses Claude Code's existing login); unsigned builds; fixed ports 4577/4578.
 
 ### Conversations and handoff (branch `feat/karm-sessions`, 23 Dec)
 
@@ -260,6 +259,10 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   (opencode) or moves Claude Code's transcript to `<app data>/deleted-conversations/<folder>/`
   (recoverable by moving it back to `~/.claude/projects/<folder>/`). Verified 23 Dec in the dev app
   (Claude and opencode; gone after reload).
+- **Icon** (founder's choice, 23 Dec: "F5" in `marketing/karma-people/prototype/icons-2.html`): a K
+  whose arms close on the left into the loop of क, with the form\* asterisk in red at the crossing.
+  Master: `packages/app/src-tauri/app-icon.svg`; every size (desktop, Android adaptive, themed and
+  splash, web) comes from `marketing/karma-people/assets/build-karm-icons.mjs` plus `tauri icon`.
 - **Typing indicator** shows for as long as the agent is busy, also under text it has written
   (Claude Code goes quiet after a line while it thinks; opencode streams its thinking). The hub counts
   overlapping messages, because Claude's adapter ends the first one when it picks up the second.

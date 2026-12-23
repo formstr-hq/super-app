@@ -30,6 +30,7 @@ import { ConnectionDetails } from "./ConnectionDetails";
 import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
 import { ConversationList, folderName } from "./ConversationList";
 import { savedHomeNode } from "./homeNodeLink";
+import { KarmMark } from "./KarmMark";
 import { Markdown } from "./Markdown";
 import { OptionPicker } from "./OptionPicker";
 import { isDesktopApp } from "./platform";
@@ -543,6 +544,9 @@ export function AgentPage() {
   if (status === "unpaired")
     return (
       <Box sx={{ maxWidth: 440, mx: "auto", px: 3, py: 8, textAlign: "center" }}>
+        <Box sx={{ mb: 2 }}>
+          <KarmMark />
+        </Box>
         <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
           Connect to your computer
         </Typography>
@@ -644,6 +648,9 @@ export function AgentPage() {
         <Starting />
         {!loading && !starting && items.length === 0 && status !== "offline" && (
           <Box sx={{ px: 3, py: 4, textAlign: "center" }}>
+            <Box sx={{ mb: 1.5 }}>
+              <KarmMark />
+            </Box>
             <Typography color="text.secondary" sx={{ mb: 2 }}>
               {status === "connecting"
                 ? `Connecting to ${node?.name ?? "your computer"}…`
