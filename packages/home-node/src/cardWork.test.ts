@@ -227,4 +227,20 @@ describe("cards worked on by agents", () => {
     await t.finish(); // and the agent finishing harms nothing
     expect((await t.request("_karm/board/get", t.p))?.error).toBeTruthy();
   });
+
+  it("makes a folder with a folderless project's first doc", async () => {
+    const t = setup();
+    const home = process.env.HOME;
+    process.env.HOME = t.dir;
+    try {
+      const { id } = t.projects.save({ name: "Taxes 2026" });
+      expect((await t.request("_karm/docs/list", { projectId: id }))?.result.docs).toEqual([]);
+      const made = await t.request("_karm/docs/create", { projectId: id, title: "Receipts" });
+      expect(made?.result).toMatchObject({ path: "Receipts.md", text: "# Receipts\n\n" });
+      expect(t.projects.find(id).folderLabel).toBe("~/Karm/Taxes-2026");
+      expect(t.inbox.some((m) => m.method === "_karm/projects")).toBe(true);
+    } finally {
+      process.env.HOME = home;
+    }
+  });
 });

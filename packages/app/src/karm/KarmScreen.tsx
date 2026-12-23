@@ -1,10 +1,12 @@
-import { Box, Button, ButtonBase, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Link, Typography } from "@mui/material";
 import { FolderKanban, MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { KarmMark } from "./KarmMark";
 import { isDesktopApp } from "./platform";
+
+const DOWNLOAD_URL = "https://github.com/formstr-hq/super-app/releases";
 
 const TABS = [
   { label: "Conversations", path: "/agent", icon: MessagesSquare },
@@ -55,11 +57,13 @@ export function KarmTabs() {
 }
 
 /** A scrolling page with the phone tabs under it. */
-export function KarmScreen({ children }: { children: ReactNode }) {
+export function KarmScreen({ children, wide }: { children: ReactNode; wide?: boolean }) {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-        <Box sx={{ maxWidth: 780, mx: "auto", px: { xs: 2, md: 3 }, py: 3 }}>{children}</Box>
+        <Box sx={{ maxWidth: wide ? 1240 : 780, mx: "auto", px: { xs: 2, md: 3 }, py: 3 }}>
+          {children}
+        </Box>
       </Box>
       <KarmTabs />
     </Box>
@@ -87,6 +91,15 @@ export function ConnectPrompt() {
       >
         Connect to my computer
       </Button>
+      {!isDesktopApp() && (
+        <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>
+          Karm isn’t on your computer yet?{" "}
+          <Link href={DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">
+            Download it
+          </Link>
+          , then connect this device.
+        </Typography>
+      )}
     </Box>
   );
 }

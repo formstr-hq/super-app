@@ -3,6 +3,7 @@ import { CSS } from "@dnd-kit/utilities";
 import type { KanbanCard } from "@formstr/kanban-sdk";
 import { Box, Card, Tooltip, Typography } from "@mui/material";
 import { Link2, Paperclip } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { shortCardKey } from "../../kanban/cardKey";
 
@@ -12,9 +13,11 @@ interface KanbanCardItemProps {
   card: KanbanCard;
   disabled: boolean;
   onOpen: () => void;
+  /** Shown instead of the usual footer; null for none. */
+  footer?: ReactNode;
 }
 
-export function KanbanCardItem({ card, disabled, onOpen }: KanbanCardItemProps) {
+export function KanbanCardItem({ card, disabled, onOpen, footer }: KanbanCardItemProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: card.id,
     disabled,
@@ -25,6 +28,9 @@ export function KanbanCardItem({ card, disabled, onOpen }: KanbanCardItemProps) 
       ref={setNodeRef}
       variant="outlined"
       onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onOpen();
+      }}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       {...attributes}
       {...listeners}
@@ -59,44 +65,48 @@ export function KanbanCardItem({ card, disabled, onOpen }: KanbanCardItemProps) 
         </Typography>
       )}
 
-      {/* Footer: identity and labels left, ownership and attachments right. */}
-      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
-        <Tooltip title={card.id}>
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 10.5 }}
-          >
-            {shortCardKey(card.id)}
-          </Typography>
-        </Tooltip>
-
-        {card.labels.length > 0 && (
-          <Box sx={{ display: "flex", gap: 0.5, minWidth: 0, overflow: "hidden" }}>
-            {card.labels.slice(0, 2).map((label) => (
-              <CardLabel key={label} label={label} />
-            ))}
-            {card.labels.length > 2 && (
-              <Tooltip title={card.labels.slice(2).join(", ")}>
-                <Box component="span">
-                  <CardLabel label={`+${card.labels.length - 2}`} />
-                </Box>
-              </Tooltip>
-            )}
-          </Box>
-        )}
-
-        <Box sx={{ flex: 1, minWidth: 4 }} />
-
-        {card.links.length > 0 && (
-          <MetaCount icon={<Link2 size={11} />} value={card.links.length} />
-        )}
-        {card.attachments.length > 0 && (
-          <MetaCount icon={<Paperclip size={11} />} value={card.attachments.length} />
-        )}
-        <AssigneeStack pubkeys={card.assignees} />
-      </Box>
+      {footer !== undefined ? footer : <DefaultFooter card={card} />}
     </Card>
+  );
+}
+
+/** Identity and labels left, ownership and attachments right. */
+function DefaultFooter({ card }: { card: KanbanCard }) {
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+      <Tooltip title={card.id}>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 10.5 }}
+        >
+          {shortCardKey(card.id)}
+        </Typography>
+      </Tooltip>
+
+      {card.labels.length > 0 && (
+        <Box sx={{ display: "flex", gap: 0.5, minWidth: 0, overflow: "hidden" }}>
+          {card.labels.slice(0, 2).map((label) => (
+            <CardLabel key={label} label={label} />
+          ))}
+          {card.labels.length > 2 && (
+            <Tooltip title={card.labels.slice(2).join(", ")}>
+              <Box component="span">
+                <CardLabel label={`+${card.labels.length - 2}`} />
+              </Box>
+            </Tooltip>
+          )}
+        </Box>
+      )}
+
+      <Box sx={{ flex: 1, minWidth: 4 }} />
+
+      {card.links.length > 0 && <MetaCount icon={<Link2 size={11} />} value={card.links.length} />}
+      {card.attachments.length > 0 && (
+        <MetaCount icon={<Paperclip size={11} />} value={card.attachments.length} />
+      )}
+      <AssigneeStack pubkeys={card.assignees} />
+    </Box>
   );
 }
 

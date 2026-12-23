@@ -308,8 +308,37 @@ project is deliberate and user-defined. Karm never detects, suggests or fills pr
 - **Building Karm from Karm**: the stand-in `bun` (the `karm-claude` binary with `BUN_BE_BUN`) used to be
   first on every agent's PATH, so `build:sidecar` run through Karm compiled a binary that crashed at
   once. It's now added only for the bundled Claude Code. Always run a new sidecar once before restarting.
-- **Not built yet** from the design: "Waiting for your decision", agent-suggested context edits, the
-  one-click `AGENTS.md`, a "Needs you" tab. Board and Docs need their own design.
+
+### Board and docs in projects (branch `feat/karm-board`, into #51, 23 Dec)
+
+Founder: a project that's only a container isn't useful; it needs a board and docs. Design:
+`marketing/karma-people/prototype/project-elements.html` (approved). **Sharing with teammates is a later
+step**, so everything stays on the computer: no Formstr sign-in, no keys, works offline. Tabs on a
+project: Overview | Board | Docs; the browser and phone see them through the home node.
+
+- **Board** (`home-node/src/boards.ts`): one file per project, `boards/<project id>.json` beside
+  `projects.json`. Columns To do / Doing / Review / Done. Cards have details, links (docs in the folder
+  or web addresses, Formstr Pages included) and comments. Hub methods `_karm/board/*`; a change is
+  announced as `_karm/board {projectId, cards: counts}` and whoever shows that board fetches it again.
+- **Agents on cards** (`cardWork.ts`): "Give to an agent" makes the hub start a conversation in the
+  project's folder with the card as its first message, with no device viewing it. The card is in Doing
+  while the agent works and goes to Review when its turn ends, finished or with a question. "Ask for
+  changes" goes to the same conversation, reopened if needed. **Only the person moves a card to
+  Done.** Permission questions wait ("needs your OK" on the card) for whoever opens the conversation.
+- **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
+  `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
+  project's board and nothing else. No deleting, no Done. Permission questions for exactly these
+  tools are answered by the hub. Agents without HTTP MCP still work on cards; Karm moves the card.
+- **Docs** (`docs.ts`): the markdown files in the project's folder, never outside it (real paths
+  checked, symlinks skipped); saving is refused if the file changed meanwhile. A folderless project
+  gets `~/Karm/<name>` with its first doc.
+- With no computer connected, the browser offers the desktop download next to "Connect".
+- An older home node shows the project without board and docs and says why.
+- Verified with real Claude Code and two browsers: give a card, permission answered on the phone, file
+  written and linked, Review, changes asked and made, accepted.
+- **Not built yet:** reviewing an agent's doc changes line by line (keep/undo), sheets, publishing a
+  board as Formstr Kanban and docs as Pages (SDK `CardLink`s join cards to cards, not to docs, so doc
+  links need `attachments` or a new field), one-click `AGENTS.md`, a "Needs you" tab.
 
 ## 4. Plan
 

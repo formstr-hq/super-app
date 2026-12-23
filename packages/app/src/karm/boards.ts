@@ -1,0 +1,161 @@
+/**
+ * A project's board and docs. Both live on the computer (home-node/src/
+ * boards.ts and docs.ts); the app fetches the board it's showing and fetches
+ * it again whenever any device or agent changes it.
+ */
+import { useCallback, useEffect, useState } from "react";
+
+import { karmRequest, useAgentStore } from "./agentStore";
+
+export type ColumnId = "todo" | "doing" | "review" | "done";
+export const COLUMNS: Array<{ id: ColumnId; name: string }> = [
+  { id: "todo", name: "To do" },
+  { id: "doing", name: "Doing" },
+  { id: "review", name: "Review" },
+  { id: "done", name: "Done" },
+];
+
+export interface CardLink {
+  id: string;
+  kind: "doc" | "web";
+  target: string;
+  title?: string;
+}
+
+export interface CardComment {
+  id: string;
+  by: "person" | "agent" | "karm";
+  name: string;
+  text: string;
+  at: string;
+}
+
+export interface ProjectCard {
+  id: string;
+  title: string;
+  description: string;
+  column: ColumnId;
+  agent?: string;
+  sessionId?: string;
+  links: CardLink[];
+  comments: CardComment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DocInfo {
+  path: string;
+  title: string;
+  changedAt: string;
+}
+export interface Doc extends DocInfo {
+  text: string;
+  version: string;
+}
+
+const board =
+  (what: string) =>
+  (projectId: string, params: Record<string, unknown>): Promise<unknown> =>
+    karmRequest(`board/${what}`, { ...params, projectId });
+
+export const addCard = (
+  projectId: string,
+  card: { title: string; description?: string; column?: ColumnId },
+) => board("add")(projectId, card);
+export const updateCard = (
+  projectId: string,
+  cardId: string,
+  change: { title?: string; description?: string },
+) => board("update")(projectId, { cardId, ...change });
+export const moveCard = (projectId: string, cardId: string, column: ColumnId, index?: number) =>
+  board("move")(projectId, { cardId, column, index });
+export const commentOnCard = (projectId: string, cardId: string, text: string) =>
+  board("comment")(projectId, { cardId, text });
+export const linkToCard = (projectId: string, cardId: string, target: string, title?: string) =>
+  board("link")(projectId, { cardId, target, title });
+export const unlinkFromCard = (projectId: string, cardId: string, linkId: string) =>
+  board("unlink")(projectId, { cardId, linkId });
+export const deleteCard = (projectId: string, cardId: string) =>
+  board("delete")(projectId, { cardId });
+/** Start an agent on a card, in a conversation of its own. */
+export const giveCard = (projectId: string, cardId: string, agent?: string) =>
+  board("give")(projectId, { cardId, agent });
+/** Tell the agent working on a card what to change, in the same conversation. */
+export const replyToCard = (projectId: string, cardId: string, text: string) =>
+  board("reply")(projectId, { cardId, text });
+
+export const listDocs = (projectId: string) =>
+  karmRequest<{ docs: DocInfo[] }>("docs/list", { projectId }).then((r) => r.docs);
+export const readDoc = (projectId: string, path: string) =>
+  karmRequest<Doc>("docs/read", { projectId, path });
+export const saveDoc = (projectId: string, path: string, text: string, version: string) =>
+  karmRequest<Doc>("docs/save", { projectId, path, text, version });
+export const createDoc = (projectId: string, title: string) =>
+  karmRequest<Doc>("docs/create", { projectId, title });
+
+/** Move a card within a list, as the computer will. */
+export function withCardMoved(
+  cards: ProjectCard[],
+  cardId: string,
+  column: ColumnId,
+  index?: number,
+): ProjectCard[] {
+  const card = cards.find((c) => c.id === cardId);
+  if (!card) return cards;
+  const others = cards.filter((c) => c !== card);
+  const before = index === undefined ? undefined : others.filter((c) => c.column === column)[index];
+  others.splice(before ? others.indexOf(before) : others.length, 0, { ...card, column });
+  return others;
+}
+
+/** What a card's agent is doing right now. */
+export type CardActivity = "working" | "asking" | null;
+
+export function useCardActivity(): (card: ProjectCard) => CardActivity {
+  const live = useAgentStore((s) => s.live);
+  return (card) => {
+    const on = card.sessionId && live.find((l) => l.sessionId === card.sessionId);
+    return !on ? null : on.waiting ? "asking" : on.busy ? "working" : null;
+  };
+}
+
+/** The board of a project, kept up to date. */
+export function useBoard(projectId: string) {
+  const changes = useAgentStore((s) => s.boardChanges[projectId] ?? 0);
+  const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const [cards, setCards] = useState<ProjectCard[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!connected) return;
+    let current = true;
+    karmRequest<{ cards: ProjectCard[] }>("board/get", { projectId }).then(
+      (res) => {
+        if (!current) return;
+        setCards(res.cards);
+        setProblem(null);
+      },
+      (e: Error) => current && setProblem(e.message),
+    );
+    return () => {
+      current = false;
+    };
+  }, [projectId, changes, connected]);
+
+  const move = useCallback(
+    async (cardId: string, column: ColumnId, index?: number) => {
+      const before = cards;
+      setCards((c) => c && withCardMoved(c, cardId, column, index));
+      try {
+        await moveCard(projectId, cardId, column, index);
+        setProblem(null);
+      } catch (e) {
+        setCards(before);
+        setProblem((e as Error).message);
+      }
+    },
+    [cards, projectId],
+  );
+
+  return { cards, problem, move };
+}

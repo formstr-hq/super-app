@@ -1,0 +1,404 @@
+import {
+  Box,
+  Button,
+  Dialog,
+  DialogContent,
+  IconButton,
+  Link,
+  Menu,
+  MenuItem,
+  Select,
+  TextField,
+  Typography,
+  useMediaQuery,
+  useTheme,
+} from "@mui/material";
+import { FileText, Globe, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { useAgentStore } from "./agentStore";
+import {
+  COLUMNS,
+  commentOnCard,
+  deleteCard,
+  giveCard,
+  linkToCard,
+  listDocs,
+  replyToCard,
+  unlinkFromCard,
+  updateCard,
+  useCardActivity,
+  type CardLink,
+  type ColumnId,
+  type DocInfo,
+  type ProjectCard,
+} from "./boards";
+import { ago } from "./ConversationList";
+import { Markdown } from "./Markdown";
+import { ActivityLabel } from "./ProjectBoard";
+import { EditableText, message, Problem, Section } from "./projectParts";
+import type { Project } from "./projects";
+
+const linkSource = (l: CardLink) => {
+  if (l.kind === "doc") return "Doc in this project";
+  const host = URL.canParse(l.target) ? new URL(l.target).hostname : l.target;
+  return host === "pages.formstr.app" ? "Formstr Page" : host;
+};
+
+function LinkDialog({
+  project,
+  onLink,
+  onClose,
+}: {
+  project: Project;
+  onLink: (target: string, title?: string) => Promise<unknown>;
+  onClose: () => void;
+}) {
+  const [docs, setDocs] = useState<DocInfo[]>([]);
+  const [address, setAddress] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    listDocs(project.id).then(setDocs, (e) => setProblem(message(e)));
+  }, [project.id]);
+  const pick = (target: string, title?: string) =>
+    onLink(target, title).then(onClose, (e) => setProblem(message(e)));
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="xs">
+      <DialogContent>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const a = address.trim();
+            void pick(/^[a-z][a-z\d+.-]*:/i.test(a) ? a : `https://${a}`);
+          }}
+        >
+          <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+            <TextField
+              fullWidth
+              autoFocus
+              size="small"
+              label="Web address or Formstr Page"
+              placeholder="https://"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+            />
+            <Button type="submit" variant="contained" disabled={!address.trim()}>
+              Link
+            </Button>
+          </Box>
+        </form>
+        <Problem text={problem} />
+        {docs.length > 0 && (
+          <Section title="Docs in this project">
+            <Box sx={{ maxHeight: 280, overflowY: "auto" }}>
+              {docs.map((d) => (
+                <MenuItem key={d.path} onClick={() => void pick(d.path)} sx={{ px: 1 }}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontSize: 14.5 }}>
+                      {d.title}
+                    </Typography>
+                    <Typography noWrap sx={{ fontSize: 12.5, color: "text.secondary" }}>
+                      {d.path}
+                    </Typography>
+                  </Box>
+                </MenuItem>
+              ))}
+            </Box>
+          </Section>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** One card: the task, what it links to, what happened, and what you can do next. */
+export function ProjectCardDialog({
+  project,
+  card,
+  onMove,
+  onOpenDoc,
+  onClose,
+}: {
+  project: Project;
+  card: ProjectCard;
+  onMove: (column: ColumnId) => Promise<unknown>;
+  onOpenDoc: (path: string) => void;
+  onClose: () => void;
+}) {
+  const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
+  const navigate = useNavigate();
+  const agents = useAgentStore((s) => s.agents);
+  const openConversation = useAgentStore((s) => s.openConversation);
+  const activity = useCardActivity()(card);
+  const [title, setTitle] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [linking, setLinking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [choosing, setChoosing] = useState<HTMLElement | null>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  const agentName = agents.find((a) => a.id === card.agent)?.name ?? "the agent";
+  const attempt = async (what: () => Promise<unknown>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await what();
+      return true;
+    } catch (e) {
+      setProblem(message(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveTitle = async () => {
+    const next = title?.trim();
+    if (!next || next === card.title) return setTitle(null);
+    if (await attempt(() => updateCard(project.id, card.id, { title: next }))) setTitle(null);
+  };
+  const say = async (send: typeof commentOnCard) => {
+    if (!text.trim()) return box.current?.focus();
+    if (await attempt(() => send(project.id, card.id, text))) setText("");
+  };
+  const open = () => {
+    if (!card.sessionId) return;
+    navigate("/agent");
+    void openConversation(card.sessionId, project.folder, card.agent);
+  };
+  const give = (agent?: string) => {
+    setChoosing(null);
+    void attempt(() => giveCard(project.id, card.id, agent));
+  };
+
+  const reviewing = card.column === "review" && !activity;
+  // Its conversation can take a message whenever the agent isn't in the middle of one.
+  const canReply = !!card.sessionId && !activity && card.column !== "done";
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      fullWidth
+      maxWidth="sm"
+      fullScreen={phone}
+      aria-label={card.title}
+    >
+      <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
+        <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
+          <TextField
+            variant="standard"
+            multiline
+            fullWidth
+            value={title ?? card.title}
+            onChange={(e) => setTitle(e.target.value.replace(/\n/g, " "))}
+            onBlur={() => void saveTitle()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                (e.target as HTMLElement).blur();
+              }
+            }}
+            slotProps={{
+              input: { disableUnderline: title === null, sx: { fontSize: 20, fontWeight: 600 } },
+              htmlInput: { "aria-label": "Title", maxLength: 200 },
+            }}
+          />
+          <IconButton onClick={() => setDeleting(true)} aria-label="Delete card" title="Delete">
+            <Trash2 size={17} />
+          </IconButton>
+          <IconButton onClick={onClose} aria-label="Close" title="Close">
+            <X size={18} />
+          </IconButton>
+        </Box>
+
+        <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1.25, mt: 1 }}>
+          <Select
+            size="small"
+            value={card.column}
+            disabled={busy}
+            onChange={(e) => void onMove(e.target.value as ColumnId)}
+            inputProps={{ "aria-label": "Column" }}
+            sx={{ fontSize: 14 }}
+          >
+            {COLUMNS.map((c) => (
+              <MenuItem key={c.id} value={c.id}>
+                {c.name}
+              </MenuItem>
+            ))}
+          </Select>
+          {card.agent && <Typography sx={{ fontSize: 14 }}>{agentName}</Typography>}
+          <ActivityLabel activity={activity} />
+          {card.sessionId && (
+            <Button size="small" onClick={open}>
+              {activity === "asking" ? "Open conversation to answer" : "Open conversation"}
+            </Button>
+          )}
+        </Box>
+        <Problem text={problem} />
+
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
+          {reviewing && (
+            <Button variant="contained" disabled={busy} onClick={() => void onMove("done")}>
+              Accept, move to Done
+            </Button>
+          )}
+          {!activity && card.column !== "done" && !reviewing && (
+            <Button
+              variant={card.sessionId ? "outlined" : "contained"}
+              disabled={busy || agents.length === 0}
+              onClick={(e) => (agents.length > 1 ? setChoosing(e.currentTarget) : give())}
+            >
+              {busy
+                ? "Starting…"
+                : card.sessionId
+                  ? "Start again with an agent"
+                  : "Give to an agent"}
+            </Button>
+          )}
+          <Menu anchorEl={choosing} open={!!choosing} onClose={() => setChoosing(null)}>
+            {agents.map((a) => (
+              <MenuItem key={a.id} onClick={() => give(a.id)} sx={{ fontSize: 14 }}>
+                {a.name}
+              </MenuItem>
+            ))}
+          </Menu>
+        </Box>
+
+        <EditableText
+          title="Details"
+          text={card.description}
+          empty="No details. If you give this card to an agent, they’re its task."
+          onSave={(description) => updateCard(project.id, card.id, { description })}
+        />
+
+        <Section
+          title="Links"
+          action={
+            <Button size="small" onClick={() => setLinking(true)}>
+              Add link
+            </Button>
+          }
+        >
+          {card.links.map((l) => (
+            <Box key={l.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5 }}>
+              {l.kind === "doc" ? <FileText size={16} /> : <Globe size={16} />}
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                {l.kind === "doc" ? (
+                  <Link
+                    component="button"
+                    onClick={() => onOpenDoc(l.target)}
+                    sx={{ fontSize: 14.5, textAlign: "left" }}
+                  >
+                    {l.title ?? l.target}
+                  </Link>
+                ) : (
+                  <Link
+                    href={l.target}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    sx={{ fontSize: 14.5, overflowWrap: "anywhere" }}
+                  >
+                    {l.title ?? l.target}
+                  </Link>
+                )}
+                <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+                  {linkSource(l)}
+                </Typography>
+              </Box>
+              <IconButton
+                size="small"
+                aria-label={`Remove link ${l.title ?? l.target}`}
+                title="Remove link"
+                onClick={() => void attempt(() => unlinkFromCard(project.id, card.id, l.id))}
+              >
+                <X size={14} />
+              </IconButton>
+            </Box>
+          ))}
+          {card.links.length === 0 && (
+            <Typography color="text.secondary" sx={{ fontSize: 14 }}>
+              Docs, Formstr Pages or web addresses that belong with this.
+            </Typography>
+          )}
+        </Section>
+
+        <Section title="Progress">
+          {card.comments.map((c) => (
+            <Box key={c.id} sx={{ py: 1, borderTop: 1, borderColor: "divider" }}>
+              <Markdown text={c.text} />
+              <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.25 }}>
+                {c.name} · {ago(c.at)}
+              </Typography>
+            </Box>
+          ))}
+          <TextField
+            fullWidth
+            multiline
+            maxRows={8}
+            size="small"
+            inputRef={box}
+            placeholder={reviewing && canReply ? "What should change?" : "Write a comment…"}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            slotProps={{ htmlInput: { "aria-label": "Comment" } }}
+            sx={{ mt: 1 }}
+          />
+          <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
+            {canReply && (
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={busy}
+                onClick={() => void say(replyToCard)}
+              >
+                {reviewing ? "Ask for changes" : `Send to ${agentName}`}
+              </Button>
+            )}
+            <Button
+              size="small"
+              color="inherit"
+              disabled={busy || !text.trim()}
+              onClick={() => void say(commentOnCard)}
+            >
+              Just comment
+            </Button>
+          </Box>
+        </Section>
+      </DialogContent>
+
+      {linking && (
+        <LinkDialog
+          project={project}
+          onLink={(target, name) => linkToCard(project.id, card.id, target, name)}
+          onClose={() => setLinking(false)}
+        />
+      )}
+      <Dialog open={deleting} onClose={() => setDeleting(false)}>
+        <DialogContent>
+          <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Delete this card?</Typography>
+          <Typography sx={{ fontSize: 14, mb: 2 }}>
+            Its comments go with it. Docs and conversations stay.
+          </Typography>
+          <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
+            <Button color="inherit" onClick={() => setDeleting(false)}>
+              Keep it
+            </Button>
+            <Button
+              color="error"
+              variant="contained"
+              onClick={() => {
+                setDeleting(false);
+                void attempt(() => deleteCard(project.id, card.id)).then((ok) => ok && onClose());
+              }}
+            >
+              Delete
+            </Button>
+          </Box>
+        </DialogContent>
+      </Dialog>
+    </Dialog>
+  );
+}

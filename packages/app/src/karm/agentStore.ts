@@ -54,6 +54,7 @@ export type AgentItem =
 
 /** Starting work from a project: its name, and what the agent is told with your first message. */
 export interface AboutProject {
+  id: string;
   name: string;
   intro: string;
 }
@@ -86,6 +87,8 @@ interface AgentState {
   starting: { name: string; since: number } | null;
   /** Projects on the computer; null until known, or if its Karm is too old for them. */
   projects: Project[] | null;
+  /** Goes up when a project's board changes, so whoever shows it fetches it again. */
+  boardChanges: Record<string, number>;
   /** The project this new conversation is about, until your first message tells the agent. */
   about: AboutProject | null;
   connect(): Promise<void>;
@@ -142,6 +145,12 @@ function saveSession(id: string | null, cwd?: string | null, agent?: string | nu
       JSON.stringify({ id, cwd: cwd ?? undefined, agent: agent ?? undefined }),
     );
   else localStorage.removeItem(SESSION_KEY);
+}
+
+/** Karm's own board tools in plain words; other tools keep their title. */
+export function toolTitle(title: string | undefined): string | undefined {
+  const board = /^mcp__karm__(\w+)$/.exec(title ?? "");
+  return board ? `Board: ${board[1].replace(/_/g, " ")}` : title;
 }
 
 /** A one-line description of what a tool wants to do. */
@@ -210,7 +219,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
   };
 
   /** Show a conversation: clear the screen, then the agent replays it. */
-  const open = async (c: AcpClient, sessionId: string | null, cwd?: string, agent?: string) => {
+  const open = async (
+    c: AcpClient,
+    sessionId: string | null,
+    cwd?: string,
+    agent?: string,
+    project?: string,
+  ) => {
     dropWaiting();
     streaming = null;
     const seq = ++openSeq;
@@ -218,7 +233,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     if (sessionId) set({ starting: null });
     const opened = sessionId
       ? await c.loadSession(sessionId, cwd ?? ".", agent)
-      : await c.newSession(cwd ?? ".", agent);
+      : await c.newSession(cwd ?? ".", agent, project);
     // You moved on (opened something else) while this was slow: leave it.
     if (seq !== openSeq) return;
     streaming = null;
@@ -250,6 +265,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     agent: null,
     starting: null,
     projects: null,
+    boardChanges: {},
     about: null,
 
     connect() {
@@ -279,7 +295,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
               const item: AgentItem = {
                 kind: "tool",
                 id: tc.toolCallId,
-                title: tc.title ?? tc.kind ?? "Working",
+                title: toolTitle(tc.title) ?? tc.kind ?? "Working",
                 status: tc.status ?? "pending",
                 detail: describe(tc.title, tc.rawInput),
               };
@@ -289,7 +305,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onToolCallUpdate(tc) {
               const change: Partial<AgentItem> = {};
               if (tc.status) (change as { status: string }).status = tc.status;
-              if (tc.title) (change as { title: string }).title = tc.title;
+              if (tc.title) (change as { title?: string }).title = toolTitle(tc.title);
               patch(tc.toolCallId, change);
             },
             onUsage(usage) {
@@ -314,6 +330,18 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onProjects(projects) {
               projectsTold = true;
               set({ projects: projects as Project[] });
+            },
+            onBoard(projectId, cards) {
+              set((s) => ({
+                boardChanges: {
+                  ...s.boardChanges,
+                  [projectId]: (s.boardChanges[projectId] ?? 0) + 1,
+                },
+                projects:
+                  s.projects?.map((p) =>
+                    p.id === projectId && cards ? { ...p, cards: cards as Project["cards"] } : p,
+                  ) ?? null,
+              }));
             },
             onSessionEnded(reason) {
               streaming = null;
@@ -478,7 +506,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       set({ starting: { name, since: Date.now() } });
       try {
         const seq = openSeq + 1;
-        await open(client, null, cwd, agent);
+        await open(client, null, cwd, agent, about?.id);
         if (about && seq === openSeq) set({ about });
       } catch (e) {
         set({ loading: false });

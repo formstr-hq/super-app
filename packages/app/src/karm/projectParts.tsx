@@ -1,0 +1,131 @@
+/** Pieces the project's pages are made of. */
+import { Box, Button, TextField, Typography } from "@mui/material";
+import { useState, type ReactNode } from "react";
+
+import { Markdown } from "./Markdown";
+
+export const message = (e: unknown) => (e as Error)?.message || "That didn't work. Try again.";
+
+export function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Box component="section" sx={{ mt: 3.5 }}>
+      <Box sx={{ display: "flex", alignItems: "center", minHeight: 34, mb: 0.5 }}>
+        <Typography component="h2" sx={{ fontWeight: 600, fontSize: 15, flex: 1 }}>
+          {title}
+        </Typography>
+        {action}
+      </Box>
+      {children}
+    </Box>
+  );
+}
+
+export function Problem({ text }: { text: string | null }) {
+  if (!text) return null;
+  return (
+    <Typography role="alert" sx={{ color: "error.main", fontSize: 14, my: 1 }}>
+      {text}
+    </Typography>
+  );
+}
+
+/** Text shown formatted, with Edit → Save / Cancel. */
+export function EditableText({
+  title,
+  text,
+  empty,
+  mono,
+  tall,
+  note,
+  onSave,
+}: {
+  title: string;
+  text: string;
+  empty?: string;
+  mono?: boolean;
+  /** Shown in full rather than in a scrolling box. */
+  tall?: boolean;
+  note?: string;
+  onSave: (text: string) => Promise<unknown>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const stop = () => {
+    setDraft(null);
+    setProblem(null);
+  };
+  const save = async () => {
+    if (draft === null) return;
+    setSaving(true);
+    try {
+      await onSave(draft);
+      stop();
+    } catch (e) {
+      setProblem(message(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Section
+      title={title}
+      action={
+        draft === null ? (
+          <Button size="small" onClick={() => setDraft(text)} aria-label={`Edit ${title}`}>
+            Edit
+          </Button>
+        ) : (
+          <>
+            <Button size="small" color="inherit" onClick={stop}>
+              Cancel
+            </Button>
+            <Button size="small" disabled={saving} onClick={() => void save()}>
+              Save
+            </Button>
+          </>
+        )
+      }
+    >
+      {note && (
+        <Typography sx={{ fontSize: 13, color: "text.secondary", mb: 1, wordBreak: "break-all" }}>
+          {note}
+        </Typography>
+      )}
+      <Problem text={problem} />
+      {draft !== null ? (
+        <TextField
+          fullWidth
+          multiline
+          autoFocus
+          minRows={mono ? 10 : 3}
+          maxRows={24}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          slotProps={{
+            htmlInput: {
+              "aria-label": title,
+              style: mono ? { fontFamily: "monospace", fontSize: 13 } : undefined,
+            },
+          }}
+        />
+      ) : text.trim() ? (
+        <Box sx={mono && !tall ? { maxHeight: 420, overflowY: "auto" } : undefined}>
+          <Markdown text={text} />
+        </Box>
+      ) : (
+        <Typography color="text.secondary" sx={{ fontSize: 14 }}>
+          {empty}
+        </Typography>
+      )}
+    </Section>
+  );
+}

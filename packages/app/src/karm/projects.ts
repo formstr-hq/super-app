@@ -4,6 +4,7 @@
  * list lives in the agent store and is updated whenever any device changes one.
  */
 import { karmRequest, useAgentStore } from "./agentStore";
+import type { ColumnId } from "./boards";
 
 export interface KeptConversation {
   sessionId: string;
@@ -23,6 +24,8 @@ export interface Project {
   folderLabel?: string;
   context?: string;
   conversations: KeptConversation[];
+  /** How many cards its board has in each column; missing if its Karm is too old for boards. */
+  cards?: Record<ColumnId, number>;
   createdAt: string;
   updatedAt: string;
 }
@@ -44,7 +47,7 @@ export async function saveProject(project: ProjectFields): Promise<Project> {
     const all = s.projects ?? [];
     return {
       projects: all.some((p) => p.id === res.project.id)
-        ? all.map((p) => (p.id === res.project.id ? res.project : p))
+        ? all.map((p) => (p.id === res.project.id ? { cards: p.cards, ...res.project } : p))
         : [...all, res.project],
     };
   });

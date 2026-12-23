@@ -118,6 +118,8 @@ export interface AcpEvents {
   onSessionEnded?(reason: string): void;
   /** The projects on the home node changed. */
   onProjects?(projects: unknown[]): void;
+  /** A project's board changed; `cards` counts them by column. */
+  onBoard?(projectId: string, cards: Record<string, number> | undefined): void;
   /** Another device answered a permission question first. */
   onPermissionResolved?(info: { toolCallId?: string; optionId: string | null; by: string }): void;
   onThoughtChunk?(text: string): void;
@@ -163,6 +165,11 @@ export class AcpClient {
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
         "_karm/projects": (params) =>
           this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
+        "_karm/board": (params) =>
+          this.events.onBoard?.(
+            String(params.projectId),
+            params.cards as Record<string, number> | undefined,
+          ),
         "_karm/session_ended": (params) => {
           if (params.sessionId === this.sessionId)
             this.events.onSessionEnded?.(String(params.reason ?? "The agent stopped"));
@@ -267,13 +274,13 @@ export class AcpClient {
    * Start a new conversation on the same connection: empty context, same agent.
    * Also "Start fresh" when a conversation's context fills up.
    */
-  async newSession(cwd = ".", agent?: string): Promise<OpenedSession> {
+  async newSession(cwd = ".", agent?: string, project?: string): Promise<OpenedSession> {
     this.sessionId = null;
     const seq = ++this.opens;
     const res = await this.peer.request<SessionSetup & { sessionId: string }>("session/new", {
       cwd,
       mcpServers: [],
-      ...(agent ? { _meta: { karm: { agent } } } : {}),
+      ...(agent || project ? { _meta: { karm: { agent, project } } } : {}),
     });
     // Only if nothing else was opened while this one was slow to start.
     const current = seq === this.opens;

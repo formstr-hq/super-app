@@ -116,6 +116,11 @@ export function ProjectsPage() {
                     </Typography>
                   )}
                 </Box>
+                {!!p.cards?.review && (
+                  <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
+                    {p.cards.review} to review
+                  </Typography>
+                )}
                 <ChevronRight size={16} />
               </ButtonBase>
             ))}

@@ -4,7 +4,7 @@ import { AcpClient } from "../ai/acp/acpClient";
 import { usableRelays } from "../ai/acp/homeNode";
 import { JsonRpcPeer, type RpcParams } from "../ai/acp/jsonrpc";
 
-import { isBookkeeping } from "./agentStore";
+import { isBookkeeping, toolTitle } from "./agentStore";
 import { routeKind } from "./connectionStats";
 import { projectIntro } from "./projects";
 
@@ -128,6 +128,8 @@ describe("transcript bookkeeping", () => {
     expect(isBookkeeping("<command-name>/clear</command-name>")).toBe(true);
     expect(isBookkeeping("<system-reminder>x</system-reminder>")).toBe(true);
     expect(isBookkeeping("Fix the <Button> in the header")).toBe(false);
+    expect(toolTitle("mcp__karm__move_card")).toBe("Board: move card");
+    expect(toolTitle("mcp__other__move_card")).toBe("mcp__other__move_card");
   });
 });
 
