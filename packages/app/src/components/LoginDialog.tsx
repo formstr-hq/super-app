@@ -1,10 +1,11 @@
+import type { AndroidSignerAppInfo } from "@formstr/signer";
 import { Box, Button, Dialog, DialogContent, Divider, TextField, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { Key, Puzzle, Radio, ScanLine, Smartphone, UserPlus } from "lucide-react";
 import QRCode from "qrcode";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { appSigner } from "../auth/appSigner";
+import { appSigner, isAndroidApp } from "../auth/appSigner";
 import { useAuthStore } from "../stores";
 import { DISPLAY_FONT } from "../theme";
 
@@ -13,7 +14,7 @@ interface LoginDialogProps {
   onClose: () => void;
 }
 
-type Mode = null | "create" | "import" | "bunker" | "qr";
+type Mode = null | "create" | "import" | "bunker" | "qr" | "android";
 
 const NOSTRCONNECT_RELAY = "wss://relay.nsec.app";
 
@@ -25,6 +26,8 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     loginWithBunkerUri,
     loginWithNostrConnect,
     loginWithNip55Web,
+    listAndroidSignerApps,
+    loginWithAndroidSigner,
   } = useAuthStore();
   const theme = useTheme();
   // Browser NIP-55: suppressed inside a Capacitor shell (the native plugin is
@@ -41,6 +44,29 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
   const [bunkerUri, setBunkerUri] = useState("");
   const [createdNcryptsec, setCreatedNcryptsec] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [androidApps, setAndroidApps] = useState<AndroidSignerAppInfo[] | null>(null);
+  const [androidLoading, setAndroidLoading] = useState(false);
+
+  useEffect(() => {
+    if (!open || mode !== "android") return;
+    let cancelled = false;
+    setAndroidLoading(true);
+    setAndroidApps(null);
+    setError(null);
+    void listAndroidSignerApps()
+      .then((apps) => {
+        if (!cancelled) setAndroidApps(apps);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Couldn't look for signer apps");
+      })
+      .finally(() => {
+        if (!cancelled) setAndroidLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, listAndroidSignerApps]);
 
   const reset = () => {
     setMode(null);
@@ -51,6 +77,8 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     setBunkerUri("");
     setCreatedNcryptsec(null);
     setQrDataUrl(null);
+    setAndroidApps(null);
+    setAndroidLoading(false);
   };
 
   const close = () => {
@@ -232,6 +260,18 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                 )}
               </>
             )}
+            {isAndroidApp && (
+              <RowButton
+                icon={<Smartphone size={20} />}
+                title="Signer app"
+                subtitle="Amber or another NIP-55 app installed here"
+                disabled={busy}
+                onClick={() => {
+                  setMode("android");
+                  setError(null);
+                }}
+              />
+            )}
           </>
         ) : mode === "create" ? (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
@@ -294,6 +334,35 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
             >
               {busy ? "Importing…" : "Import"}
             </Button>
+            <BackLink onClick={reset} />
+          </Box>
+        ) : mode === "android" ? (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+            {androidLoading && (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Looking for signer apps…
+              </Typography>
+            )}
+            {!androidLoading && androidApps?.length === 0 && (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                No signer apps found. Install Amber or another NIP-55 app, then try again.
+              </Typography>
+            )}
+            {androidApps?.map((app) => (
+              <RowButton
+                key={app.packageName}
+                icon={<Smartphone size={20} />}
+                title={app.name}
+                subtitle={app.packageName}
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await loginWithAndroidSigner(app.packageName);
+                    close();
+                  })
+                }
+              />
+            ))}
             <BackLink onClick={reset} />
           </Box>
         ) : mode === "bunker" ? (

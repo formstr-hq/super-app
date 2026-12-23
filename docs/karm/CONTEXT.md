@@ -346,6 +346,18 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   board as Formstr Kanban and docs as Pages (SDK `CardLink`s join cards to cards, not to docs, so doc
   links need `attachments` or a new field), one-click `AGENTS.md`, a "Needs you" tab.
 
+### Optional sign-in (23 Dec)
+
+Founder: sign-in is offered, never required. Karm's screens reuse `LoginDialog`
+and `authStore`: Devices (computer) and Connect (phone) show the active account
+menu, or a plain "Sign in". Conversations and projects keep working signed out
+or locked; nothing starts a passphrase prompt until an operation actually needs
+to sign. On Android the app includes `nostr-signer-capacitor-plugin` and passes
+it to `@formstr/signer` on that platform only, so the login dialog can list
+installed NIP-55 signer apps (Amber, …) and resume them silently from the cached
+pubkey. Sign-out clears the account; secure-store custody, recovery files and
+device sync remain the later architecture steps.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses
