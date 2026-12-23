@@ -63,7 +63,11 @@ export function DocRow({
   project: Project;
   onOpen: (path: string) => void;
 }) {
-  const inFolder = doc.path.includes("/") ? doc.path : null;
+  const inFolder = doc.path.startsWith(".karm/")
+    ? "not committed to git"
+    : doc.path.includes("/")
+      ? doc.path
+      : null;
   return (
     <ButtonBase
       onClick={() => onOpen(doc.path)}

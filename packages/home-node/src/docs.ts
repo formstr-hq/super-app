@@ -2,9 +2,14 @@
  * A project's docs: the markdown files in its folder. They stay ordinary
  * files, so any agent or editor can work on them; Karm lists, shows and
  * edits them, and never touches anything outside the folder.
+ *
+ * In a git repository, new docs go in `.karm/`, which git ignores by itself (it
+ * holds a .gitignore saying so), so working notes aren't committed by mistake.
+ * To put one in the repository, move it out of there.
  */
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -13,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface DocInfo {
   /** Relative to the project's folder, with forward slashes. */
@@ -29,6 +34,7 @@ export interface Doc extends DocInfo {
 }
 
 export const MAX_DOC_BYTES = 512 * 1024;
+const PRIVATE = ".karm";
 const MAX_DEPTH = 4;
 const MAX_FOLDERS = 1500;
 const MAX_DOCS = 300;
@@ -70,7 +76,7 @@ export function listDocs(folder: string): DocInfo[] {
         continue; // not ours to read
       }
       for (const e of entries) {
-        if (e.name.startsWith(".")) continue;
+        if (e.name.startsWith(".") && !(dir === root && e.name === PRIVATE)) continue;
         const path = join(dir, e.name);
         // Symbolic links are neither: they could lead out of the folder.
         if (e.isDirectory()) {
@@ -109,17 +115,43 @@ export function writeDoc(folder: string, path: unknown, text: unknown, expected:
   return readDoc(folder, path);
 }
 
-/** A new doc at the top of the folder, named after its title. */
+/** Is this folder in a git repository? (`.git` is a file in worktrees.) */
+function inRepository(folder: string): boolean {
+  for (let dir = realpathSync(folder); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
+/**
+ * Where new docs go, relative to the folder: "" for its top, or `.karm` in a
+ * repository, made (and hidden from git) if needed.
+ */
+export function newDocsFolder(folder: string): string {
+  if (!inRepository(folder)) return "";
+  const dir = join(folder, PRIVATE);
+  mkdirSync(dir, { recursive: true });
+  // Following a link here could write outside the folder.
+  if (lstatSync(dir).isSymbolicLink()) throw new Error(`${PRIVATE} can't be a link.`);
+  const ignore = join(dir, ".gitignore");
+  if (!existsSync(ignore))
+    writeFileSync(ignore, "# Karm's working docs: not committed. Move one out to commit it.\n*\n");
+  return PRIVATE;
+}
+
+/** A new doc, named after its title. */
 export function createDoc(folder: string, title: unknown): Doc {
   const name = typeof title === "string" ? title.trim() : "";
   if (!name) throw new Error("Give the doc a name.");
   if (name.length > 120) throw new Error("That name is too long.");
-  const path = `${fileName(name.replace(/\.(md|markdown)$/i, ""))}.md`;
+  const file = `${fileName(name.replace(/\.(md|markdown)$/i, ""))}.md`;
+  const dir = newDocsFolder(folder);
+  const path = dir ? `${dir}/${file}` : file;
   try {
     writeFileSync(join(folder, path), `# ${name}\n\n`, { flag: "wx" });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EEXIST")
-      throw new Error(`There's already a doc called ${path}.`);
+      throw new Error(`There's already a doc called ${file}.`);
     throw e;
   }
   return readDoc(folder, path);

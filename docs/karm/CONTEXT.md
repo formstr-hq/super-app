@@ -309,6 +309,9 @@ project is deliberate and user-defined. Karm never detects, suggests or fills pr
   first on every agent's PATH, so `build:sidecar` run through Karm compiled a binary that crashed at
   once. It's now added only for the bundled Claude Code. Always run a new sidecar once before restarting.
 
+- **App-like pages must scroll inside themselves** (`AppShell` gives them the window's height). When it
+  didn't, long conversations opened at the top and the header and Allow buttons scrolled away.
+
 ### Board and docs in projects (branch `feat/karm-board`, into #51, 23 Dec)
 
 Founder: a project that's only a container isn't useful; it needs a board and docs. Design:
@@ -332,6 +335,9 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
 - **Docs** (`docs.ts`): the markdown files in the project's folder, never outside it (real paths
   checked, symlinks skipped); saving is refused if the file changed meanwhile. A folderless project
   gets `~/Karm/<name>` with its first doc.
+- **Not committed by mistake** (founder's request): in a git repository, new docs and agents' notes go
+  in `.karm/`, which contains a `.gitignore` of `*`, so git skips it without touching the project's own
+  `.gitignore`. Move a doc out of there to commit it.
 - With no computer connected, the browser offers the desktop download next to "Connect".
 - An older home node shows the project without board and docs and says why.
 - Verified with real Claude Code and two browsers: give a card, permission answered on the phone, file

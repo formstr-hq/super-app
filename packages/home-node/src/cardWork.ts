@@ -11,7 +11,15 @@
  */
 import { isColumn, type BoardStore, type Card, type ColumnId } from "./boards.js";
 import type { AgentBoard } from "./boardTools.js";
-import { createDoc, docInfo, listDocs, makeProjectFolder, readDoc, writeDoc } from "./docs.js";
+import {
+  createDoc,
+  docInfo,
+  listDocs,
+  makeProjectFolder,
+  newDocsFolder,
+  readDoc,
+  writeDoc,
+} from "./docs.js";
 import type { Project, ProjectStore } from "./projects.js";
 
 export interface Said {
@@ -286,6 +294,17 @@ function cardMessage(card: Card): string {
     .join("\n\n");
 }
 
+/** Where an agent's notes belong: in a repository, the folder git ignores. */
+function notesFolder(p: Project): string {
+  try {
+    const dir = p.folder && newDocsFolder(p.folder);
+    if (dir) return `the project's ${dir}/ folder (git ignores it, so notes aren't committed)`;
+  } catch {
+    /* the folder is gone or read-only; the agent will find out */
+  }
+  return "the project's folder";
+}
+
 /** What the agent also needs to know. The tag keeps it out of the chat. */
 function cardBriefing(p: Project, card: Card): string {
   return [
@@ -296,7 +315,7 @@ function cardBriefing(p: Project, card: Card): string {
     p.folder && p.context && `Before starting, read ${p.context} for context.`,
     "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
       "comment on the card in a line or two and move it to review. Put longer findings in a " +
-      "markdown file in the project's folder and link it to the card.",
+      `markdown file in ${notesFolder(p)} and link it to the card.`,
     "</karm-project>",
   ]
     .filter(Boolean)

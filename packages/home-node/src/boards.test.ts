@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,6 +79,20 @@ describe("docs", () => {
     writeFileSync(join(dir, doc.path), "the agent's longer text");
     expect(() => writeDoc(dir, doc.path, "mine again", saved.version)).toThrow(/changed/);
     expect(readDoc(dir, doc.path).text).toBe("the agent's longer text");
+  });
+
+  it("keeps new docs out of git, and still lists them", () => {
+    const repo = scratch();
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]).toString();
+    git("init", "-q");
+    const sub = join(repo, "app");
+    mkdirSync(sub);
+    const doc = createDoc(sub, "Research");
+    expect(doc.path).toBe(".karm/Research.md");
+    expect(listDocs(sub).map((d) => d.path)).toEqual([".karm/Research.md"]);
+    expect(writeDoc(sub, doc.path, "found it", doc.version).text).toBe("found it");
+    git("add", "-A");
+    expect(git("status", "--porcelain")).toBe("");
   });
 
   it("never reuses a folder that's already there", () => {

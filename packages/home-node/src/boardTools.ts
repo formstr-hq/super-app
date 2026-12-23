@@ -124,7 +124,8 @@ const TOOLS: Tool[] = [
 const INSTRUCTIONS =
   "The board of the Karm project this conversation is about. Use it when work belongs to a card: " +
   "move the card to doing when you start, comment briefly on what happened, and move it to review " +
-  "when you're finished. Don't add cards the person didn't ask for.";
+  "when you're finished. Don't add cards the person didn't ask for. In a git repository, put notes and " +
+  "research in the project's .karm/ folder, which git ignores, unless they're meant to be committed.";
 
 /** The names Claude Code gives these tools; Karm allows them without asking. */
 const CLAUDE_NAMES = new Set(TOOLS.map((t) => `mcp__${MCP_NAME}__${t.name}`));

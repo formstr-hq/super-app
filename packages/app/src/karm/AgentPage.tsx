@@ -11,6 +11,7 @@ import {
   Typography,
 } from "@mui/material";
 import {
+  ArrowDown,
   ArrowUp,
   Check,
   ChevronRight,
@@ -21,7 +22,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { AddToProject, projectNames } from "./AddToProject";
@@ -520,12 +521,31 @@ export function AgentPage() {
     void connect();
   }, [connect]);
 
-  // Follow new output, unless you've scrolled up to read.
+  // Open at the latest message and follow new ones, unless you've scrolled up to read.
   const pinned = useRef(true);
-  useEffect(() => {
+  const lastTop = useRef(0);
+  const [away, setAway] = useState(false);
+  const toLatest = () => {
+    pinned.current = true;
+    setAway(false);
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  };
+  useLayoutEffect(toLatest, [sessionId, loading]);
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [items, busy]);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const up = el.scrollTop < lastTop.current;
+    lastTop.current = el.scrollTop;
+    // Only scrolling up lets go: text arriving also puts the end further away.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) pinned.current = true;
+    else if (up && !loading) pinned.current = false;
+    setAway(!pinned.current);
+  };
 
   const title = useMemo(() => {
     const listed = sessions?.find((s) => s.sessionId === sessionId)?.title;
@@ -557,6 +577,7 @@ export function AgentPage() {
     last?.kind !== "thought" && // shows its own dots
     !(last?.kind === "permission" && !last.answer);
   const ready = status === "ready" || status === "working";
+  const asking = items.some((it) => it.kind === "permission" && !it.answer);
   const inProjects = sessionId ? projectNames(projects, sessionId) : [];
 
   return (
@@ -635,10 +656,7 @@ export function AgentPage() {
 
       <Box
         ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
+        onScroll={onScroll}
         sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: 1 }}
       >
         {loading && (
@@ -707,7 +725,26 @@ export function AgentPage() {
         )}
       </Box>
 
-      <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
+      <Box sx={{ position: "relative", borderTop: 1, borderColor: "divider", pt: 1 }}>
+        {away && (
+          <Button
+            size="small"
+            variant="contained"
+            startIcon={<ArrowDown size={15} />}
+            onClick={toLatest}
+            sx={{
+              position: "absolute",
+              bottom: "100%",
+              left: "50%",
+              transform: "translateX(-50%)",
+              mb: 1,
+              borderRadius: 5,
+              whiteSpace: "nowrap",
+            }}
+          >
+            {asking ? "Your agent has a question" : "Latest"}
+          </Button>
+        )}
         <CommandHints text={text} onPick={setText} />
         {about && (
           <Box sx={{ px: 1.5, pb: 1 }}>
