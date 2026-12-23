@@ -79,6 +79,17 @@ export class HomeNodeState extends EventEmitter {
     return true;
   }
 
+  /** Tear down every open session from a peer (e.g. its device was removed). */
+  killPeer(peerHex: string): number {
+    let killed = 0;
+    for (const h of [...this.handles.values()]) {
+      if (h.info.peerHex !== peerHex || h.info.status !== "active") continue;
+      h.kill();
+      killed++;
+    }
+    return killed;
+  }
+
   snapshot(): Snapshot {
     return {
       sessions: [...this.handles.values()].map((h) => ({ ...h.info })),
