@@ -9,10 +9,13 @@ import { getPublicKey, nip19 } from "nostr-tools";
 
 import { startAdminServer } from "./admin/server.js";
 import { trackAgents } from "./agents.js";
+import { BoardStore } from "./boards.js";
+import { MCP_PATH } from "./boardTools.js";
 import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
 import { extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
+import { resolveAdminHosts, toUrl } from "./net.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
@@ -133,8 +136,11 @@ function main(): void {
     // Conversations still work; the file is left as it is to be repaired.
     console.error(`projects.json can't be read: ${(e as Error).message}`);
   }
+  const adminHost = resolveAdminHosts(cfg.admin.host).hosts[0];
   const hub = new AgentHub({
     projects,
+    boards: new BoardStore(join(dirname(cfg.path), "boards")),
+    mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     agents: agentSpecs,
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
@@ -163,6 +169,7 @@ function main(): void {
     state,
     myPubkey,
     relayStatus,
+    mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
   });
   console.log("  admin:  ", admin.urls.join("  "));

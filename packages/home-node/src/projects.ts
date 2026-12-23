@@ -20,6 +20,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { fileVersion } from "./docs.js";
+
 export interface KeptConversation {
   sessionId: string;
   title: string;
@@ -81,6 +83,11 @@ export class ProjectStore {
 
   list(): Project[] {
     return this.projects;
+  }
+
+  /** One project; an error in plain words if it's gone. */
+  find(id: unknown): Project {
+    return this.get(id);
   }
 
   /** Create a project (no id), or change the fields given (with an id). */
@@ -163,14 +170,14 @@ export class ProjectStore {
   readContext(id: unknown): ContextFile {
     const project = this.get(id);
     const path = contextPath(project);
-    return { path: project.context!, text: readFileSync(path, "utf8"), version: version(path) };
+    return { path: project.context!, text: readFileSync(path, "utf8"), version: fileVersion(path) };
   }
 
   writeContext(id: unknown, text: unknown, expected: unknown): ContextFile {
     if (typeof text !== "string") throw new Error("Nothing to save.");
     if (Buffer.byteLength(text) > MAX_CONTEXT_BYTES) throw new Error("That's too long to save.");
     const path = contextPath(this.get(id));
-    if (version(path) !== expected)
+    if (fileVersion(path) !== expected)
       throw new Error("This file changed on the computer while you were editing. Reload it first.");
     writeFileSync(path, text);
     return this.readContext(id);
@@ -196,11 +203,6 @@ export class ProjectStore {
     renameSync(tmp, this.file);
     this.projects = projects;
   }
-}
-
-function version(path: string): string {
-  const s = statSync(path);
-  return `${s.mtimeMs}:${s.size}`;
 }
 
 function checkFolder(input: string): string {
