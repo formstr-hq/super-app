@@ -75,6 +75,15 @@ export function AppShell() {
   const isDesktop = !isMobile && !isTablet;
   const fullBleed = isFullBleedRoute(pathname);
 
+  // On phones and tablets the sidebar is an overlay drawer: close it after
+  // navigating. (Only on a real change: closing it in the same render it opened
+  // leaves MUI's modal mounted and invisible, swallowing every tap.)
+  const [lastPath, setLastPath] = useState(pathname);
+  if (pathname !== lastPath) {
+    setLastPath(pathname);
+    if (!isDesktop && sidebarOpen) setSidebarOpen(false);
+  }
+
   const sidebarContent = (
     <Sidebar
       collapsed={false}

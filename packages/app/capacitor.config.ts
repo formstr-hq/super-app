@@ -7,6 +7,11 @@ const config: CapacitorConfig = {
   server: {
     androidScheme: "https",
   },
+  android: {
+    // The home node's own relay on the local network is plain ws:// (an
+    // encrypted tunnel runs inside it), which the https app page must reach.
+    allowMixedContent: true,
+  },
 };
 
 export default config;

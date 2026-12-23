@@ -12,6 +12,12 @@ export default tseslint.config(
       "upstream/**",
       "**/coverage/**",
       "**/*.tsbuildinfo",
+      // Native app build output: Tauri's Rust target dir, Android's Gradle
+      // build, and the web build Capacitor copies into the Android project.
+      "packages/app/src-tauri/target/**",
+      "packages/app/src-tauri/gen/**",
+      "packages/app/android/app/build/**",
+      "packages/app/android/app/src/main/assets/**",
     ],
   },
   ...tseslint.configs.recommended,

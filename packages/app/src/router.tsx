@@ -2,6 +2,7 @@ import { Box, Skeleton } from "@mui/material";
 import { lazy, Suspense, type ReactNode } from "react";
 import { createBrowserRouter, Navigate, type RouteObject } from "react-router-dom";
 
+import { homeRoute } from "./karm/homeRoute";
 import { AppShell } from "./layout";
 import { FillPage } from "./pages/FillPage";
 
@@ -12,6 +13,11 @@ const CalendarPage = lazy(() =>
 const KanbanPage = lazy(() =>
   import("./pages/KanbanPage").then((m) => ({ default: m.KanbanPage })),
 );
+const AgentPage = lazy(() => import("./karm/AgentPage").then((m) => ({ default: m.AgentPage })));
+const DevicesPage = lazy(() =>
+  import("./karm/DevicesPage").then((m) => ({ default: m.DevicesPage })),
+);
+const PairPage = lazy(() => import("./karm/PairPage").then((m) => ({ default: m.PairPage })));
 const DrivePage = lazy(() => import("./pages/DrivePage").then((m) => ({ default: m.DrivePage })));
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
@@ -56,10 +62,34 @@ function LazyRoute({ children }: { children: ReactNode }) {
 export const routes: RouteObject[] = [
   { path: "/forms/fill/:naddr", element: <FillPage /> },
   {
+    path: "/pair",
+    element: (
+      <LazyRoute>
+        <PairPage />
+      </LazyRoute>
+    ),
+  },
+  {
     path: "/",
     element: <AppShell />,
     children: [
-      { index: true, element: <Navigate to="/forms" replace /> },
+      { index: true, element: <Navigate to={homeRoute()} replace /> },
+      {
+        path: "agent",
+        element: (
+          <LazyRoute>
+            <AgentPage />
+          </LazyRoute>
+        ),
+      },
+      {
+        path: "devices",
+        element: (
+          <LazyRoute>
+            <DevicesPage />
+          </LazyRoute>
+        ),
+      },
       {
         path: "forms/*",
         element: (

@@ -6,6 +6,7 @@
 // else this machine (from `rustc -vV`). Run `pnpm build` (tsup) first.
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,10 +28,22 @@ const bunTarget = BUN_TARGETS[triple];
 if (!bunTarget) throw new Error(`no bun target for ${triple}`);
 
 const ext = triple.includes("windows") ? ".exe" : "";
-const out = resolve(pkg, "../app/src-tauri/binaries", `karm-home-node-${triple}${ext}`);
-mkdirSync(dirname(out), { recursive: true });
-execFileSync("bun", ["build", "--compile", `--target=${bunTarget}`, "dist/index.js", "--outfile", out], {
-  cwd: pkg,
-  stdio: "inherit",
-});
-console.log(`sidecar: ${out}`);
+const binaries = resolve(pkg, "../app/src-tauri/binaries");
+mkdirSync(binaries, { recursive: true });
+const compile = (entry, name, cwd) => {
+  const out = resolve(binaries, `${name}-${triple}${ext}`);
+  execFileSync("bun", ["build", "--compile", `--target=${bunTarget}`, entry, "--outfile", out], {
+    cwd,
+    stdio: "inherit",
+  });
+  console.log(`sidecar: ${out}`);
+};
+
+// The home node.
+compile("dist/index.js", "karm-home-node", pkg);
+
+// Claude Code, via Zed's ACP adapter, compiled the way it is designed to be
+// (it embeds Claude Code's CLI). The home node runs it as "Claude Code
+// (included)"; see bundledClaude() in src/harnesses.ts.
+const adapter = dirname(createRequire(import.meta.url).resolve("@zed-industries/claude-agent-acp/package.json"));
+compile("dist/index.js", "karm-claude", adapter);

@@ -147,6 +147,56 @@ Follow-ups:
 - Real icons (`src-tauri/app-icon.png` is a placeholder; Android uses Capacitor's defaults).
 - Admin port 4577 is fixed; a second home node on the same machine will fail to start.
 
+### Phone + pairing (branch `feat/karm-phone`, 23 Dec)
+
+Design first: `marketing/karma-people/prototype/phone.html` (pairing handoff, desktop + phone side
+by side; phone app screens). The founder approved it before the build.
+
+Built and verified:
+
+- **Admin API locked down** (it used to accept any web page's POST): token on every `/api/*`
+  call (generated on first run; the desktop app passes its own via `HOME_NODE_ADMIN_TOKEN`), Host
+  check, JSON-only POSTs, CORS only for Karm's windows and localhost.
+- **Home node's own relay** (`relay.ts`, port 4578, all interfaces): only tunnel kinds + pair
+  requests, signature-checked, paired devices only, nothing stored.
+- **Pairing** (`transport/src/pairing.ts` + `home-node/src/pairing.ts`): one-time 10-minute
+  `karm://pair?n=&s=&r=` link (the QR code), encrypted request/result on kind 20052, three
+  distinct pictures from the secret and both keys, confirmed on the computer. Admin routes
+  `/api/pair/start|status|confirm`. Devices have names.
+- **Claude Code ships with the desktop app**: the adapter compiled into `karm-claude` (it embeds
+  Claude Code's CLI) and run via a `bun` shim that is the binary itself (`BUN_BE_BUN=1`); the home
+  node extends PATH with the usual install dirs. Only a Claude login is needed.
+- **App screens** (`packages/app/src/karm/`): `/pair` (phone), `/devices` (desktop), `/agent`
+  (ACP chat: streamed replies, tool lines, Allow once / Always here / Deny cards, context meter +
+  Start fresh, Stop). Phone app opens on `/agent` (or `/pair`), desktop on `/agent`.
+- **Android**: camera permission, `karm://pair` deep links, ws:// to the LAN relay.
+- **Local tests** (run before every push): `pnpm --filter @formstr/home-node test:local`
+  (add `DESKTOP=1` for the compiled sidecars with a near-empty PATH), plus the browser flows in
+  phone-size Chrome (pair → agent → permission → file written on the computer).
+
+Robustness (found by running the real desktop app, 23 Dec): a refused relay connection crashed the
+bundled node; now network errors are ignored, the desktop app restarts the node if it exits, agents
+run in their own process group and die with the node (leftovers from a hard kill are stopped on the
+next start), the node exits when the app goes away (`KARM_DESKTOP`), and the agent screen reconnects
+by itself and offers "Send again" for a message lost in a drop. nos.lol is out of the defaults.
+The work folder is set on the computer (Devices → Change, `POST /api/cwd`); sessions ask for ".".
+
+Android verified 23 Dec on an emulator (Pixel 9 Pro, Android 15) with the CI-built APK: welcome →
+`karm://pair` link → computer sees the device and its pictures → Connected → agent ready → message →
+permission card → Allow once → file written on the computer. Not yet tested: scanning a real QR code
+with a phone camera (the emulator can't show one). CI debug APKs are signed with a throwaway key per
+runner, so an update won't install over the previous build until the `ANDROID_DEBUG_KEYSTORE_BASE64`
+secret is set (key generated at `~/.config/karm/karm-debug.keystore` on the founder's machine).
+
+Agent context (founder: "make it easy to manage, it might get out of hand"): one agent session
+per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
+view of the pinned pages it starts from, and one session per project.
+
+Away from home: verified 23 Dec through `relay.formstr.app` only (pair 3.5s, tunnel 4.7s, Claude
+answers ~18s; `NODE_RELAYS=… E2E_PHONE_RELAYS=… test:local`). It had rate-limited us on 22 Dec.
+Known gaps: no in-app Claude sign-in yet
+(uses Claude Code's existing login); unsigned builds; placeholder icons; fixed ports 4577/4578.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses
