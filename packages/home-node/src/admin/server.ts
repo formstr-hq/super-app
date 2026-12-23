@@ -6,6 +6,7 @@ import { nip19 } from "nostr-tools";
 
 import {
   rememberDevice,
+  setDefaultAgent,
   updateCwd,
   updateModel,
   updateWhitelist,
@@ -40,11 +41,19 @@ function buildStatus(deps: AdminDeps) {
       model: cfg.model,
       // Auto-detected + configured ACPs; `default` is the one sessions route to.
       exposed: cfg.exposed.map((h) => ({
+        id: h.id,
         name: h.name,
         command: h.command,
         args: h.args,
-        default: h.command === cfg.harness.command,
+        default: h.command === cfg.harness.command || h.path === cfg.harness.command,
+        /** Choices new conversations start with (the model you last picked…). */
+        defaults: {
+          ...(h.id === "opencode" && cfg.model ? { model: cfg.model } : {}),
+          ...cfg.raw.agentDefaults?.[h.id],
+        },
       })),
+      /** Where to add your own agents (`agents` in this file). */
+      configPath: cfg.path,
     },
     relayStatus: relayStatus(),
     whitelist: cfg.raw.whitelist,
@@ -224,6 +233,19 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
           updateCwd(cfg, String(body.cwd ?? "").trim());
           state.emit("change");
           json(res, 200, { ok: true, cwd: cfg.raw.cwd });
+        } catch (e) {
+          json(res, 400, { ok: false, error: (e as Error).message });
+        }
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/default-agent") {
+      void readJson(req).then((body) => {
+        try {
+          setDefaultAgent(cfg, String(body.id ?? ""));
+          state.emit("change");
+          json(res, 200, { ok: true });
         } catch (e) {
           json(res, 400, { ok: false, error: (e as Error).message });
         }

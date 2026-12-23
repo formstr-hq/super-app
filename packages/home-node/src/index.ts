@@ -9,7 +9,7 @@ import { getPublicKey, nip19 } from "nostr-tools";
 
 import { startAdminServer } from "./admin/server.js";
 import { trackAgents } from "./agents.js";
-import { loadConfig, type ResolvedConfig } from "./config.js";
+import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
 import { extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
@@ -128,6 +128,13 @@ function main(): void {
     agents: agentSpecs,
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
+    // What you last picked for each agent (the older dashboard "model" setting
+    // counts as opencode's).
+    defaults: (id) => ({
+      ...(id === "opencode" && cfg.model ? { model: cfg.model } : {}),
+      ...cfg.raw.agentDefaults?.[id],
+    }),
+    remember: (id, configId, value) => rememberAgentDefault(cfg, id, configId, value),
   });
   listener.onConnection((duplex: NostrDuplex) => {
     const npub = nip19.npubEncode(duplex.peer);

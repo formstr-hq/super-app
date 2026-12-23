@@ -40,7 +40,15 @@ function words(option: ConfigOption, value: string) {
       name: value === "default" ? `Default (${split[1]})` : split[1],
       description: split[2],
     };
-  return { name: o?.name ?? value, description: o?.description };
+  // "ollama-cloud/DeepSeek V4.1 Flash 1214": the model first, where it runs after.
+  const name = o?.name ?? value;
+  const slash = name.indexOf("/");
+  if (slash > 0 && (option.id === "model" || option.category === "model"))
+    return {
+      name: name.slice(slash + 1),
+      description: [`via ${name.slice(0, slash)}`, o?.description].filter(Boolean).join(" · "),
+    };
+  return { name, description: o?.description };
 }
 
 /** A small menu for one of the agent's choices (model, mode, …). */
@@ -106,7 +114,9 @@ export function OptionPicker({ option }: { option: ConfigOption }) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               // Keep the menu's type-to-select from eating the keys.
-              onKeyDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") e.stopPropagation();
+              }}
             />
           </Box>
         )}

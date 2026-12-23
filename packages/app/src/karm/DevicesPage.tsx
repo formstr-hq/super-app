@@ -141,6 +141,12 @@ export function DevicesPage() {
     void refresh();
   };
 
+  const [showAgents, setShowAgents] = useState(false);
+  const makeDefault = async (id: string) => {
+    await adminApi("/api/default-agent", { id });
+    void refresh();
+  };
+
   const remove = async (npub: string) => {
     await adminApi("/api/whitelist", { npub, action: "remove" });
     void refresh();
@@ -187,10 +193,50 @@ export function DevicesPage() {
         title={agent ? `Your agent: ${agent.name}` : "No agent found"}
         text={
           agent
-            ? "Works in the folders you allow and asks before running commands."
+            ? (status?.node.exposed.length ?? 0) > 1
+              ? `Also here: ${status!.node.exposed
+                  .filter((h) => !h.default)
+                  .map((h) => h.name)
+                  .join(", ")}. Pick one when you start a conversation.`
+              : "Works in the folders you allow and asks before running commands."
             : "Install Claude Code or opencode, then restart Karm."
         }
+        action={
+          (status?.node.exposed.length ?? 0) > 0 && (
+            <Button onClick={() => setShowAgents((v) => !v)}>
+              {showAgents ? "Done" : "Agents"}
+            </Button>
+          )
+        }
       />
+      {showAgents && status && (
+        <Box sx={{ py: 1, pl: 7, borderBottom: 1, borderColor: "divider" }}>
+          {status.node.exposed.map((h) => (
+            <Box key={h.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.75 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography sx={{ fontSize: 14.5 }}>{h.name}</Typography>
+                <Typography noWrap sx={{ fontSize: 12, color: "text.secondary" }}>
+                  {Object.entries(h.defaults ?? {})
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join(" · ") || "Its own defaults"}
+                </Typography>
+              </Box>
+              {h.default ? (
+                <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>Default</Typography>
+              ) : (
+                <Button size="small" onClick={() => void makeDefault(h.id)}>
+                  Make default
+                </Button>
+              )}
+            </Box>
+          ))}
+          <Typography sx={{ fontSize: 12, color: "text.secondary", mt: 1 }}>
+            The model you last pick for an agent becomes its default for new conversations. To add
+            another agent that speaks ACP, list it under <code>agents</code> in{" "}
+            <code>{status.node.configPath}</code> and restart Karm.
+          </Typography>
+        </Box>
+      )}
       <Row
         ok={!!status?.node.cwd}
         title={`Work folder: ${status?.node.cwd ?? "…"}`}

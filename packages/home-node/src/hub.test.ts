@@ -119,6 +119,7 @@ describe("AgentHub", () => {
     const [a, b] = agent.received.filter((m) => m.method === "session/new");
     expect(a.id).not.toBe(b.id);
     agent.say({ jsonrpc: "2.0", id: b.id, result: { sessionId: "x" } });
+    await tick();
     expect(laptop.response(5)).toBeTruthy();
     expect(phone.response(5)).toBeUndefined();
   });
@@ -301,6 +302,7 @@ describe("AgentHub with several agents", () => {
     const req = codex.last("session/new");
     expect(req).toBeTruthy();
     codex.say({ jsonrpc: "2.0", id: req.id, result: { sessionId: "cx1" } });
+    await tick();
     expect(phone.response(1)?.result.sessionId).toBe("cx1");
     p.receive({
       jsonrpc: "2.0",
@@ -346,5 +348,65 @@ describe("AgentHub with several agents", () => {
     });
     expect(phone.updates()).toHaveLength(1);
     expect(phone.inbox.some((m) => m.method === "_karm/session_ended")).toBe(false);
+  });
+});
+
+describe("AgentHub defaults", () => {
+  const options = (model: string, mode = "default") => [
+    {
+      id: "model",
+      category: "model",
+      currentValue: model,
+      options: [{ value: "big" }, { value: "fast" }],
+    },
+    {
+      id: "mode",
+      category: "mode",
+      currentValue: mode,
+      options: [{ value: "default" }, { value: "yolo" }],
+    },
+  ];
+
+  it("applies remembered choices to a new conversation, but never a mode", async () => {
+    const agent = fakeAgent();
+    const remembered: string[] = [];
+    const hub = new AgentHub({
+      agents: () => [{ id: "oc", name: "opencode", start: agent.link }],
+      workFolder: () => "/work",
+      defaults: () => ({ model: "fast", mode: "yolo" }),
+      remember: (a, k, v) => remembered.push(`${a}.${k}=${v}`),
+    });
+    const phone = device("Phone");
+    const p = hub.attach(phone.d);
+    await tick();
+    p.receive({ jsonrpc: "2.0", id: 1, method: "session/new", params: { cwd: "." } });
+    agent.say({
+      jsonrpc: "2.0",
+      id: agent.last("session/new").id,
+      result: { sessionId: "s1", configOptions: options("big") },
+    });
+    // The hub sets the model first, and only then answers the device.
+    const set = agent.last("session/set_config_option");
+    expect(set.params).toMatchObject({ sessionId: "s1", configId: "model", value: "fast" });
+    expect(phone.response(1)).toBeUndefined();
+    agent.say({ jsonrpc: "2.0", id: set.id, result: { configOptions: options("fast") } });
+    await tick();
+    expect(phone.response(1)?.result.configOptions[0].currentValue).toBe("fast");
+    expect(agent.received.filter((m) => m.method === "session/set_config_option")).toHaveLength(1);
+
+    // Picking a model remembers it; picking a mode doesn't.
+    for (const [configId, value] of [
+      ["model", "big"],
+      ["mode", "yolo"],
+    ]) {
+      p.receive({
+        jsonrpc: "2.0",
+        id: `${configId}`,
+        method: "session/set_config_option",
+        params: { sessionId: "s1", configId, value },
+      });
+      agent.say({ jsonrpc: "2.0", id: agent.last("session/set_config_option").id, result: {} });
+    }
+    expect(remembered).toEqual(["oc.model=big"]);
   });
 });

@@ -92,6 +92,8 @@ interface Pending {
   params: any;
   /** For a fanned-out session/list: where to collect this agent's answer. */
   list?: ListJob;
+  /** A request the hub made itself: called with the answer. */
+  done?: (msg: RpcMessage) => void;
 }
 
 interface ListJob {
@@ -141,6 +143,10 @@ export interface HubOptions {
   idleCloseMs?: number;
   /** How long `session/list` waits for slow agents. Default 8 s. */
   listTimeoutMs?: number;
+  /** Choices to apply to an agent's new conversations (e.g. its model). */
+  defaults?(agentId: string): Record<string, string>;
+  /** A device changed a choice: remember it as the agent's default. */
+  remember?(agentId: string, configId: string, value: string): void;
   log?: (line: string) => void;
 }
 
@@ -546,7 +552,70 @@ export class AgentHub {
       this.listAnswered(p.list, agentId, msg.error ? [] : (msg.result?.sessions ?? []));
       return;
     }
+    if (p.done) {
+      p.done(msg);
+      return;
+    }
+    // A new conversation gets the agent's defaults (your last-picked model…)
+    // before the device sees it.
+    if (p.method === "session/new" && !msg.error && msg.result?.sessionId) {
+      void this.applyDefaults(agentId, msg.result).then((result) =>
+        this.finishResponse(agentId, p, { ...msg, result }),
+      );
+      return;
+    }
+    this.finishResponse(agentId, p, msg);
+  }
 
+  /**
+   * Set an agent's remembered choices on a new conversation. Modes are left
+   * alone: "do anything without asking" must never carry over by accident.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async applyDefaults(agentId: string, result: any): Promise<any> {
+    const wanted = this.opts.defaults?.(agentId) ?? {};
+    let options = result.configOptions as
+      | Array<{
+          id: string;
+          category?: string;
+          currentValue: string;
+          options?: Array<{ value: string; options?: Array<{ value: string }> }>;
+        }>
+      | undefined;
+    if (!options?.length) return result;
+    for (const [configId, value] of Object.entries(wanted)) {
+      const opt = options?.find((o) => o.id === configId);
+      if (!opt || opt.category === "mode" || configId === "mode" || opt.currentValue === value)
+        continue;
+      const values = (opt.options ?? []).flatMap((o) => o.options ?? [o]).map((o) => o.value);
+      if (!values.includes(value)) continue; // no longer offered
+      const answer = await this.ask(agentId, "session/set_config_option", {
+        sessionId: result.sessionId,
+        configId,
+        value,
+      });
+      if (answer.error) {
+        this.opts.log?.(`couldn't set ${configId}=${value}: ${answer.error.message}`);
+        continue;
+      }
+      options = answer.result?.configOptions ?? options;
+    }
+    return { ...result, configOptions: options };
+  }
+
+  /** Send the agent a request of the hub's own and wait for the answer. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private ask(agentId: string, method: string, params: any): Promise<RpcMessage> {
+    const run = this.running.get(agentId);
+    if (!run) return Promise.resolve({ error: { code: -32000, message: "agent stopped" } });
+    return new Promise((done) => {
+      const id = this.nextId("h");
+      this.pending.set(id, { agent: agentId, client: null, clientId: null, method, params, done });
+      run.link.send({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  private finishResponse(agentId: string, p: Pending, msg: RpcMessage): void {
     const ok = !msg.error;
     switch (p.method) {
       case "session/new":
@@ -577,6 +646,8 @@ export class AgentHub {
         break;
       }
       case "session/set_config_option":
+        if (ok && p.params?.configId !== "mode" && typeof p.params?.value === "string")
+          this.opts.remember?.(agentId, p.params.configId, p.params.value);
         // Tell the other devices viewing it (the agent only tells whoever asked).
         if (ok && msg.result?.configOptions)
           this.broadcast(

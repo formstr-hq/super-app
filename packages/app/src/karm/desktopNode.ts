@@ -26,7 +26,14 @@ export interface NodeStatus {
     name: string;
     cwd: string | null;
     localRelay: string | null;
-    exposed: Array<{ name: string; command: string; default: boolean }>;
+    exposed: Array<{
+      id: string;
+      name: string;
+      command: string;
+      default: boolean;
+      defaults?: Record<string, string>;
+    }>;
+    configPath?: string;
   };
   devices: Array<{ npub: string; name?: string; platform?: string; addedAt?: string }>;
   sessions: Array<{ id: string; status: string; peerNpub: string }>;

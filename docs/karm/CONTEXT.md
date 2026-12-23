@@ -246,11 +246,19 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   predates it and is skipped). An agent that stops only ends its own conversations
   (`_karm/session_ended`; the app reopens once, restarting it); one that keeps dying right after
   starting is left alone for 5 min.
+- **Your own agents and defaults**: `agents` in the home node config adds any ACP program (or
+  replaces how a found one starts; same `id`), `defaultAgent` picks the default (also Devices →
+  Agents → Make default, `POST /api/default-agent`), and `agentDefaults` holds per-agent choices
+  applied to every new conversation via `session/set_config_option` before the device sees it. The
+  app keeps them current: the model you last pick for an agent becomes its default (modes never
+  carry over). The old dashboard `model` counts as opencode's model. Verified 23 Dec: opencode
+  conversation opens on the founder's default (`ollama-cloud/deepseek-v4.1-flash:1214`) and
+  answers in ~3 s.
 - **Gotcha, 23 Dec:** opencode's `session/new` hung forever on the founder's machine because all
   128 inotify instances were in use (it waits on a config-folder watcher). Not a Karm bug; fix is
   `sysctl fs.inotify.max_user_instances=1024`. The app now shows "Starting opencode…" and explains
-  after 15 s. Karm's own opencode model setting (`/api/model`) was set to `ollama/kimi-k3:cloud`
-  (the founder's opencode default is a local 27B Qwen).
+  after 15 s. Karm's opencode default is `ollama-cloud/deepseek-v4.1-flash:1214` (founder's choice;
+  their own opencode config defaults to a local 27B Qwen and is untouched).
 - **Dev loop on the founder's machine**: `tauri dev` crashes (inotify instances exhausted, 121/128
   used by other apps). Instead: `CHOKIDAR_USEPOLLING=1 pnpm dev` in `packages/app`, sidecar build,
   then `cargo run` in `src-tauri`. The admin token of a running desktop node is in its process
