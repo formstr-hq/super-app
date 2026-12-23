@@ -124,15 +124,20 @@ export function bundledClaude(): DetectedHarness | null {
     writeFileSync(file, `#!/bin/sh\nBUN_BE_BUN=1 exec "${bin}" "$@"\n`);
     chmodSync(file, 0o755);
   }
+  // If Claude Code is installed on this computer, run that one: it updates
+  // itself, so its models (and fixes) are current. The copy inside Karm is
+  // only as new as the Karm build. KARM_CLAUDE=included forces the bundled one.
+  const own = process.env.KARM_CLAUDE === "included" ? null : resolveCommand("claude");
   return {
     id: "claude-code-included",
-    name: "Claude Code (included)",
+    name: own ? "Claude Code (yours)" : "Claude Code (included)",
     command: bin,
     args: [],
     path: bin,
     env: {
       CLAUDE_AGENT_ACP_IS_SINGLE_FILE_BUN: "1",
       PATH: [shim, process.env.PATH].filter(Boolean).join(delimiter),
+      ...(own ? { CLAUDE_CODE_EXECUTABLE: own } : {}),
     },
   };
 }

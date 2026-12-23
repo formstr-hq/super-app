@@ -31,10 +31,16 @@ function words(option: ConfigOption, value: string) {
   const o = option.options.find((x) => x.value === value);
   const isMode = option.id === "mode" || option.category === "mode";
   const friendly = isMode ? MODE_WORDS[value] : undefined;
-  return {
-    name: friendly?.name ?? o?.name ?? value,
-    description: friendly?.description ?? o?.description,
-  };
+  if (friendly) return friendly;
+  // Claude Code describes models as "Opus 5.6 · For complex work…": show the
+  // version as the name, the rest as the description.
+  const split = /^(.+?) · (.+)$/.exec(o?.description ?? "");
+  if (split && (option.id === "model" || option.category === "model"))
+    return {
+      name: value === "default" ? `Default (${split[1]})` : split[1],
+      description: split[2],
+    };
+  return { name: o?.name ?? value, description: o?.description };
 }
 
 /** A small menu for one of the agent's choices (model, mode, …). */

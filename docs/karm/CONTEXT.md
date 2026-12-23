@@ -230,6 +230,13 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
 - **Devices**: real Android model names (`navigator.userAgentData`; the user agent says "K" now,
   which made phones show as "Linux computer"); one "This computer" entry (an older desktop key is
   replaced); Rename; removing a device forgets its name.
+- **Models come from your own Claude Code** when it's installed (`CLAUDE_CODE_EXECUTABLE` →
+  `claude` on PATH; `KARM_CLAUDE=included` forces the bundled one). The bundled copy is only as new
+  as `@zed-industries/claude-agent-acp`'s pinned agent SDK (0.2.83, March 2026: models up to
+  Opus 4.6); the installed one updates itself (23 Dec: Opus 5.6, Fable 5.2, Sonnet 5.6,
+  Haiku 5.5) and starts sessions faster (0.7s vs ~6s). Pinning SDK 0.3.x breaks the sidecar build
+  (no `claude-agent-sdk/embed`; the CLI is now a per-platform native binary). Follow-up: bundle that
+  native binary as its own sidecar so new installs without Claude Code get current models too.
 - **Dev loop on the founder's machine**: `tauri dev` crashes (inotify instances exhausted, 121/128
   used by other apps). Instead: `CHOKIDAR_USEPOLLING=1 pnpm dev` in `packages/app`, sidecar build,
   then `cargo run` in `src-tauri`. The admin token of a running desktop node is in its process
