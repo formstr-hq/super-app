@@ -51,6 +51,28 @@ export interface HomeNodeConfig {
   relay?: { enabled?: boolean; port?: number; host?: string };
   /** Names for paired devices, by npub (the whitelist stays the source of truth). */
   devices?: Record<string, DeviceInfo>;
+  /**
+   * Your own agents, or changes to the ones Karm finds by itself: any program
+   * that speaks ACP over stdio. An entry with the id of a found one (e.g.
+   * "opencode") replaces how it's started.
+   */
+  agents?: CustomAgent[];
+  /** Which agent new conversations use unless you pick another (an agent id). */
+  defaultAgent?: string;
+  /**
+   * Choices applied to every new conversation, per agent id, e.g.
+   * `{ "opencode": { "model": "ollama-cloud/deepseek-v4.1-flash:1214" } }`.
+   * Kept up to date from the app: the model you last picked becomes the default.
+   */
+  agentDefaults?: Record<string, Record<string, string>>;
+}
+
+export interface CustomAgent {
+  id: string;
+  name?: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
 }
 
 export interface DeviceInfo {
@@ -141,6 +163,28 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
         cwd: raw.cwd,
       };
     }
+  }
+
+  // Your own agents: add them, or replace how a found one is started.
+  for (const a of raw.agents ?? []) {
+    if (!a?.id || !a.command) continue;
+    const entry: DetectedHarness = {
+      id: a.id,
+      name: a.name ?? a.id,
+      command: a.command,
+      args: a.args ?? [],
+      env: a.env,
+      path: resolveCommand(a.command) ?? a.command,
+    };
+    const i = exposed.findIndex((h) => h.id === a.id);
+    if (i >= 0) exposed[i] = entry;
+    else exposed.push(entry);
+  }
+  // The default agent you chose goes first.
+  const preferred = raw.defaultAgent && exposed.find((h) => h.id === raw.defaultAgent);
+  if (preferred) {
+    exposed = [preferred, ...exposed.filter((h) => h !== preferred)];
+    harness = { command: preferred.path, args: preferred.args, env: preferred.env, cwd: raw.cwd };
   }
 
   return {
@@ -238,6 +282,10 @@ export function updateWhitelist(
   } else {
     cfg.whitelist.delete(hex);
     npubs.delete(npub);
+    if (cfg.raw.devices?.[npub]) {
+      const { [npub]: _gone, ...rest } = cfg.raw.devices;
+      cfg.raw.devices = rest;
+    }
   }
   cfg.raw.whitelist = [...npubs];
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
@@ -246,7 +294,9 @@ export function updateWhitelist(
 
 /** Remember a paired device's name, and persist it. */
 export function rememberDevice(cfg: ResolvedConfig, npub: string, info: DeviceInfo): void {
-  cfg.raw.devices = { ...cfg.raw.devices, [npub]: info };
+  // Renaming keeps the date it was first connected.
+  const addedAt = cfg.raw.devices?.[npub]?.addedAt ?? info.addedAt;
+  cfg.raw.devices = { ...cfg.raw.devices, [npub]: { ...info, addedAt } };
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
 }
 
@@ -263,6 +313,29 @@ export function updateCwd(cfg: ResolvedConfig, cwd: string): void {
 }
 
 /** Set the model live (affects newly spawned sessions) and persist it. */
+/** Make an agent the default for new conversations. */
+export function setDefaultAgent(cfg: ResolvedConfig, id: string): void {
+  const agent = cfg.exposed.find((h) => h.id === id);
+  if (!agent) throw new Error(`no agent "${id}" on this computer`);
+  cfg.exposed = [agent, ...cfg.exposed.filter((h) => h !== agent)];
+  cfg.harness = { command: agent.path, args: agent.args, env: agent.env, cwd: cfg.harness.cwd };
+  cfg.raw.defaultAgent = id;
+  writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
+}
+
+/** Remember a choice (e.g. the model) as an agent's default for new conversations. */
+export function rememberAgentDefault(
+  cfg: ResolvedConfig,
+  agent: string,
+  configId: string,
+  value: string,
+): void {
+  const all = cfg.raw.agentDefaults ?? {};
+  if (all[agent]?.[configId] === value) return;
+  cfg.raw.agentDefaults = { ...all, [agent]: { ...all[agent], [configId]: value } };
+  writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
+}
+
 export function updateModel(cfg: ResolvedConfig, model: string): void {
   const trimmed = model.trim();
   cfg.model = trimmed || null;

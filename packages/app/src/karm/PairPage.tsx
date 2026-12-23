@@ -10,7 +10,7 @@ import { nip19 } from "nostr-tools";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { getTransportRuntime } from "../ai/acp/homeNode";
+import { getTransportRuntime, usableRelays } from "../ai/acp/homeNode";
 import { getTransportIdentity } from "../ai/acp/transportIdentity";
 
 import { useAgentStore } from "./agentStore";
@@ -153,8 +153,8 @@ export function PairPage() {
     const result = await requestPairing({
       runtime: getTransportRuntime(),
       signer: getTransportIdentity().signer,
-      link,
-      name: deviceName(),
+      link: { ...link, relays: usableRelays(link.relays) },
+      name: await deviceName(),
       platform: devicePlatform(),
       onWaiting: (pictures) => setStep({ name: "waiting", pictures }),
     });
@@ -171,7 +171,7 @@ export function PairPage() {
     const computer = result.nodeName ?? "your computer";
     saveHomeNode({
       npub: nip19.npubEncode(link.pubkey),
-      relays: link.relays,
+      relays: usableRelays(link.relays),
       name: computer,
       cwd: result.cwd ?? ".",
     });
@@ -181,7 +181,10 @@ export function PairPage() {
 
   // A pair link in the URL: opened from the code with the phone's camera, or
   // handed over while this screen is already open (a karm:// link).
-  const linkParam = params.get("link");
+  // Either ?link=<pair link>, or this page's own address is the pair link
+  // (the QR code opened in a phone browser: /pair?n=…&s=…&r=…).
+  const linkParam =
+    params.get("link") ?? (params.get("n") && params.get("s") ? window.location.href : null);
   const started = useRef<string | null>(null);
   useEffect(() => {
     const link = parsePairLink(linkParam ?? "");

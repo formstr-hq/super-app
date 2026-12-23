@@ -16,7 +16,7 @@ import {
   type NodeStatus,
   type PairStatus,
 } from "./desktopNode";
-import { isDesktopApp } from "./platform";
+import { isDesktopApp, webPairLink } from "./platform";
 
 function Row({
   ok,
@@ -108,7 +108,7 @@ export function DevicesPage() {
 
   const showCode = async () => {
     const offer = await adminApi<{ link: string; expiresAt: number }>("/api/pair/start", {});
-    setQr(await QRCode.toDataURL(offer.link, { width: 440, margin: 1 }));
+    setQr(await QRCode.toDataURL(webPairLink(offer.link), { width: 440, margin: 1 }));
     setPair({ offer, pending: null });
   };
 
@@ -125,6 +125,26 @@ export function DevicesPage() {
       setFolderError(null);
       void refresh();
     } else setFolderError(result.error ?? "That folder didn't work.");
+  };
+
+  const [renaming, setRenaming] = useState<{ npub: string; name: string } | null>(null);
+  const rename = async () => {
+    if (!renaming?.name.trim()) return setRenaming(null);
+    const d = status?.devices.find((x) => x.npub === renaming.npub);
+    await adminApi("/api/whitelist", {
+      npub: renaming.npub,
+      action: "add",
+      name: renaming.name.trim(),
+      platform: d?.platform,
+    });
+    setRenaming(null);
+    void refresh();
+  };
+
+  const [showAgents, setShowAgents] = useState(false);
+  const makeDefault = async (id: string) => {
+    await adminApi("/api/default-agent", { id });
+    void refresh();
   };
 
   const remove = async (npub: string) => {
@@ -173,10 +193,50 @@ export function DevicesPage() {
         title={agent ? `Your agent: ${agent.name}` : "No agent found"}
         text={
           agent
-            ? "Works in the folders you allow and asks before running commands."
+            ? (status?.node.exposed.length ?? 0) > 1
+              ? `Also here: ${status!.node.exposed
+                  .filter((h) => !h.default)
+                  .map((h) => h.name)
+                  .join(", ")}. Pick one when you start a conversation.`
+              : "Works in the folders you allow and asks before running commands."
             : "Install Claude Code or opencode, then restart Karm."
         }
+        action={
+          (status?.node.exposed.length ?? 0) > 0 && (
+            <Button onClick={() => setShowAgents((v) => !v)}>
+              {showAgents ? "Done" : "Agents"}
+            </Button>
+          )
+        }
       />
+      {showAgents && status && (
+        <Box sx={{ py: 1, pl: 7, borderBottom: 1, borderColor: "divider" }}>
+          {status.node.exposed.map((h) => (
+            <Box key={h.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.75 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography sx={{ fontSize: 14.5 }}>{h.name}</Typography>
+                <Typography noWrap sx={{ fontSize: 12, color: "text.secondary" }}>
+                  {Object.entries(h.defaults ?? {})
+                    .map(([k, v]) => `${k}: ${v}`)
+                    .join(" · ") || "Its own defaults"}
+                </Typography>
+              </Box>
+              {h.default ? (
+                <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>Default</Typography>
+              ) : (
+                <Button size="small" onClick={() => void makeDefault(h.id)}>
+                  Make default
+                </Button>
+              )}
+            </Box>
+          ))}
+          <Typography sx={{ fontSize: 12, color: "text.secondary", mt: 1 }}>
+            The model you last pick for an agent becomes its default for new conversations. To add
+            another agent that speaks ACP, list it under <code>agents</code> in{" "}
+            <code>{status.node.configPath}</code> and restart Karm.
+          </Typography>
+        </Box>
+      )}
       <Row
         ok={!!status?.node.cwd}
         title={`Work folder: ${status?.node.cwd ?? "…"}`}
@@ -283,7 +343,7 @@ export function DevicesPage() {
               sx={{ mt: 1.5 }}
               startIcon={copied ? <Check size={14} /> : <Copy size={14} />}
               onClick={() => {
-                navigator.clipboard.writeText(pair.offer!.link).then(
+                navigator.clipboard.writeText(webPairLink(pair.offer!.link)).then(
                   () => setCopied(true),
                   () => setCopyFailed(true),
                 );
@@ -305,7 +365,7 @@ export function DevicesPage() {
                   borderRadius: 1,
                 }}
               >
-                {pair.offer.link}
+                {webPairLink(pair.offer.link)}
               </Box>
             )}
           </Box>
@@ -332,16 +392,41 @@ export function DevicesPage() {
           ) : (
             <Laptop size={18} />
           )}
-          <Box sx={{ flex: 1 }}>
-            <Typography>{d.npub === me ? "This computer" : (d.name ?? "A device")}</Typography>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            {renaming?.npub === d.npub ? (
+              <TextField
+                size="small"
+                autoFocus
+                fullWidth
+                value={renaming.name}
+                onChange={(e) => setRenaming({ npub: d.npub, name: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void rename();
+                  if (e.key === "Escape") setRenaming(null);
+                }}
+                onBlur={() => void rename()}
+                slotProps={{ htmlInput: { maxLength: 60, "aria-label": "Device name" } }}
+              />
+            ) : (
+              <Typography>{d.npub === me ? "This computer" : (d.name ?? "A device")}</Typography>
+            )}
             <Typography variant="caption" color="text.secondary">
               {d.addedAt ? `Connected ${new Date(d.addedAt).toLocaleDateString()}` : "Connected"}
             </Typography>
           </Box>
-          {d.npub !== me && (
-            <Button size="small" color="inherit" onClick={() => void remove(d.npub)}>
-              Remove
-            </Button>
+          {d.npub !== me && renaming?.npub !== d.npub && (
+            <>
+              <Button
+                size="small"
+                color="inherit"
+                onClick={() => setRenaming({ npub: d.npub, name: d.name ?? "" })}
+              >
+                Rename
+              </Button>
+              <Button size="small" color="inherit" onClick={() => void remove(d.npub)}>
+                Remove
+              </Button>
+            </>
           )}
         </Box>
       ))}

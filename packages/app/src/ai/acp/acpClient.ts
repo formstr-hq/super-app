@@ -38,8 +38,86 @@ export interface ContextUsage {
   costUsd?: number;
 }
 
+/** A choice the agent offers for a conversation, e.g. its model or mode. */
+export interface ConfigOption {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  type: "select" | string;
+  currentValue: string;
+  options: Array<{ value: string; name: string; description?: string }>;
+}
+
+/** A conversation as the agent lists it, plus who has it open (from the home node). */
+export interface SessionSummary {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt?: string;
+  /** Which agent it belongs to (from the Karm home node). */
+  agent?: string;
+  live?: LiveSession;
+}
+
+/** An agent the home node offers (Claude Code, Codex, opencode, …). */
+export interface AgentInfo {
+  id: string;
+  name: string;
+  default: boolean;
+}
+
+/** A conversation open right now on the home node. */
+export interface LiveSession {
+  sessionId: string;
+  agent?: string;
+  busy: boolean;
+  /** Names of the devices viewing it. */
+  devices: string[];
+  cwd?: string;
+  /** A permission question is waiting for an answer. */
+  waiting: boolean;
+}
+
+/** What session/new and session/load answer with (any of these, by agent age). */
+interface SessionSetup {
+  configOptions?: ConfigOption[];
+  models?: {
+    currentModelId: string;
+    availableModels: Array<{ modelId: string; name: string; description?: string | null }>;
+  };
+  modes?: {
+    currentModeId: string;
+    availableModes: Array<{ id: string; name: string; description?: string | null }>;
+  };
+}
+
+export interface OpenedSession {
+  sessionId: string;
+  configOptions: ConfigOption[];
+}
+
+/** A slash command the agent offers, e.g. /review. */
+export interface AgentCommand {
+  name: string;
+  description?: string;
+  hint?: string;
+}
+
 export interface AcpEvents {
   onMessageChunk?(text: string): void;
+  /** Your own message: replayed when a conversation opens, or typed on another device. */
+  onUserChunk?(text: string, fromDevice?: string): void;
+  /** The agent's choices changed (model, mode, …). */
+  onConfigOptions?(options: ConfigOption[]): void;
+  onModeChange?(modeId: string): void;
+  onCommands?(commands: AgentCommand[]): void;
+  /** Which conversations are open where (sent by the Karm home node). */
+  onLive?(sessions: LiveSession[]): void;
+  /** The agent behind this conversation stopped (the home node can restart it). */
+  onSessionEnded?(reason: string): void;
+  /** Another device answered a permission question first. */
+  onPermissionResolved?(info: { toolCallId?: string; optionId: string | null; by: string }): void;
   onThoughtChunk?(text: string): void;
   onToolCall?(tc: ToolCallInfo): void;
   onToolCallUpdate?(tc: ToolCallInfo & { content?: unknown }): void;
@@ -79,6 +157,20 @@ export class AcpClient {
     this.peer = new JsonRpcPeer(duplex, {
       notifications: {
         "session/update": (params) => this.onSessionUpdate(params),
+        "_karm/live": (params) =>
+          this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
+        "_karm/session_ended": (params) => {
+          if (params.sessionId === this.sessionId)
+            this.events.onSessionEnded?.(String(params.reason ?? "The agent stopped"));
+        },
+        "_karm/permission_resolved": (params) => {
+          if (params.sessionId !== this.sessionId) return;
+          this.events.onPermissionResolved?.({
+            toolCallId: params.toolCallId as string | undefined,
+            optionId: (params.optionId as string | null) ?? null,
+            by: String(params.by ?? "another device"),
+          });
+        },
       },
       requests: {
         "session/request_permission": (params) => this.onRequestPermission(params),
@@ -86,28 +178,163 @@ export class AcpClient {
     });
   }
 
+  /** What the agent can do, from `initialize`. */
+  capabilities: { loadSession: boolean; list: boolean } = { loadSession: false, list: false };
+  /** The agents on offer (a Karm home node says; a plain agent is just itself). */
+  agents: AgentInfo[] = [];
+  /**
+   * Choices that came as older ACP `models`/`modes` rather than config
+   * options: changing them uses session/set_model or session/set_mode.
+   */
+  private legacy = new Set<string>();
+  /** Counts session/new and session/load calls, so a slow one can't take over. */
+  private opens = 0;
+
   /** initialize → session/new. Returns the new session id. */
   async connect(cwd = "."): Promise<string> {
-    await this.peer.request("initialize", {
+    await this.initialize();
+    return (await this.newSession(cwd)).sessionId;
+  }
+
+  async initialize(): Promise<void> {
+    const res = await this.peer.request<{
+      agentCapabilities?: { loadSession?: boolean; sessionCapabilities?: { list?: unknown } };
+      _meta?: { karm?: { agents?: AgentInfo[] } };
+    }>("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       // No fs/terminal: the agent must use its own local tools (home node fs).
       clientCapabilities: {},
       clientInfo: { name: "karm", version: "0.1.0" },
     });
-    return this.newSession(cwd);
+    this.capabilities = {
+      loadSession: !!res?.agentCapabilities?.loadSession,
+      list: !!res?.agentCapabilities?.sessionCapabilities?.list,
+    };
+    this.agents = res?._meta?.karm?.agents ?? [];
   }
 
   /**
-   * Start a fresh session on the same connection: empty context, same agent.
-   * Used for "Start fresh" when a conversation's context fills up.
+   * The agent's choices for a conversation. Newer agents send config options;
+   * older ones send `models` and `modes`, turned into the same shape here.
    */
-  async newSession(cwd = "."): Promise<string> {
-    const res = await this.peer.request<{ sessionId: string }>("session/new", {
+  private optionsFrom(res: SessionSetup | null | undefined, apply = true): ConfigOption[] {
+    const legacy = new Set<string>();
+    if (apply) this.legacy = legacy;
+    if (res?.configOptions?.length) return res.configOptions;
+    const out: ConfigOption[] = [];
+    if (res?.models?.availableModels?.length) {
+      legacy.add("model");
+      out.push({
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: res.models.currentModelId,
+        options: res.models.availableModels.map((m) => ({
+          value: m.modelId,
+          name: m.name,
+          description: m.description ?? undefined,
+        })),
+      });
+    }
+    if (res?.modes?.availableModes?.length) {
+      legacy.add("mode");
+      out.push({
+        id: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue: res.modes.currentModeId,
+        options: res.modes.availableModes.map((m) => ({
+          value: m.id,
+          name: m.name,
+          description: m.description ?? undefined,
+        })),
+      });
+    }
+    return out;
+  }
+
+  get currentSession(): string | null {
+    return this.sessionId;
+  }
+
+  /**
+   * Start a new conversation on the same connection: empty context, same agent.
+   * Also "Start fresh" when a conversation's context fills up.
+   */
+  async newSession(cwd = ".", agent?: string): Promise<OpenedSession> {
+    this.sessionId = null;
+    const seq = ++this.opens;
+    const res = await this.peer.request<SessionSetup & { sessionId: string }>("session/new", {
       cwd,
       mcpServers: [],
+      ...(agent ? { _meta: { karm: { agent } } } : {}),
     });
-    this.sessionId = res.sessionId;
-    return res.sessionId;
+    // Only if nothing else was opened while this one was slow to start.
+    const current = seq === this.opens;
+    if (current) this.sessionId = res.sessionId;
+    return { sessionId: res.sessionId, configOptions: this.optionsFrom(res, current) };
+  }
+
+  /**
+   * Open an earlier conversation. The agent replays it first (as message
+   * events), then it carries on with its full context.
+   */
+  async loadSession(sessionId: string, cwd = ".", agent?: string): Promise<OpenedSession> {
+    this.sessionId = sessionId; // replayed messages arrive before the answer
+    this.opens++;
+    const res = await this.peer.request<SessionSetup | null>("session/load", {
+      sessionId,
+      cwd,
+      mcpServers: [],
+      ...(agent ? { _meta: { karm: { agent } } } : {}),
+    });
+    return { sessionId, configOptions: this.optionsFrom(res) };
+  }
+
+  /** Conversations the agent knows about, newest first. All folders unless `cwd` is given. */
+  async listSessions(cwd?: string): Promise<SessionSummary[]> {
+    const res = await this.peer.request<{
+      sessions?: Array<
+        SessionSummary & { _meta?: { karm?: Partial<LiveSession> & { agent?: string } } }
+      >;
+    }>("session/list", cwd ? { cwd } : {});
+    return (res?.sessions ?? [])
+      .map(({ _meta, ...s }) => ({
+        ...s,
+        agent: _meta?.karm?.agent,
+        // Live details only when it's open somewhere.
+        live: _meta?.karm?.sessionId ? (_meta.karm as LiveSession) : undefined,
+      }))
+      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+  }
+
+  /** Delete a conversation for good (through the Karm home node). */
+  async deleteSession(sessionId: string, agent?: string): Promise<void> {
+    await this.peer.request("_karm/delete_session", {
+      sessionId,
+      ...(agent ? { _meta: { karm: { agent } } } : {}),
+    });
+    if (this.sessionId === sessionId) this.sessionId = null;
+  }
+
+  /** Change one of the agent's choices (model, mode, …) for this conversation. */
+  async setConfigOption(configId: string, value: string): Promise<ConfigOption[]> {
+    if (!this.sessionId) throw new Error("no conversation open");
+    if (this.legacy.has(configId)) {
+      // Older agents: set_model / set_mode, which answer without the options.
+      await this.peer.request(configId === "model" ? "session/set_model" : "session/set_mode", {
+        sessionId: this.sessionId,
+        ...(configId === "model" ? { modelId: value } : { modeId: value }),
+      });
+      return [];
+    }
+    const res = await this.peer.request<{ configOptions?: ConfigOption[] }>(
+      "session/set_config_option",
+      { sessionId: this.sessionId, configId, value },
+    );
+    return res?.configOptions ?? [];
   }
 
   /** Send a user turn; resolves with the stop reason when the turn ends. */
@@ -133,7 +360,29 @@ export class AcpClient {
   private onSessionUpdate(params: RpcParams): void {
     const update = params.update as Record<string, unknown> | undefined;
     if (!update) return;
+    // Only the conversation on screen (a stale one may still be finishing).
+    if (params.sessionId && this.sessionId && params.sessionId !== this.sessionId) return;
     switch (update.sessionUpdate) {
+      case "user_message_chunk": {
+        const meta = params._meta as { karm?: { from?: string } } | undefined;
+        this.events.onUserChunk?.(textOf(update.content), meta?.karm?.from);
+        break;
+      }
+      case "config_option_update":
+        this.events.onConfigOptions?.((update.configOptions as ConfigOption[]) ?? []);
+        break;
+      case "current_mode_update":
+        this.events.onModeChange?.(String(update.currentModeId ?? ""));
+        break;
+      case "available_commands_update":
+        this.events.onCommands?.(
+          ((update.availableCommands as Array<Record<string, unknown>>) ?? []).map((c) => ({
+            name: String(c.name),
+            description: c.description as string | undefined,
+            hint: (c.input as { hint?: string } | undefined)?.hint,
+          })),
+        );
+        break;
       case "agent_message_chunk":
         this.events.onMessageChunk?.(textOf(update.content));
         break;

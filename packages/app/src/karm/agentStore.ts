@@ -1,14 +1,25 @@
 /**
- * A conversation with the agent on your home node (Claude Code, opencode, …)
- * over ACP. The agent works on the computer with its own tools; this store
+ * Your conversations with the agent on your home node (Claude Code, opencode,
+ * …) over ACP. The agent works on the computer with its own tools; this store
  * shows what it says and does, and asks you when it needs permission.
  *
- * One store = one agent session. "Start fresh" opens a new session (empty
- * context) on the same connection.
+ * The home node shares one agent between your devices, so a conversation
+ * started on the computer can be opened on the phone (and both see it live).
+ * The conversation on screen is remembered per device, and reopened after a
+ * dropped connection; the agent keeps working on the computer meanwhile.
  */
 import { create } from "zustand";
 
-import { AcpClient, type ContextUsage, type PermissionOption } from "../ai/acp/acpClient";
+import {
+  AcpClient,
+  type AgentCommand,
+  type AgentInfo,
+  type ConfigOption,
+  type ContextUsage,
+  type LiveSession,
+  type PermissionOption,
+  type SessionSummary,
+} from "../ai/acp/acpClient";
 import { connectHomeNode } from "../ai/acp/homeNode";
 import { uuid } from "../lib/uuid";
 
@@ -17,18 +28,21 @@ import { savedHomeNode } from "./homeNodeLink";
 export type AgentStatus = "unpaired" | "idle" | "connecting" | "ready" | "working" | "offline";
 
 export type AgentItem =
-  | { kind: "user"; id: string; text: string }
+  | { kind: "user"; id: string; text: string; from?: string }
   | { kind: "agent"; id: string; text: string }
   | { kind: "thought"; id: string; text: string }
   | { kind: "tool"; id: string; title: string; status: string; detail?: string }
   | {
       kind: "permission";
       id: string;
+      toolCallId?: string;
       title: string;
       detail?: string;
       options: PermissionOption[];
       /** The option chosen, once answered. */
       answer?: string;
+      /** Answered on another device. */
+      by?: string;
     }
   | {
       kind: "note";
@@ -43,11 +57,39 @@ interface AgentState {
   problem: string | null;
   items: AgentItem[];
   usage: ContextUsage | null;
+  /** The conversation on screen. */
+  sessionId: string | null;
+  /** Its folder on the computer, when known. */
+  cwd: string | null;
+  /** Opening a conversation: its history is being replayed. */
+  loading: boolean;
+  /** The agent's choices for this conversation (model, mode, …). */
+  options: ConfigOption[];
+  /** Slash commands the agent offers. */
+  commands: AgentCommand[];
+  /** Conversations open on any device right now. */
+  live: LiveSession[];
+  /** All conversations, when listed. */
+  sessions: SessionSummary[] | null;
+  /** Agents on the computer (Claude Code, Codex, opencode, …), the default first. */
+  agents: AgentInfo[];
+  /** The agent of the conversation on screen. */
+  agent: string | null;
+  /** A new conversation being started: with which agent, since when. */
+  starting: { name: string; since: number } | null;
   connect(): Promise<void>;
   send(text: string): Promise<void>;
   answer(id: string, optionId: string | null): void;
   stop(): void;
+  /** A new conversation, in the computer's work folder or `cwd`, with an agent (else the default). */
+  newConversation(cwd?: string, agent?: string): Promise<void>;
+  /** Kept for "Start fresh" (same as a new conversation). */
   startFresh(): Promise<void>;
+  openConversation(sessionId: string, cwd?: string, agent?: string): Promise<void>;
+  refreshSessions(): Promise<void>;
+  /** Delete a conversation for good. Rejects with the reason if it can't. */
+  deleteConversation(sessionId: string, agent?: string): Promise<void>;
+  setOption(configId: string, value: string): Promise<void>;
   disconnect(): void;
 }
 
@@ -55,13 +97,34 @@ let client: AcpClient | null = null;
 let connecting: Promise<void> | null = null;
 /** Resolvers for permission requests waiting on the person. */
 const waiting = new Map<string, (optionId: string | null) => void>();
-/** The agent message being streamed in this turn, if any. */
-let streamingId: string | null = null;
+/** The bubble being streamed (agent text, thinking, or a replayed user message). */
+let streaming: { kind: "agent" | "thought" | "user"; id: string } | null = null;
 /** The message the agent is working on, until it answers. */
 let inFlight: string | null = null;
 /** Automatic reconnection after a dropped connection. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
+/** Each open/new bumps this; a slow answer to an older one is ignored. */
+let openSeq = 0;
+/** Reopened once already after its agent stopped (don't loop on a crashing agent). */
+let reopened = false;
+
+const SESSION_KEY = "karm:session";
+function savedSession(): { id: string; cwd?: string; agent?: string } | null {
+  try {
+    return JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
+  } catch {
+    return null;
+  }
+}
+function saveSession(id: string | null, cwd?: string | null, agent?: string | null): void {
+  if (id)
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ id, cwd: cwd ?? undefined, agent: agent ?? undefined }),
+    );
+  else localStorage.removeItem(SESSION_KEY);
+}
 
 /** A one-line description of what a tool wants to do. */
 function describe(
@@ -74,6 +137,18 @@ function describe(
   return title && title.length > 60 ? title : undefined;
 }
 
+/**
+ * Claude Code's transcripts include its own bookkeeping as "user" messages
+ * (command echoes, reminders). Those aren't things you said.
+ */
+export function isBookkeeping(text: string): boolean {
+  return (
+    /^\s*<(command-|local-command|system-reminder|bash-|user-prompt-submit|task-notification)/.test(
+      text,
+    ) || /^Caveat: The messages below were generated by the user/.test(text)
+  );
+}
+
 export const useAgentStore = create<AgentState>((set, get) => {
   const push = (item: AgentItem) => set((s) => ({ items: [...s.items, item] }));
   const patch = (id: string, change: Partial<AgentItem>) =>
@@ -81,21 +156,31 @@ export const useAgentStore = create<AgentState>((set, get) => {
       items: s.items.map((it) => (it.id === id ? ({ ...it, ...change } as AgentItem) : it)),
     }));
 
+  /** Add streamed text to the current bubble of this kind, or start one. */
+  const stream = (kind: "agent" | "thought" | "user", text: string, from?: string) => {
+    if (!text) return;
+    if (streaming?.kind === kind) {
+      const id = streaming.id;
+      set((s) => ({
+        items: s.items.map((it) =>
+          it.id === id && "text" in it ? ({ ...it, text: it.text + text } as AgentItem) : it,
+        ),
+      }));
+      return;
+    }
+    const id = uuid();
+    streaming = { kind, id };
+    push(kind === "user" ? { kind, id, text, from } : { kind, id, text });
+  };
+
+  /** Forget unanswered questions without answering them (other devices still can). */
+  const dropWaiting = () => waiting.clear();
+
   const lost = (why: string) => {
     client = null;
-    streamingId = null;
-    for (const resolve of waiting.values()) resolve(null);
-    waiting.clear();
-    if (inFlight !== null) {
-      push({
-        kind: "note",
-        id: uuid(),
-        text: "The connection dropped before the agent answered.",
-        retry: inFlight,
-      });
-      inFlight = null;
-    }
-    set({ status: "offline", problem: why });
+    streaming = null;
+    dropWaiting();
+    set({ status: "offline", problem: why, loading: false });
     // Keep trying in the background: the computer may be restarting Karm, or
     // the network coming back. 2s, 5s, 10s, then every 30s.
     clearTimeout(retryTimer);
@@ -106,11 +191,46 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }, delay);
   };
 
+  /** Show a conversation: clear the screen, then the agent replays it. */
+  const open = async (c: AcpClient, sessionId: string | null, cwd?: string, agent?: string) => {
+    dropWaiting();
+    streaming = null;
+    const seq = ++openSeq;
+    set({ items: [], usage: null, loading: !!sessionId, commands: [], options: [] });
+    if (sessionId) set({ starting: null });
+    const opened = sessionId
+      ? await c.loadSession(sessionId, cwd ?? ".", agent)
+      : await c.newSession(cwd ?? ".", agent);
+    // You moved on (opened something else) while this was slow: leave it.
+    if (seq !== openSeq) return;
+    streaming = null;
+    const agentId = agent ?? c.agents.find((a) => a.default)?.id ?? null;
+    saveSession(opened.sessionId, cwd, agentId);
+    reopened = false;
+    set({
+      sessionId: opened.sessionId,
+      cwd: cwd ?? null,
+      agent: agentId,
+      options: opened.configOptions,
+      loading: false,
+    });
+  };
+
   return {
     status: savedHomeNode() ? "idle" : "unpaired",
     problem: null,
     items: [],
     usage: null,
+    sessionId: null,
+    cwd: null,
+    loading: false,
+    options: [],
+    commands: [],
+    live: [],
+    sessions: null,
+    agents: [],
+    agent: null,
+    starting: null,
 
     connect() {
       if (client) return Promise.resolve();
@@ -125,29 +245,23 @@ export const useAgentStore = create<AgentState>((set, get) => {
         try {
           const duplex = await connectHomeNode({ npub: node.npub, relays: node.relays });
           const c = new AcpClient(duplex, {
-            onMessageChunk(text) {
-              if (!text) return;
-              if (!streamingId) {
-                streamingId = uuid();
-                push({ kind: "agent", id: streamingId, text });
-              } else {
-                const id = streamingId;
-                set((s) => ({
-                  items: s.items.map((it) =>
-                    it.id === id && it.kind === "agent" ? { ...it, text: it.text + text } : it,
-                  ),
-                }));
-              }
+            onMessageChunk: (text) => stream("agent", text),
+            onThoughtChunk: (text) => stream("thought", text),
+            onUserChunk(text, from) {
+              if (isBookkeeping(text)) return;
+              stream("user", text, from);
             },
             onToolCall(tc) {
-              streamingId = null; // text after a tool step starts a new bubble
-              push({
+              streaming = null; // text after a tool step starts a new bubble
+              const item: AgentItem = {
                 kind: "tool",
                 id: tc.toolCallId,
                 title: tc.title ?? tc.kind ?? "Working",
                 status: tc.status ?? "pending",
                 detail: describe(tc.title, tc.rawInput),
-              });
+              };
+              if (get().items.some((it) => it.id === tc.toolCallId)) patch(tc.toolCallId, item);
+              else push(item);
             },
             onToolCallUpdate(tc) {
               const change: Partial<AgentItem> = {};
@@ -158,12 +272,59 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onUsage(usage) {
               set({ usage });
             },
+            onConfigOptions(options) {
+              set({ options });
+            },
+            onModeChange(modeId) {
+              set((s) => ({
+                options: s.options.map((o) =>
+                  o.id === "mode" || o.category === "mode" ? { ...o, currentValue: modeId } : o,
+                ),
+              }));
+            },
+            onCommands(commands) {
+              set({ commands });
+            },
+            onLive(live) {
+              set({ live });
+            },
+            onSessionEnded(reason) {
+              streaming = null;
+              set({ status: "ready" });
+              const { sessionId, cwd, agent } = get();
+              if (!sessionId) return;
+              // Deleted on another device: nothing to reopen.
+              if (/deleted/i.test(reason)) {
+                void get().newConversation(cwd ?? undefined, agent ?? undefined);
+                return;
+              }
+              // Its agent stopped (crashed, or was updated). Reopen once, which
+              // restarts it; if that fails too, say so.
+              if (!reopened) {
+                reopened = true;
+                push({ kind: "note", id: uuid(), text: `${reason}. Restarting it…` });
+                void open(c, sessionId, cwd ?? undefined, agent ?? undefined).then(
+                  () => push({ kind: "note", id: uuid(), text: "Back. Carry on." }),
+                  () =>
+                    push({ kind: "note", id: uuid(), text: `${reason}, and didn't come back.` }),
+                );
+              } else push({ kind: "note", id: uuid(), text: `${reason} again.` });
+            },
+            onPermissionResolved({ toolCallId, optionId, by }) {
+              const item = get().items.find(
+                (it) => it.kind === "permission" && !it.answer && it.toolCallId === toolCallId,
+              );
+              if (!item) return;
+              waiting.delete(item.id);
+              patch(item.id, { answer: optionId ?? "reject", by } as Partial<AgentItem>);
+            },
             onPermissionRequest(req) {
-              streamingId = null;
+              streaming = null;
               const id = uuid();
               push({
                 kind: "permission",
                 id,
+                toolCallId: req.toolCallId,
                 title: req.title ?? "Use a tool",
                 detail: describe(req.title, req.rawInput),
                 options: req.options,
@@ -171,13 +332,42 @@ export const useAgentStore = create<AgentState>((set, get) => {
               return new Promise((resolve) => waiting.set(id, resolve));
             },
           });
+          await c.initialize();
+          set({ agents: c.agents });
+          // Reopen the conversation this device was on; else start a new one.
           // "." = the work folder the computer is set to (it decides, not the phone).
-          await c.connect(".");
+          const saved = c.capabilities.loadSession ? savedSession() : null;
+          try {
+            await open(c, saved?.id ?? null, saved?.cwd, saved?.agent);
+          } catch (e) {
+            if (!saved) throw e;
+            await open(c, null); // it was deleted, or the agent changed
+          }
           client = c;
           retries = 0;
           set({ status: "ready", problem: null });
+          // A message lost in a drop: if it isn't in the conversation now, offer it again.
+          if (inFlight !== null) {
+            const sent = inFlight;
+            inFlight = null;
+            const arrived = get().items.some((it) => it.kind === "user" && it.text === sent);
+            if (!arrived)
+              push({
+                kind: "note",
+                id: uuid(),
+                text: "Your last message didn't reach the computer.",
+                retry: sent,
+              });
+          }
+          void get().refreshSessions();
           // When the tunnel drops, say so instead of hanging.
-          duplex.closed?.then(() => client === c && lost(`Lost the connection to ${node.name}.`));
+          duplex.closed?.then(
+            () =>
+              client === c &&
+              lost(
+                `Lost the connection to ${node.name}. Your agent keeps working there; reconnecting…`,
+              ),
+          );
         } catch (e) {
           const msg = (e as Error)?.message ?? "";
           lost(
@@ -195,30 +385,33 @@ export const useAgentStore = create<AgentState>((set, get) => {
     async send(text) {
       const t = text.trim();
       if (!t) return;
+      streaming = null;
       push({ kind: "user", id: uuid(), text: t });
       if (!client) await get().connect();
       if (!client) return;
-      streamingId = null;
+      streaming = null;
       set({ status: "working" });
       inFlight = t;
+      const c = client;
       try {
-        const stop = await client.prompt(t);
+        const stop = await c.prompt(t);
         inFlight = null;
         if (stop === "max_tokens" || stop === "max_turn_requests")
           push({
             kind: "note",
             id: uuid(),
-            text: "Claude stopped early: it ran out of room. Try Start fresh.",
+            text: "The agent stopped early: it ran out of room. Try a new conversation.",
           });
-        set({ status: "ready" });
+        if (client === c) set({ status: "ready" });
       } catch {
-        if (client) {
-          push({ kind: "note", id: uuid(), text: "That didn't go through. Try again." });
+        if (client === c) {
+          inFlight = null;
+          push({ kind: "note", id: uuid(), text: "That didn't go through. Try again.", retry: t });
           set({ status: "ready" });
         }
       } finally {
-        streamingId = null;
-        if (client) inFlight = null;
+        streaming = null;
+        void get().refreshSessions();
       }
     },
 
@@ -234,31 +427,89 @@ export const useAgentStore = create<AgentState>((set, get) => {
       client?.cancel();
     },
 
-    async startFresh() {
-      const node = savedHomeNode();
-      if (!client || !node) return;
-      for (const resolve of waiting.values()) resolve(null);
-      waiting.clear();
-      await client.newSession(".");
-      streamingId = null;
+    async newConversation(cwd, agent) {
+      if (!client) return;
+      const info = get().agents;
+      const name =
+        info.find((a) => a.id === agent)?.name ?? info.find((a) => a.default)?.name ?? "your agent";
+      set({ starting: { name, since: Date.now() } });
+      try {
+        await open(client, null, cwd, agent);
+      } catch (e) {
+        set({ loading: false });
+        push({
+          kind: "note",
+          id: uuid(),
+          text: `${name} couldn't start a conversation: ${(e as Error)?.message ?? "unknown error"}`,
+        });
+        return;
+      } finally {
+        if (get().starting?.name === name) set({ starting: null });
+      }
+      set({ status: "ready" });
+      void get().refreshSessions();
+    },
+
+    startFresh() {
+      return get().newConversation(get().cwd ?? undefined, get().agent ?? undefined);
+    },
+
+    async openConversation(sessionId, cwd, agent) {
+      if (!client || sessionId === get().sessionId) return;
+      try {
+        await open(client, sessionId, cwd, agent);
+        set({ status: "ready" });
+      } catch {
+        set({ loading: false });
+        push({ kind: "note", id: uuid(), text: "Couldn't open that conversation." });
+      }
+    },
+
+    async deleteConversation(sessionId, agent) {
+      if (!client) throw new Error("Not connected");
+      await client.deleteSession(sessionId, agent);
+      set((s) => ({ sessions: s.sessions?.filter((x) => x.sessionId !== sessionId) ?? null }));
+      if (get().sessionId === sessionId)
+        await get().newConversation(get().cwd ?? undefined, get().agent ?? undefined);
+    },
+
+    async refreshSessions() {
+      if (!client?.capabilities.list) return;
+      try {
+        set({ sessions: await client.listSessions() });
+      } catch {
+        /* the list is a nicety; keep the old one */
+      }
+    },
+
+    async setOption(configId, value) {
+      if (!client) return;
+      const before = get().options;
+      // Show the choice at once; the agent confirms (or we put it back).
       set({
-        items: [
-          {
-            kind: "note",
-            id: uuid(),
-            text: "Started fresh. The agent doesn't remember the earlier conversation.",
-          },
-        ],
-        usage: null,
-        status: "ready",
+        options: before.map((o) => (o.id === configId ? { ...o, currentValue: value } : o)),
       });
+      try {
+        const options = await client.setConfigOption(configId, value);
+        if (options.length) set({ options });
+      } catch {
+        set({ options: before });
+      }
     },
 
     disconnect() {
       const c = client;
       client = null;
       void c?.close();
-      set({ status: savedHomeNode() ? "idle" : "unpaired", items: [], usage: null });
+      saveSession(null);
+      set({
+        status: savedHomeNode() ? "idle" : "unpaired",
+        items: [],
+        usage: null,
+        sessionId: null,
+        sessions: null,
+        live: [],
+      });
     },
   };
 });

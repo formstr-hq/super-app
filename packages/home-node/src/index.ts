@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
 import { listen } from "@formstr/nostr-transport";
@@ -9,13 +9,15 @@ import { getPublicKey, nip19 } from "nostr-tools";
 
 import { startAdminServer } from "./admin/server.js";
 import { trackAgents } from "./agents.js";
-import { bridgeToHarness } from "./bridge.js";
-import { loadConfig, type ResolvedConfig } from "./config.js";
+import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
 import { extendPath } from "./harnesses.js";
+import { AgentHub, type AgentSpec } from "./hub.js";
+import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { Pairing } from "./pairing.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
+import { trashClaudeTranscript } from "./transcripts.js";
 
 /**
  * A relay refusing a connection or dropping one must never take the home node
@@ -94,20 +96,55 @@ function main(): void {
     cfg.whitelist.has(pubkey),
   );
   const ocConfigPath = join(tmpdir(), "formstr-home-node-opencode.json");
+  // Every agent installed here, the default first. Each starts the first time
+  // a conversation needs it, in the work folder set now. (See hub.ts.)
+  const agentSpecs = (): AgentSpec[] => {
+    const def = cfg.exposed.find(
+      (h) => h.command === cfg.harness.command || h.path === cfg.harness.command,
+    );
+    const ordered = def ? [def, ...cfg.exposed.filter((h) => h !== def)] : cfg.exposed;
+    return ordered.map((h) => ({
+      id: h.id,
+      name: h.name,
+      start: () => {
+        let env = { ...h.env, ...(h === def ? cfg.harness.env : {}) };
+        // opencode ignores OPENCODE_MODEL for ACP sessions — the model must come
+        // from its config. We point OPENCODE_CONFIG at a tiny generated file that
+        // just sets `model`; opencode merges it over the user's global config.
+        if (cfg.model && h.command === "opencode") {
+          writeFileSync(
+            ocConfigPath,
+            JSON.stringify({ $schema: "https://opencode.ai/config.json", model: cfg.model }),
+          );
+          env = { ...env, OPENCODE_CONFIG: ocConfigPath };
+        }
+        return startAgentProcess(
+          { command: h.path, args: h.args, env, cwd: cfg.harness.cwd ?? homedir() },
+          (line) => console.log(line),
+        );
+      },
+    }));
+  };
+  const hub = new AgentHub({
+    agents: agentSpecs,
+    workFolder: () => cfg.harness.cwd ?? homedir(),
+    log: (line) => console.log(line),
+    // What you last picked for each agent (the older dashboard "model" setting
+    // counts as opencode's).
+    defaults: (id) => ({
+      ...(id === "opencode" && cfg.model ? { model: cfg.model } : {}),
+      ...cfg.raw.agentDefaults?.[id],
+    }),
+    remember: (id, configId, value) => rememberAgentDefault(cfg, id, configId, value),
+    // Claude Code's adapter can't delete; its transcripts go to Karm's trash.
+    deleteTranscript: async (id, sessionId) =>
+      id.startsWith("claude-code") &&
+      trashClaudeTranscript(sessionId, join(dirname(cfg.path), "deleted-conversations")),
+  });
   listener.onConnection((duplex: NostrDuplex) => {
-    // Read the model at spawn time so dashboard changes take effect immediately.
-    // opencode ignores OPENCODE_MODEL for ACP sessions — the model must come
-    // from its config. We point OPENCODE_CONFIG at a tiny generated file that
-    // just sets `model`; opencode merges it over the user's global config.
-    let env = cfg.harness.env;
-    if (cfg.model && cfg.harness.command === "opencode") {
-      writeFileSync(
-        ocConfigPath,
-        JSON.stringify({ $schema: "https://opencode.ai/config.json", model: cfg.model }),
-      );
-      env = { ...cfg.harness.env, OPENCODE_CONFIG: ocConfigPath };
-    }
-    bridgeToHarness(duplex, { ...cfg.harness, env }, state);
+    const npub = nip19.npubEncode(duplex.peer);
+    const name = cfg.raw.devices?.[npub]?.name ?? "A device";
+    connectDevice(duplex, hub, state, name);
   });
 
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
@@ -128,6 +165,7 @@ function main(): void {
     admin.close();
     stopPairing();
     localRelay?.close();
+    hub.stop();
     void listener.close().finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);

@@ -1,6 +1,7 @@
 import {
   Box,
   Button,
+  ButtonBase,
   Chip,
   CircularProgress,
   IconButton,
@@ -9,20 +10,64 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { ArrowUp, Check, RotateCcw, Smartphone, Square, Terminal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  Check,
+  ChevronRight,
+  MessagesSquare,
+  Smartphone,
+  SquarePen,
+  Square,
+  Terminal,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAgentName, useNewConversation } from "./AgentMenu";
 import { useAgentStore, type AgentItem } from "./agentStore";
+import { ConnectionDetails } from "./ConnectionDetails";
+import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
+import { ConversationList, folderName } from "./ConversationList";
 import { savedHomeNode } from "./homeNodeLink";
+import { KarmMark } from "./KarmMark";
+import { Markdown } from "./Markdown";
+import { OptionPicker } from "./OptionPicker";
 import { isDesktopApp } from "./platform";
 
-/** When the context is this full, suggest starting fresh. */
+/** When the context is this full, suggest a new conversation. */
 const FULL_AT = 0.6;
 
-function StatusChip() {
+/** Is the conversation on screen busy, here or on another device? */
+function useBusy(): boolean {
   const status = useAgentStore((s) => s.status);
+  const sessionId = useAgentStore((s) => s.sessionId);
+  const live = useAgentStore((s) => s.live);
+  return status === "working" || !!live.find((l) => l.sessionId === sessionId)?.busy;
+}
+
+/** Which way replies are arriving, in two words. */
+function useRoute(): string | null {
+  const last = useConnectionStats((s) => s.last);
+  const relays = useConnectionStats((s) => s.relays);
+  if (!last) return null;
+  const kind = relays[last.url]?.kind;
+  if (kind === "public") {
+    try {
+      return `via ${new URL(last.url).host}`;
+    } catch {
+      return "via a relay";
+    }
+  }
+  return kind === "home-network" ? "direct" : kind ? ROUTE_LABEL[kind].toLowerCase() : null;
+}
+
+function StatusChip({ onClick }: { onClick: () => void }) {
+  const status = useAgentStore((s) => s.status);
+  const busy = useBusy();
+  const route = useRoute();
   const node = savedHomeNode();
+  const name = node?.name ?? "your computer";
   const color =
     status === "ready" || status === "working"
       ? "#0f9f6e"
@@ -30,26 +75,26 @@ function StatusChip() {
         ? "#c27803"
         : "#a3a3a0";
   const label =
-    status === "working"
-      ? `Working on ${node?.name ?? "your computer"}`
-      : status === "connecting"
-        ? `Connecting to ${node?.name ?? "your computer"}…`
-        : status === "offline"
-          ? `${node?.name ?? "Your computer"} is unreachable · retrying`
-          : status === "idle"
-            ? "Not connected yet"
-            : `On ${node?.name ?? "your computer"}`;
+    status === "connecting"
+      ? `Connecting to ${name}…`
+      : status === "offline"
+        ? `${node?.name ?? "Your computer"} unreachable · retrying`
+        : status === "idle"
+          ? "Not connected yet"
+          : `${busy ? "Working on" : "On"} ${name}${route ? ` · ${route}` : ""}`;
   return (
     <Chip
       size="small"
       label={label}
+      onClick={onClick}
+      title="Connection details"
       icon={
         <Box
           component="span"
           sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: color, ml: "8px !important" }}
         />
       }
-      sx={{ bgcolor: "action.hover" }}
+      sx={{ bgcolor: "action.hover", maxWidth: "100%" }}
     />
   );
 }
@@ -61,20 +106,21 @@ function ContextMeter() {
   const share = Math.min(1, usage.used / usage.size);
   const full = share >= FULL_AT;
   return (
-    <Box sx={{ px: 2, pb: 1.5 }}>
+    <Box sx={{ px: 2, pb: 1 }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
         <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>
           {full
-            ? "This conversation is getting long. Starting fresh keeps the agent quick and focused."
+            ? "This conversation is getting long. A new one keeps the agent quick and focused."
             : `Context ${Math.round(share * 100)}% used`}
+          {usage.costUsd ? ` · $${usage.costUsd.toFixed(2)}` : ""}
         </Typography>
         {full && (
           <Button
             size="small"
-            startIcon={<RotateCcw size={14} />}
+            startIcon={<SquarePen size={14} />}
             onClick={() => void startFresh()}
           >
-            Start fresh
+            New conversation
           </Button>
         )}
       </Box>
@@ -82,7 +128,7 @@ function ContextMeter() {
         variant="determinate"
         value={share * 100}
         color={full ? "warning" : "primary"}
-        sx={{ height: 4, borderRadius: 2 }}
+        sx={{ height: 3, borderRadius: 2 }}
       />
     </Box>
   );
@@ -96,9 +142,9 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
     item.options.find((o) => o.kind === "reject_once") ??
     item.options.find((o) => o.kind === "reject_always");
   const answered = item.answer
-    ? item.options.find((o) => o.optionId === item.answer)?.kind?.startsWith("allow")
-      ? "Allowed"
-      : "Denied"
+    ? (item.options.find((o) => o.optionId === item.answer)?.kind?.startsWith("allow")
+        ? "Allowed"
+        : "Denied") + (item.by ? ` on ${item.by}` : "")
     : null;
   return (
     <Box
@@ -188,11 +234,87 @@ function SendAgain({ text }: { text: string }) {
   );
 }
 
-function Item({ item }: { item: AgentItem }) {
+/** The agent's reasoning, folded away: a glance says it's thinking, a tap shows how. */
+function Thought({ text, active }: { text: string; active: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Box sx={{ px: 2, py: 0.25 }}>
+      <ButtonBase
+        onClick={() => setOpen((o) => !o)}
+        sx={{ fontSize: 13, color: "text.secondary", gap: 0.5, borderRadius: 1, px: 0.5 }}
+      >
+        <ChevronRight
+          size={14}
+          style={{ transform: open ? "rotate(90deg)" : undefined, transition: "transform .15s" }}
+        />
+        {active ? <ThinkingDots label="Thinking" /> : "Thought"}
+      </ButtonBase>
+      {open && (
+        <Box
+          sx={{
+            ml: 2.5,
+            mt: 0.5,
+            pl: 1.25,
+            borderLeft: 2,
+            borderColor: "divider",
+            color: "text.secondary",
+            fontSize: 13,
+            whiteSpace: "pre-wrap",
+          }}
+        >
+          {text}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+function ThinkingDots({ label }: { label: string }) {
+  return (
+    <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.75 }}>
+      {label}
+      <Box
+        component="span"
+        aria-hidden
+        sx={{
+          display: "inline-flex",
+          gap: "3px",
+          "& span": {
+            width: 4,
+            height: 4,
+            borderRadius: "50%",
+            bgcolor: "text.secondary",
+            animation: "karmDot 1.2s infinite ease-in-out",
+          },
+          "& span:nth-of-type(2)": { animationDelay: ".15s" },
+          "& span:nth-of-type(3)": { animationDelay: ".3s" },
+          "@keyframes karmDot": {
+            "0%, 80%, 100%": { opacity: 0.25, transform: "translateY(0)" },
+            "40%": { opacity: 1, transform: "translateY(-2px)" },
+          },
+        }}
+      >
+        <span />
+        <span />
+        <span />
+      </Box>
+    </Box>
+  );
+}
+
+function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: boolean }) {
   switch (item.kind) {
     case "user":
       return (
-        <Box sx={{ display: "flex", justifyContent: "flex-end", px: 2, py: 0.5 }}>
+        <Box
+          sx={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-end",
+            px: 2,
+            py: 0.5,
+          }}
+        >
           <Box
             sx={{
               maxWidth: "85%",
@@ -203,35 +325,28 @@ function Item({ item }: { item: AgentItem }) {
               borderRadius: "14px 4px 14px 14px",
               whiteSpace: "pre-wrap",
               fontSize: 14.5,
+              overflowWrap: "anywhere",
             }}
           >
             {item.text}
           </Box>
+          {item.from && (
+            <Typography sx={{ fontSize: 11, color: "text.secondary", mt: 0.25 }}>
+              from {item.from}
+            </Typography>
+          )}
         </Box>
       );
     case "agent":
       return (
         <Box sx={{ px: 2, py: 0.5 }}>
-          <Box
-            sx={{
-              maxWidth: "92%",
-              border: 1,
-              borderStyle: "dashed",
-              borderColor: "divider",
-              px: 1.5,
-              py: 1,
-              borderRadius: "4px 14px 14px 14px",
-              whiteSpace: "pre-wrap",
-              fontSize: 14.5,
-              lineHeight: 1.5,
-            }}
-          >
-            {item.text}
+          <Box sx={{ maxWidth: "100%", px: 0.5 }}>
+            <Markdown text={item.text} />
           </Box>
         </Box>
       );
     case "thought":
-      return null;
+      return <Thought text={item.text} active={last && busy} />;
     case "tool": {
       const done = item.status === "completed";
       const failed = item.status === "failed";
@@ -276,9 +391,9 @@ function Item({ item }: { item: AgentItem }) {
             <Check size={14} color="#0f9f6e" />
           ) : failed ? (
             <X size={14} color="#e5484d" />
-          ) : (
+          ) : busy ? (
             <CircularProgress size={12} />
-          )}
+          ) : null}
         </Box>
       );
     }
@@ -302,29 +417,136 @@ const STARTERS = [
   "Summarise the open pull requests",
 ];
 
+/** Starting a conversation can take a while (an agent loading a local model…): say so. */
+function Starting() {
+  const starting = useAgentStore((s) => s.starting);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!starting) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [starting]);
+  if (!starting) return null;
+  const secs = Math.round((Date.now() - starting.since) / 1000);
+  return (
+    <Box sx={{ px: 3, py: 3, textAlign: "center", color: "text.secondary", fontSize: 13.5 }}>
+      <ThinkingDots label={`Starting ${starting.name}`} />
+      {secs >= 15 && (
+        <Typography sx={{ fontSize: 12.5, mt: 1.5, maxWidth: 420, mx: "auto" }}>
+          Still starting after {secs}s. It may be loading a local model, or waiting on something on
+          your computer. You can keep waiting, or start a conversation with another agent.
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+/** Slash commands the agent offers, shown while typing "/…". */
+function CommandHints({ text, onPick }: { text: string; onPick: (cmd: string) => void }) {
+  const commands = useAgentStore((s) => s.commands);
+  const match = /^\/(\S*)$/.exec(text);
+  if (!match || !commands.length) return null;
+  const q = match[1].toLowerCase();
+  const list = commands.filter((c) => c.name.toLowerCase().startsWith(q)).slice(0, 8);
+  if (!list.length) return null;
+  return (
+    <Box
+      sx={{
+        mx: 1.5,
+        mb: 0.5,
+        border: 1,
+        borderColor: "divider",
+        borderRadius: 2,
+        overflow: "hidden",
+        maxHeight: 260,
+        overflowY: "auto",
+      }}
+    >
+      {list.map((c) => (
+        <ButtonBase
+          key={c.name}
+          onClick={() => onPick(`/${c.name} `)}
+          sx={{
+            display: "flex",
+            justifyContent: "flex-start",
+            alignItems: "baseline",
+            gap: 1,
+            width: "100%",
+            px: 1.5,
+            py: 0.75,
+            textAlign: "left",
+            "&:hover": { bgcolor: "action.hover" },
+          }}
+        >
+          <Box component="code" sx={{ fontSize: 13, fontWeight: 600 }}>
+            /{c.name}
+          </Box>
+          <Typography noWrap sx={{ fontSize: 12.5, color: "text.secondary", minWidth: 0 }}>
+            {c.description}
+          </Typography>
+        </ButtonBase>
+      ))}
+    </Box>
+  );
+}
+
 export function AgentPage() {
-  const { status, problem, items, connect, send, stop } = useAgentStore();
+  const status = useAgentStore((s) => s.status);
+  const problem = useAgentStore((s) => s.problem);
+  const items = useAgentStore((s) => s.items);
+  const loading = useAgentStore((s) => s.loading);
+  const options = useAgentStore((s) => s.options);
+  const sessions = useAgentStore((s) => s.sessions);
+  const sessionId = useAgentStore((s) => s.sessionId);
+  const cwd = useAgentStore((s) => s.cwd);
+  const starting = useAgentStore((s) => s.starting);
+  const agentName = useAgentName(useAgentStore((s) => s.agent));
+  const fresh = useNewConversation();
+  const { connect, send, stop } = useAgentStore.getState();
+  const busy = useBusy();
   const [text, setText] = useState("");
-  const bottom = useRef<HTMLDivElement>(null);
+  const [listOpen, setListOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const node = savedHomeNode();
 
   useEffect(() => {
     void connect();
   }, [connect]);
+
+  // Follow new output, unless you've scrolled up to read.
+  const pinned = useRef(true);
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [items]);
+    const el = scroller.current;
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [items, busy]);
+
+  const title = useMemo(() => {
+    const listed = sessions?.find((s) => s.sessionId === sessionId)?.title;
+    if (listed) return listed;
+    const first = items.find((it) => it.kind === "user");
+    return first && "text" in first ? first.text.slice(0, 80) : "New conversation";
+  }, [sessions, sessionId, items]);
+  const folder =
+    cwd ??
+    sessions?.find((s) => s.sessionId === sessionId)?.cwd ??
+    (node?.cwd && node.cwd !== "." ? node.cwd : null);
 
   const submit = () => {
     const t = text;
+    if (!t.trim()) return;
     setText("");
+    pinned.current = true;
     void send(t);
   };
 
   if (status === "unpaired")
     return (
       <Box sx={{ maxWidth: 440, mx: "auto", px: 3, py: 8, textAlign: "center" }}>
+        <Box sx={{ mb: 2 }}>
+          <KarmMark />
+        </Box>
         <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
           Connect to your computer
         </Typography>
@@ -341,6 +563,16 @@ export function AgentPage() {
       </Box>
     );
 
+  const last = items[items.length - 1];
+  // Shown for as long as the agent is on it, also under text it has written:
+  // Claude Code often writes a line, then thinks or prepares a step in silence.
+  const typing =
+    busy &&
+    !loading &&
+    last?.kind !== "thought" && // shows its own dots
+    !(last?.kind === "permission" && !last.answer);
+  const ready = status === "ready" || status === "working";
+
   return (
     <Box
       sx={{
@@ -348,58 +580,83 @@ export function AgentPage() {
         flexDirection: "column",
         height: "100%",
         minHeight: 0,
-        maxWidth: 760,
+        maxWidth: 780,
         mx: "auto",
         width: "100%",
       }}
     >
-      <Box
-        sx={{
-          px: 2,
-          pt: 2,
-          pb: 1,
-          display: "flex",
-          alignItems: "center",
-          gap: 1,
-          flexWrap: "wrap",
-        }}
-      >
-        <Typography variant="h6" sx={{ fontWeight: 600, flex: 1 }}>
-          Your agent
-        </Typography>
-        <StatusChip />
+      <Box sx={{ px: 1, pt: 1.25, pb: 0.75, display: "flex", alignItems: "center", gap: 0.5 }}>
+        <Tooltip title="Conversations">
+          <IconButton onClick={() => setListOpen(true)} aria-label="Conversations">
+            <MessagesSquare size={19} />
+          </IconButton>
+        </Tooltip>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography noWrap sx={{ fontWeight: 600, fontSize: 16 }}>
+            {title}
+          </Typography>
+          {(folder || agentName) && (
+            <Typography
+              noWrap
+              title={folder ?? undefined}
+              sx={{ fontSize: 12, color: "text.secondary" }}
+            >
+              {[folder && folderName(folder), agentName].filter(Boolean).join(" · ")}
+            </Typography>
+          )}
+        </Box>
         {isDesktopApp() && (
-          <Button
-            size="small"
-            startIcon={<Smartphone size={15} />}
-            onClick={() => navigate("/devices")}
-          >
-            Connect your phone
-          </Button>
+          <Tooltip title="Connect your phone">
+            <IconButton onClick={() => navigate("/devices")} aria-label="Connect your phone">
+              <Smartphone size={18} />
+            </IconButton>
+          </Tooltip>
         )}
-        <Tooltip title="Start fresh: a new conversation with an empty context">
+        <Tooltip title="New conversation">
           <span>
             <IconButton
-              size="small"
-              disabled={status !== "ready"}
-              onClick={() => void useAgentStore.getState().startFresh()}
+              disabled={!ready}
+              onClick={(e) => fresh.start(e.currentTarget, cwd ?? undefined)}
+              aria-label="New conversation"
             >
-              <RotateCcw size={16} />
+              <SquarePen size={18} />
             </IconButton>
           </span>
         </Tooltip>
+        {fresh.element}
+      </Box>
+      <Box sx={{ px: 2, pb: 1 }}>
+        <StatusChip onClick={() => setDetailsOpen(true)} />
       </Box>
       <ContextMeter />
 
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: 1 }}>
-        {items.length === 0 && status !== "offline" && (
+      <Box
+        ref={scroller}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: 1 }}
+      >
+        {loading && (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
+            <Typography sx={{ fontSize: 13.5, color: "text.secondary" }}>
+              <ThinkingDots label="Opening conversation" />
+            </Typography>
+          </Box>
+        )}
+        <Starting />
+        {!loading && !starting && items.length === 0 && status !== "offline" && (
           <Box sx={{ px: 3, py: 4, textAlign: "center" }}>
+            <Box sx={{ mb: 1.5 }}>
+              <KarmMark />
+            </Box>
             <Typography color="text.secondary" sx={{ mb: 2 }}>
               {status === "connecting"
                 ? `Connecting to ${node?.name ?? "your computer"}…`
                 : `Ask your agent to do something on ${node?.name ?? "your computer"}. It will ask before running commands.`}
             </Typography>
-            {status === "ready" &&
+            {ready &&
               STARTERS.map((s) => (
                 <Chip
                   key={s}
@@ -411,9 +668,16 @@ export function AgentPage() {
               ))}
           </Box>
         )}
-        {items.map((it) => (
-          <Item key={it.id} item={it} />
+        {items.map((it, i) => (
+          <Item key={it.id} item={it} last={i === items.length - 1} busy={busy} />
         ))}
+        {typing && (
+          <Box sx={{ px: 2.5, py: 1, fontSize: 13, color: "text.secondary" }}>
+            <ThinkingDots
+              label={last?.kind === "tool" || last?.kind === "agent" ? "Working" : "Thinking"}
+            />
+          </Box>
+        )}
         {status === "offline" && (
           <Box
             sx={{
@@ -428,59 +692,75 @@ export function AgentPage() {
             }}
           >
             <Typography sx={{ fontSize: 14 }}>{problem}</Typography>
-            <Button size="small" sx={{ mt: 1 }} onClick={() => void connect()}>
-              Try again
-            </Button>
+            <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
+              <Button size="small" onClick={() => void connect()}>
+                Try again
+              </Button>
+              <Button size="small" color="inherit" onClick={() => setDetailsOpen(true)}>
+                Details
+              </Button>
+            </Box>
           </Box>
         )}
-        <div ref={bottom} />
       </Box>
 
-      <Box
-        sx={{
-          p: 1.5,
-          borderTop: 1,
-          borderColor: "divider",
-          display: "flex",
-          gap: 1,
-          alignItems: "flex-end",
-        }}
-      >
-        <TextField
-          fullWidth
-          multiline
-          maxRows={6}
-          size="small"
-          placeholder="Ask your agent…"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-          sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
-        />
-        {status === "working" ? (
-          <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
-            <Square size={16} />
-          </IconButton>
-        ) : (
-          <IconButton
-            onClick={submit}
-            disabled={!text.trim() || status === "connecting"}
-            sx={{
-              bgcolor: "text.primary",
-              color: "background.paper",
-              "&:hover": { bgcolor: "text.secondary" },
+      <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
+        <CommandHints text={text} onPick={setText} />
+        <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
+          <TextField
+            fullWidth
+            multiline
+            maxRows={8}
+            size="small"
+            placeholder={busy ? "Add to what it's doing…" : "Ask your agent…"}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                submit();
+              }
             }}
-            aria-label="Send"
-          >
-            <ArrowUp size={18} />
-          </IconButton>
-        )}
+            sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
+          />
+          {busy && !text.trim() ? (
+            <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
+              <Square size={16} />
+            </IconButton>
+          ) : (
+            <IconButton
+              onClick={submit}
+              disabled={!text.trim() || status === "connecting"}
+              sx={{
+                bgcolor: "text.primary",
+                color: "background.paper",
+                "&:hover": { bgcolor: "text.secondary" },
+              }}
+              aria-label="Send"
+            >
+              <ArrowUp size={18} />
+            </IconButton>
+          )}
+        </Box>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: 0.25,
+            px: 1.5,
+            pt: 0.25,
+            pb: "max(6px, env(safe-area-inset-bottom))",
+            minHeight: 30,
+          }}
+        >
+          {options.map((o) => (
+            <OptionPicker key={o.id} option={o} />
+          ))}
+        </Box>
       </Box>
+
+      <ConversationList open={listOpen} onClose={() => setListOpen(false)} />
+      <ConnectionDetails open={detailsOpen} onClose={() => setDetailsOpen(false)} />
     </Box>
   );
 }

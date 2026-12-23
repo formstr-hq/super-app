@@ -1,0 +1,65 @@
+import { ListItemText, Menu, MenuItem, Typography } from "@mui/material";
+import { useState } from "react";
+
+import { useAgentStore } from "./agentStore";
+
+/**
+ * Start a new conversation. With one agent on the computer it just starts;
+ * with several (Claude Code, Codex, opencode, …) it asks which.
+ */
+export function useNewConversation() {
+  const agents = useAgentStore((s) => s.agents);
+  const newConversation = useAgentStore((s) => s.newConversation);
+  const [menu, setMenu] = useState<{
+    anchor: HTMLElement;
+    cwd?: string;
+    after?: () => void;
+  } | null>(null);
+
+  const start = (anchor: HTMLElement, cwd?: string, after?: () => void) => {
+    if (agents.length > 1) setMenu({ anchor, cwd, after });
+    else {
+      after?.();
+      void newConversation(cwd);
+    }
+  };
+
+  const element = (
+    <Menu
+      anchorEl={menu?.anchor}
+      open={!!menu}
+      onClose={() => setMenu(null)}
+      slotProps={{ paper: { sx: { minWidth: 220 } } }}
+    >
+      <Typography sx={{ px: 2, pt: 0.5, pb: 0.75, fontSize: 12, color: "text.secondary" }}>
+        New conversation with
+      </Typography>
+      {agents.map((a) => (
+        <MenuItem
+          key={a.id}
+          onClick={() => {
+            const cwd = menu?.cwd;
+            menu?.after?.();
+            setMenu(null);
+            void newConversation(cwd, a.id);
+          }}
+        >
+          <ListItemText
+            primary={a.name}
+            secondary={a.default ? "Default" : undefined}
+            slotProps={{ primary: { sx: { fontSize: 14 } }, secondary: { sx: { fontSize: 12 } } }}
+          />
+        </MenuItem>
+      ))}
+    </Menu>
+  );
+
+  return { start, element };
+}
+
+/** The name of an agent by id, for labels. */
+export function useAgentName(id: string | null | undefined): string | null {
+  const agents = useAgentStore((s) => s.agents);
+  if (!id || agents.length < 2) return null; // only worth saying when there's a choice
+  return agents.find((a) => a.id === id)?.name ?? null;
+}

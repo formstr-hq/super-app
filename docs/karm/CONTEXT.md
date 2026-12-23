@@ -51,8 +51,8 @@ Don't mix them up and don't edit that folder.
   byte stream between two npubs over relays: ephemeral kind 20050 (NIP-44), optional kind 21059
   gift wrap. It knows nothing about ACP. Details in `packages/transport/DESIGN.md`.
 - **Home node:** `packages/home-node`. A daemon on the user's machine. It holds its own key,
-  allowlists device npubs, starts one ACP agent per connection in a working folder and pipes bytes,
-  and has an admin page on localhost. It keeps code, credentials and the model on the machine.
+  allowlists device npubs, runs **one ACP agent shared by all devices** (`hub.ts`, since 23 Dec;
+  before that, one agent per connection), and has an admin page on localhost. It keeps code, credentials and the model on the machine.
 - **Relay reliability:** public relays drop ephemeral events and rate-limit (on 22 Dec: damus 503,
   `relay.formstr.app` 429). Plan: **embed a tiny relay in the home node** (WebSocket; only kinds
   20050/21059; only the node and allowlisted devices; no storage; optional NIP-42). The app lists it
@@ -144,7 +144,6 @@ Follow-ups:
   sidecar itself (`BUN_BE_BUN=1`).
 - **Signing:** macOS notarisation (Apple developer account), Windows code signing, Android release
   keystore, then GitHub Releases on tag.
-- Real icons (`src-tauri/app-icon.png` is a placeholder; Android uses Capacitor's defaults).
 - Admin port 4577 is fixed; a second home node on the same machine will fail to start.
 
 ### Phone + pairing (branch `feat/karm-phone`, 23 Dec)
@@ -195,7 +194,101 @@ view of the pinned pages it starts from, and one session per project.
 Away from home: verified 23 Dec through `relay.formstr.app` only (pair 3.5s, tunnel 4.7s, Claude
 answers ~18s; `NODE_RELAYS=… E2E_PHONE_RELAYS=… test:local`). It had rate-limited us on 22 Dec.
 Known gaps: no in-app Claude sign-in yet
-(uses Claude Code's existing login); unsigned builds; placeholder icons; fixed ports 4577/4578.
+(uses Claude Code's existing login); unsigned builds; fixed ports 4577/4578.
+
+### Conversations and handoff (branch `feat/karm-sessions`, 23 Dec)
+
+The founder's bar after testing #49: **"I should be able to do more from Karm than in a regular
+Claude Code session, not less, without the user feeling bogged down."** Also: make the connection
+**transparent for experts** (LAN or relay, which relay) while staying simple for newcomers.
+
+- **Shared agent (`packages/home-node/src/hub.ts`)**: one agent process for all devices; request
+  ids rewritten per device; each device views one conversation; updates go to every device viewing
+  it; prompts are echoed to the others as `user_message_chunk` (with `_meta.karm.from`); permission
+  questions go to all viewers, first answer wins (`_karm/permission_resolved` to the rest), and wait
+  for whoever opens the conversation if nobody is looking; `session/list` answers carry
+  `_meta.karm` (busy, devices, waiting) and `_karm/live` notifications keep devices current; `.` as
+  a folder = the work folder now; conversations nobody views are closed in the agent after 15 min
+  (each costs a process). If the agent dies, devices are disconnected and reconnect. Tests:
+  `pnpm --filter @formstr/home-node test` (fake agent).
+- **App**: conversation list grouped by folder (`ConversationList.tsx`: includes Claude Code
+  sessions started in a terminal; search; "+ new in this folder"; live labels), reopen the last
+  conversation per device after reconnect (`karm:session` in localStorage; the agent replays
+  history), model and mode pickers from ACP `configOptions` (`OptionPicker.tsx`, plain words for
+  Claude's modes), slash-command hints from `available_commands_update`, markdown replies
+  (`react-markdown`, no raw HTML), typing indicator, the agent's thinking folded under "Thought",
+  cost next to the context meter.
+- **Connection details** (`connectionStats.ts`, `ConnectionDetails.tsx`): the transport runtime
+  records per relay whether it's connected, how fast it accepts sends, failures, and which relay
+  delivered each message first (`pool.trackRelays`/`seenOn`). The status chip says "· direct" or
+  "· via relay.formstr.app"; tap for every route and "Copy details" (JSON for bug reports).
+- **Phone browser works without the app**: the QR is now a web link
+  (`https://super-app-app.vercel.app/pair?n=…`, `VITE_KARM_WEB_URL`), which the app's scanner also
+  reads; https pages drop `ws://` LAN relays they can't open (`usableRelays`) and go through the
+  public ones.
+- **Devices**: real Android model names (`navigator.userAgentData`; the user agent says "K" now,
+  which made phones show as "Linux computer"); one "This computer" entry (an older desktop key is
+  replaced); Rename; removing a device forgets its name.
+- **Models come from your own Claude Code** when it's installed (`CLAUDE_CODE_EXECUTABLE` →
+  `claude` on PATH; `KARM_CLAUDE=included` forces the bundled one). The bundled copy is only as new
+  as `@zed-industries/claude-agent-acp`'s pinned agent SDK (0.2.83, March 2026: models up to
+  Opus 4.6); the installed one updates itself (23 Dec: Opus 5.6, Fable 5.2, Sonnet 5.6,
+  Haiku 5.5) and starts sessions faster (0.7s vs ~6s). Pinning SDK 0.3.x breaks the sidecar build
+  (no `claude-agent-sdk/embed`; the CLI is now a per-platform native binary). Follow-up: bundle that
+  native binary as its own sidecar so new installs without Claude Code get current models too.
+- **Every installed agent, side by side** (hub runs several; each conversation belongs to one):
+  "New conversation" asks which agent when there's more than one; the list merges every agent's
+  conversations (labelled); each agent's own choices show as pickers (opencode: 100+ models with
+  search, effort, build/plan); agents that send older ACP `models`/`modes` are handled too. Known
+  agents (`harnesses.ts`): Claude Code, Codex (`codex-acp`), opencode, Gemini CLI, Goose, Qwen Code,
+  Kimi, Auggie; those with a `probe` must mention ACP in `--help` (the founder's Goose 1.1.3
+  predates it and is skipped). An agent that stops only ends its own conversations
+  (`_karm/session_ended`; the app reopens once, restarting it); one that keeps dying right after
+  starting is left alone for 5 min.
+- **Your own agents and defaults**: `agents` in the home node config adds any ACP program (or
+  replaces how a found one starts; same `id`), `defaultAgent` picks the default (also Devices →
+  Agents → Make default, `POST /api/default-agent`), and `agentDefaults` holds per-agent choices
+  applied to every new conversation via `session/set_config_option` before the device sees it. The
+  app keeps them current: the model you last pick for an agent becomes its default (modes never
+  carry over). The old dashboard `model` counts as opencode's model. Verified 23 Dec: opencode
+  conversation opens on the founder's default (`ollama-cloud/deepseek-v4.1-flash:1214`) and
+  answers in ~3 s.
+- **Deleting conversations** (list → bin icon → confirm): `_karm/delete_session` to the hub, which
+  refuses while the agent is working, tells every device viewing it ("This conversation was
+  deleted"; they start a new one), closes it, then uses ACP `session/delete` when the agent has it
+  (opencode) or moves Claude Code's transcript to `<app data>/deleted-conversations/<folder>/`
+  (recoverable by moving it back to `~/.claude/projects/<folder>/`). Verified 23 Dec in the dev app
+  (Claude and opencode; gone after reload).
+- **Icon** (founder's choice, 23 Dec: "F5" in `marketing/karma-people/prototype/icons-2.html`): a K
+  whose arms close on the left into the loop of क, with the form\* asterisk in red at the crossing.
+  Master: `packages/app/src-tauri/app-icon.svg`; every size (desktop, Android adaptive, themed and
+  splash, web) comes from `marketing/karma-people/assets/build-karm-icons.mjs` plus `tauri icon`.
+- **Typing indicator** shows for as long as the agent is busy, also under text it has written
+  (Claude Code goes quiet after a line while it thinks; opencode streams its thinking). The hub counts
+  overlapping messages, because Claude's adapter ends the first one when it picks up the second.
+- **Testing from inside Karm**: the founder now talks to the agent through Karm's dev build, so don't
+  restart it without asking. Run a second home node with its own config and ports, and unset
+  `KARM_DESKTOP` and `HOME_NODE_ADMIN_TOKEN`, which agents inherit (with the first set, it exits).
+- **Gotcha, 23 Dec:** opencode's `session/new` hung forever on the founder's machine because all
+  128 inotify instances were in use (it waits on a config-folder watcher). Not a Karm bug; fix is
+  `sysctl fs.inotify.max_user_instances=1024`. The app now shows "Starting opencode…" and explains
+  after 15 s. Karm's opencode default is `ollama-cloud/deepseek-v4.1-flash:1214` (founder's choice;
+  their own opencode config defaults to a local 27B Qwen and is untouched).
+- **Dev loop on the founder's machine**: `tauri dev` crashes (inotify instances exhausted, 121/128
+  used by other apps). Instead: `CHOKIDAR_USEPOLLING=1 pnpm dev` in `packages/app`, sidecar build,
+  then `cargo run` in `src-tauri`. The admin token of a running desktop node is in its process
+  environment (`HOME_NODE_ADMIN_TOKEN`), not the config file.
+
+Verified 23 Dec: hub unit tests (10), app tests, `test:local` with real Claude through the hub, and
+in the real dev desktop app plus a phone-size browser: pair → laptop starts a conversation → phone
+opens it from the list mid-turn (sees "Working…", typing indicator) → phone sends → laptop shows
+"from Pixel 7 (browser)" and the answer live; model/mode pickers; details say "direct".
+Note: Claude Code answers a message sent mid-turn in the same turn, so two prompts can get one
+combined answer.
+
+Next (founder asked): **projects** (start as folders on the computer: conversations, then board,
+docs, Context page), designed in `marketing/karma-people/` first; **real icons** (options for the
+founder to pick).
 
 ## 4. Plan
 
