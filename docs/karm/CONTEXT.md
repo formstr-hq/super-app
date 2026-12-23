@@ -305,6 +305,9 @@ project is deliberate and user-defined. Karm never detects, suggests or fills pr
   carries a hidden `<karm-project>` block (goal, status, which file to read first), filtered from the
   chat by `isBookkeeping`. The conversation is not added to the project unless someone adds it.
 - An older home node just hides projects and says it needs updating.
+- **Building Karm from Karm**: the stand-in `bun` (the `karm-claude` binary with `BUN_BE_BUN`) used to be
+  first on every agent's PATH, so `build:sidecar` run through Karm compiled a binary that crashed at
+  once. It's now added only for the bundled Claude Code. Always run a new sidecar once before restarting.
 - **Not built yet** from the design: "Waiting for your decision", agent-suggested context edits, the
   one-click `AGENTS.md`, a "Needs you" tab. Board and Docs need their own design.
 
