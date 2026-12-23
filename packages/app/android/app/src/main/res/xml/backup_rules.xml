@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- The device's transport key lives in WebView localStorage (app_webview/).
+         Keep it out of backups so a restored phone has to pair again. -->
+    <exclude domain="root" path="app_webview/" />
+</full-backup-content>

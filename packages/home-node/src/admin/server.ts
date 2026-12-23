@@ -299,13 +299,15 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
         const npub = String(body.npub ?? "");
         const action = body.action === "remove" ? "remove" : "add";
         try {
-          updateWhitelist(cfg, npub, action);
+          const hex = updateWhitelist(cfg, npub, action);
           if (action === "add" && typeof body.name === "string")
             rememberDevice(cfg, npub, {
               name: body.name.slice(0, 60),
               platform: typeof body.platform === "string" ? body.platform.slice(0, 20) : undefined,
               addedAt: new Date().toISOString(),
             });
+          // Cut a removed device off now, not just for its next attempt.
+          if (action === "remove") state.killPeer(hex);
           state.emit("change");
           json(res, 200, { ok: true });
         } catch (e) {
