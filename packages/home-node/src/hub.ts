@@ -120,6 +120,8 @@ interface Live {
   id: string;
   agent: string;
   busy: boolean;
+  /** Messages the agent hasn't finished answering. */
+  prompts: number;
   cwd?: string;
   /** While a device is loading this conversation, its replay goes only to it. */
   replayTo: Client | null;
@@ -364,6 +366,7 @@ export class AgentHub {
 
     if (method === "session/prompt" && params?.sessionId) {
       const s = this.session(params.sessionId, agentId);
+      s.prompts++;
       s.busy = true;
       // Show the message on the other devices viewing this conversation.
       for (const block of (params.prompt as Array<{ type: string; text?: string }>) ?? [])
@@ -706,7 +709,11 @@ export class AgentHub {
       }
       case "session/prompt": {
         const s = this.sessions.get(p.params?.sessionId);
-        if (s) s.busy = false;
+        // A message sent mid-turn overlaps the first: busy until the last one is done.
+        if (s) {
+          s.prompts = Math.max(0, s.prompts - 1);
+          s.busy = s.prompts > 0;
+        }
         this.announce();
         break;
       }
@@ -773,7 +780,7 @@ export class AgentHub {
   private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, agent, busy: false, replayTo: null };
+      s = { id, agent, busy: false, prompts: 0, replayTo: null };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);

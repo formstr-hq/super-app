@@ -560,12 +560,12 @@ export function AgentPage() {
     );
 
   const last = items[items.length - 1];
-  // The agent is on it but hasn't started writing (or is between steps).
+  // Shown for as long as the agent is on it, also under text it has written:
+  // Claude Code often writes a line, then thinks or prepares a step in silence.
   const typing =
     busy &&
     !loading &&
-    last?.kind !== "agent" &&
-    last?.kind !== "thought" &&
+    last?.kind !== "thought" && // shows its own dots
     !(last?.kind === "permission" && !last.answer);
   const ready = status === "ready" || status === "working";
 
@@ -666,7 +666,9 @@ export function AgentPage() {
         ))}
         {typing && (
           <Box sx={{ px: 2.5, py: 1, fontSize: 13, color: "text.secondary" }}>
-            <ThinkingDots label={last?.kind === "tool" ? "Working" : "Thinking"} />
+            <ThinkingDots
+              label={last?.kind === "tool" || last?.kind === "agent" ? "Working" : "Thinking"}
+            />
           </Box>
         )}
         {status === "offline" && (

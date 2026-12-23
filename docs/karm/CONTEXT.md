@@ -260,6 +260,12 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   (opencode) or moves Claude Code's transcript to `<app data>/deleted-conversations/<folder>/`
   (recoverable by moving it back to `~/.claude/projects/<folder>/`). Verified 23 Dec in the dev app
   (Claude and opencode; gone after reload).
+- **Typing indicator** shows for as long as the agent is busy, also under text it has written
+  (Claude Code goes quiet after a line while it thinks; opencode streams its thinking). The hub counts
+  overlapping messages, because Claude's adapter ends the first one when it picks up the second.
+- **Testing from inside Karm**: the founder now talks to the agent through Karm's dev build, so don't
+  restart it without asking. Run a second home node with its own config and ports, and unset
+  `KARM_DESKTOP` and `HOME_NODE_ADMIN_TOKEN`, which agents inherit (with the first set, it exits).
 - **Gotcha, 23 Dec:** opencode's `session/new` hung forever on the founder's machine because all
   128 inotify instances were in use (it waits on a config-folder watcher). Not a Karm bug; fix is
   `sysctl fs.inotify.max_user_instances=1024`. The app now shows "Starting opencode…" and explains

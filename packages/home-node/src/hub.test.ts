@@ -249,6 +249,28 @@ describe("AgentHub", () => {
     expect(live.params.sessions[0]).toMatchObject({ sessionId: "s1", devices: ["Phone"] });
   });
 
+  it("stays busy until every overlapping message is answered", async () => {
+    const { agent, hub, p } = await setup();
+    await open(agent, p, 1);
+    const ask = (id: number) => {
+      p.receive({
+        jsonrpc: "2.0",
+        id,
+        method: "session/prompt",
+        params: { sessionId: "s1", prompt: [{ type: "text", text: "hi" }] },
+      });
+      return agent.last("session/prompt").id;
+    };
+    const first = ask(2);
+    const second = ask(3);
+    agent.say({ jsonrpc: "2.0", id: first, result: { stopReason: "end_turn" } });
+    await tick();
+    expect(hub.live()[0].busy).toBe(true);
+    agent.say({ jsonrpc: "2.0", id: second, result: { stopReason: "end_turn" } });
+    await tick();
+    expect(hub.live()[0].busy).toBe(false);
+  });
+
   it("when the agent stops, ends its conversations and restarts it on demand", async () => {
     const { agent, phone, p } = await setup();
     await open(agent, p, 1);
