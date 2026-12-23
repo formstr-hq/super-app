@@ -28,6 +28,10 @@ export interface CardComment {
   name: string;
   text: string;
   at: string;
+  /** Written while reviewing the card, in this conversation. */
+  review?: string;
+  /** A review comment that the agent doing the work has been given. */
+  sent?: boolean;
 }
 
 export interface ProjectCard {
@@ -37,6 +41,8 @@ export interface ProjectCard {
   column: ColumnId;
   agent?: string;
   sessionId?: string;
+  /** The latest review of it, by an agent in a conversation of its own. */
+  review?: { agent: string; sessionId: string };
   links: CardLink[];
   comments: CardComment[];
   createdAt: string;
@@ -83,6 +89,17 @@ export const giveCard = (projectId: string, cardId: string, agent?: string) =>
 /** Tell the agent working on a card what to change, in the same conversation. */
 export const replyToCard = (projectId: string, cardId: string, text: string) =>
   board("reply")(projectId, { cardId, text });
+/** Have an agent look at the work on a card, in a new conversation. */
+export const requestReview = (
+  projectId: string,
+  cardId: string,
+  agent: string,
+  instructions: string,
+) => board("review")(projectId, { cardId, agent, instructions });
+
+/** Has a review found something that the agent who did the work hasn't been told? */
+export const hasFindings = (card: ProjectCard): boolean =>
+  card.comments.some((c) => c.review && !c.sent);
 
 export const listDocs = (projectId: string) =>
   karmRequest<{ docs: DocInfo[] }>("docs/list", { projectId }).then((r) => r.docs);
@@ -108,15 +125,25 @@ export function withCardMoved(
   return others;
 }
 
-/** What a card's agent is doing right now. */
-export type CardActivity = "working" | "asking" | null;
+/** What an agent is doing on a card right now. */
+export type CardActivity = "working" | "reviewing" | "asking" | null;
 
 export function useCardActivity(): (card: ProjectCard) => CardActivity {
   const live = useAgentStore((s) => s.live);
   return (card) => {
-    const on = card.sessionId && live.find((l) => l.sessionId === card.sessionId);
-    return !on ? null : on.waiting ? "asking" : on.busy ? "working" : null;
+    const at = (id?: string) => (id ? live.find((l) => l.sessionId === id) : undefined);
+    const work = at(card.sessionId);
+    const review = at(card.review?.sessionId);
+    if (work?.waiting || review?.waiting) return "asking";
+    return work?.busy ? "working" : review?.busy ? "reviewing" : null;
   };
+}
+
+/** Is it the card's reviewer that needs an answer? */
+export function useReviewerAsking(card: ProjectCard): boolean {
+  return useAgentStore((s) =>
+    s.live.some((l) => l.sessionId === card.review?.sessionId && l.waiting),
+  );
 }
 
 /** The board of a project, kept up to date. */

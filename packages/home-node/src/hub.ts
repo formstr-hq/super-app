@@ -138,6 +138,8 @@ interface Live {
   busy: boolean;
   /** Messages the agent hasn't finished answering. */
   prompts: number;
+  /** What the agent has said since its last tool call: at the end of its turn, its answer. */
+  answer: string;
   cwd?: string;
   /** While a device is loading this conversation, its replay goes only to it. */
   replayTo: Client | null;
@@ -224,7 +226,8 @@ export class AgentHub {
   mcp(token: string, msg: object): object | null | undefined {
     const grant = this.grants.get(token);
     if (!grant || !this.cards?.hasProject(grant.projectId)) return undefined;
-    return answerMcp(this.cards.agentBoard(grant.projectId, grant.agent), msg);
+    const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
+    return answerMcp(this.cards.agentBoard(grant.projectId, grant.agent, sessionId), msg);
   }
 
   /** The default agent's pid (for the dashboard). */
@@ -570,6 +573,7 @@ export class AgentHub {
   private promptStarted(sessionId: string, prompt: Array<{ type: string }>, from?: Client): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    if (!s.prompts) s.answer = "";
     s.prompts++;
     s.busy = true;
     for (const block of prompt)
@@ -599,6 +603,7 @@ export class AgentHub {
       this.cards?.turnEnded(sessionId, {
         error: answer.error,
         stopReason: answer.result?.stopReason,
+        answer: s.answer,
       });
     this.announce();
   }
@@ -870,6 +875,7 @@ export class AgentHub {
         if (this.clients.has(s.replayTo.device.id)) s.replayTo.device.send(msg);
         return;
       }
+      if (s) noteAnswer(s, msg.params.update);
       this.broadcast(sid, msg);
     }
   }
@@ -1059,7 +1065,7 @@ export class AgentHub {
   private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, agent, busy: false, prompts: 0, replayTo: null };
+      s = { id, agent, busy: false, prompts: 0, answer: "", replayTo: null };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);
@@ -1144,4 +1150,14 @@ export class AgentHub {
       out = { ...out, _meta: { ...out._meta, karm: { agent: this.knownOwner.get(sid) } } };
     return out;
   }
+}
+
+/** Keep what the agent said last (see Live.answer). */
+function noteAnswer(
+  s: Live,
+  update: { sessionUpdate?: string; content?: { type?: string; text?: string } } | undefined,
+): void {
+  if (update?.sessionUpdate === "tool_call") s.answer = "";
+  else if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text")
+    s.answer += update.content.text ?? "";
 }

@@ -75,7 +75,7 @@ export function ActivityLabel({ activity }: { activity: CardActivity }) {
       component="span"
       sx={{ fontSize: 12, fontWeight: 600, color: asking ? "warning.main" : "success.main" }}
     >
-      {asking ? "needs your OK" : "working now"}
+      {asking ? "needs your OK" : activity === "reviewing" ? "being reviewed" : "working now"}
     </Typography>
   );
 }
