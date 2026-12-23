@@ -1,4 +1,4 @@
-import { Box, ButtonBase, ListItemText, Menu, MenuItem } from "@mui/material";
+import { Box, ButtonBase, ListItemText, Menu, MenuItem, TextField } from "@mui/material";
 import { Check, ChevronDown } from "lucide-react";
 import { useState } from "react";
 
@@ -47,7 +47,16 @@ function words(option: ConfigOption, value: string) {
 export function OptionPicker({ option }: { option: ConfigOption }) {
   const setOption = useAgentStore((s) => s.setOption);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [query, setQuery] = useState("");
   if (option.type !== "select" || option.options.length < 2) return null;
+  // Some agents offer dozens of models (opencode: 100+): let people search.
+  const searchable = option.options.length > 10;
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? option.options.filter((o) =>
+        `${o.value} ${o.name} ${o.description ?? ""}`.toLowerCase().includes(q),
+      )
+    : option.options;
   const current = words(option, option.currentValue);
   return (
     <>
@@ -77,12 +86,31 @@ export function OptionPicker({ option }: { option: ConfigOption }) {
       <Menu
         anchorEl={anchor}
         open={!!anchor}
-        onClose={() => setAnchor(null)}
+        onClose={() => {
+          setAnchor(null);
+          setQuery("");
+        }}
+        autoFocus={!searchable}
+        disableAutoFocusItem={searchable}
         anchorOrigin={{ vertical: "top", horizontal: "left" }}
         transformOrigin={{ vertical: "bottom", horizontal: "left" }}
-        slotProps={{ paper: { sx: { maxWidth: 340 } } }}
+        slotProps={{ paper: { sx: { maxWidth: 340, maxHeight: 420 } } }}
       >
-        {option.options.map((o) => {
+        {searchable && (
+          <Box sx={{ px: 1.5, pb: 1, pt: 0.5 }}>
+            <TextField
+              size="small"
+              fullWidth
+              autoFocus
+              placeholder={`Find a ${option.name.toLowerCase()}`}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              // Keep the menu's type-to-select from eating the keys.
+              onKeyDown={(e) => e.stopPropagation()}
+            />
+          </Box>
+        )}
+        {shown.map((o) => {
           const w = words(option, o.value);
           return (
             <MenuItem
@@ -90,6 +118,7 @@ export function OptionPicker({ option }: { option: ConfigOption }) {
               selected={o.value === option.currentValue}
               onClick={() => {
                 setAnchor(null);
+                setQuery("");
                 if (o.value !== option.currentValue) void setOption(option.id, o.value);
               }}
               sx={{ alignItems: "flex-start", gap: 1, whiteSpace: "normal" }}

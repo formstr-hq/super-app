@@ -13,6 +13,7 @@ import { create } from "zustand";
 import {
   AcpClient,
   type AgentCommand,
+  type AgentInfo,
   type ConfigOption,
   type ContextUsage,
   type LiveSession,
@@ -70,15 +71,21 @@ interface AgentState {
   live: LiveSession[];
   /** All conversations, when listed. */
   sessions: SessionSummary[] | null;
+  /** Agents on the computer (Claude Code, Codex, opencode, …), the default first. */
+  agents: AgentInfo[];
+  /** The agent of the conversation on screen. */
+  agent: string | null;
+  /** A new conversation being started: with which agent, since when. */
+  starting: { name: string; since: number } | null;
   connect(): Promise<void>;
   send(text: string): Promise<void>;
   answer(id: string, optionId: string | null): void;
   stop(): void;
-  /** A new conversation, in the computer's work folder or `cwd`. */
-  newConversation(cwd?: string): Promise<void>;
+  /** A new conversation, in the computer's work folder or `cwd`, with an agent (else the default). */
+  newConversation(cwd?: string, agent?: string): Promise<void>;
   /** Kept for "Start fresh" (same as a new conversation). */
   startFresh(): Promise<void>;
-  openConversation(sessionId: string, cwd?: string): Promise<void>;
+  openConversation(sessionId: string, cwd?: string, agent?: string): Promise<void>;
   refreshSessions(): Promise<void>;
   setOption(configId: string, value: string): Promise<void>;
   disconnect(): void;
@@ -95,17 +102,25 @@ let inFlight: string | null = null;
 /** Automatic reconnection after a dropped connection. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
+/** Each open/new bumps this; a slow answer to an older one is ignored. */
+let openSeq = 0;
+/** Reopened once already after its agent stopped (don't loop on a crashing agent). */
+let reopened = false;
 
 const SESSION_KEY = "karm:session";
-function savedSession(): { id: string; cwd?: string } | null {
+function savedSession(): { id: string; cwd?: string; agent?: string } | null {
   try {
     return JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
   } catch {
     return null;
   }
 }
-function saveSession(id: string | null, cwd?: string | null): void {
-  if (id) localStorage.setItem(SESSION_KEY, JSON.stringify({ id, cwd: cwd ?? undefined }));
+function saveSession(id: string | null, cwd?: string | null, agent?: string | null): void {
+  if (id)
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ id, cwd: cwd ?? undefined, agent: agent ?? undefined }),
+    );
   else localStorage.removeItem(SESSION_KEY);
 }
 
@@ -175,18 +190,25 @@ export const useAgentStore = create<AgentState>((set, get) => {
   };
 
   /** Show a conversation: clear the screen, then the agent replays it. */
-  const open = async (c: AcpClient, sessionId: string | null, cwd?: string) => {
+  const open = async (c: AcpClient, sessionId: string | null, cwd?: string, agent?: string) => {
     dropWaiting();
     streaming = null;
-    set({ items: [], usage: null, loading: !!sessionId, commands: [] });
+    const seq = ++openSeq;
+    set({ items: [], usage: null, loading: !!sessionId, commands: [], options: [] });
+    if (sessionId) set({ starting: null });
     const opened = sessionId
-      ? await c.loadSession(sessionId, cwd ?? ".")
-      : await c.newSession(cwd ?? ".");
+      ? await c.loadSession(sessionId, cwd ?? ".", agent)
+      : await c.newSession(cwd ?? ".", agent);
+    // You moved on (opened something else) while this was slow: leave it.
+    if (seq !== openSeq) return;
     streaming = null;
-    saveSession(opened.sessionId, cwd);
+    const agentId = agent ?? c.agents.find((a) => a.default)?.id ?? null;
+    saveSession(opened.sessionId, cwd, agentId);
+    reopened = false;
     set({
       sessionId: opened.sessionId,
       cwd: cwd ?? null,
+      agent: agentId,
       options: opened.configOptions,
       loading: false,
     });
@@ -204,6 +226,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
     commands: [],
     live: [],
     sessions: null,
+    agents: [],
+    agent: null,
+    starting: null,
 
     connect() {
       if (client) return Promise.resolve();
@@ -261,6 +286,23 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onLive(live) {
               set({ live });
             },
+            onSessionEnded(reason) {
+              streaming = null;
+              set({ status: "ready" });
+              const { sessionId, cwd, agent } = get();
+              if (!sessionId) return;
+              // Its agent stopped (crashed, or was updated). Reopen once, which
+              // restarts it; if that fails too, say so.
+              if (!reopened) {
+                reopened = true;
+                push({ kind: "note", id: uuid(), text: `${reason}. Restarting it…` });
+                void open(c, sessionId, cwd ?? undefined, agent ?? undefined).then(
+                  () => push({ kind: "note", id: uuid(), text: "Back. Carry on." }),
+                  () =>
+                    push({ kind: "note", id: uuid(), text: `${reason}, and didn't come back.` }),
+                );
+              } else push({ kind: "note", id: uuid(), text: `${reason} again.` });
+            },
             onPermissionResolved({ toolCallId, optionId, by }) {
               const item = get().items.find(
                 (it) => it.kind === "permission" && !it.answer && it.toolCallId === toolCallId,
@@ -284,11 +326,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
           });
           await c.initialize();
+          set({ agents: c.agents });
           // Reopen the conversation this device was on; else start a new one.
           // "." = the work folder the computer is set to (it decides, not the phone).
           const saved = c.capabilities.loadSession ? savedSession() : null;
           try {
-            await open(c, saved?.id ?? null, saved?.cwd);
+            await open(c, saved?.id ?? null, saved?.cwd, saved?.agent);
           } catch (e) {
             if (!saved) throw e;
             await open(c, null); // it was deleted, or the agent changed
@@ -377,21 +420,37 @@ export const useAgentStore = create<AgentState>((set, get) => {
       client?.cancel();
     },
 
-    async newConversation(cwd) {
+    async newConversation(cwd, agent) {
       if (!client) return;
-      await open(client, null, cwd);
+      const info = get().agents;
+      const name =
+        info.find((a) => a.id === agent)?.name ?? info.find((a) => a.default)?.name ?? "your agent";
+      set({ starting: { name, since: Date.now() } });
+      try {
+        await open(client, null, cwd, agent);
+      } catch (e) {
+        set({ loading: false });
+        push({
+          kind: "note",
+          id: uuid(),
+          text: `${name} couldn't start a conversation: ${(e as Error)?.message ?? "unknown error"}`,
+        });
+        return;
+      } finally {
+        if (get().starting?.name === name) set({ starting: null });
+      }
       set({ status: "ready" });
       void get().refreshSessions();
     },
 
     startFresh() {
-      return get().newConversation(get().cwd ?? undefined);
+      return get().newConversation(get().cwd ?? undefined, get().agent ?? undefined);
     },
 
-    async openConversation(sessionId, cwd) {
+    async openConversation(sessionId, cwd, agent) {
       if (!client || sessionId === get().sessionId) return;
       try {
-        await open(client, sessionId, cwd);
+        await open(client, sessionId, cwd, agent);
         set({ status: "ready" });
       } catch {
         set({ loading: false });

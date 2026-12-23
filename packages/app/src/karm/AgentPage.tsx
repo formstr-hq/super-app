@@ -24,6 +24,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAgentName, useNewConversation } from "./AgentMenu";
 import { useAgentStore, type AgentItem } from "./agentStore";
 import { ConnectionDetails } from "./ConnectionDetails";
 import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
@@ -415,6 +416,30 @@ const STARTERS = [
   "Summarise the open pull requests",
 ];
 
+/** Starting a conversation can take a while (an agent loading a local model…): say so. */
+function Starting() {
+  const starting = useAgentStore((s) => s.starting);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!starting) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [starting]);
+  if (!starting) return null;
+  const secs = Math.round((Date.now() - starting.since) / 1000);
+  return (
+    <Box sx={{ px: 3, py: 3, textAlign: "center", color: "text.secondary", fontSize: 13.5 }}>
+      <ThinkingDots label={`Starting ${starting.name}`} />
+      {secs >= 15 && (
+        <Typography sx={{ fontSize: 12.5, mt: 1.5, maxWidth: 420, mx: "auto" }}>
+          Still starting after {secs}s. It may be loading a local model, or waiting on something on
+          your computer. You can keep waiting, or start a conversation with another agent.
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
 /** Slash commands the agent offers, shown while typing "/…". */
 function CommandHints({ text, onPick }: { text: string; onPick: (cmd: string) => void }) {
   const commands = useAgentStore((s) => s.commands);
@@ -473,7 +498,10 @@ export function AgentPage() {
   const sessions = useAgentStore((s) => s.sessions);
   const sessionId = useAgentStore((s) => s.sessionId);
   const cwd = useAgentStore((s) => s.cwd);
-  const { connect, send, stop, newConversation } = useAgentStore.getState();
+  const starting = useAgentStore((s) => s.starting);
+  const agentName = useAgentName(useAgentStore((s) => s.agent));
+  const fresh = useNewConversation();
+  const { connect, send, stop } = useAgentStore.getState();
   const busy = useBusy();
   const [text, setText] = useState("");
   const [listOpen, setListOpen] = useState(false);
@@ -563,9 +591,13 @@ export function AgentPage() {
           <Typography noWrap sx={{ fontWeight: 600, fontSize: 16 }}>
             {title}
           </Typography>
-          {folder && (
-            <Typography noWrap title={folder} sx={{ fontSize: 12, color: "text.secondary" }}>
-              {folderName(folder)}
+          {(folder || agentName) && (
+            <Typography
+              noWrap
+              title={folder ?? undefined}
+              sx={{ fontSize: 12, color: "text.secondary" }}
+            >
+              {[folder && folderName(folder), agentName].filter(Boolean).join(" · ")}
             </Typography>
           )}
         </Box>
@@ -580,13 +612,14 @@ export function AgentPage() {
           <span>
             <IconButton
               disabled={!ready}
-              onClick={() => void newConversation(cwd ?? undefined)}
+              onClick={(e) => fresh.start(e.currentTarget, cwd ?? undefined)}
               aria-label="New conversation"
             >
               <SquarePen size={18} />
             </IconButton>
           </span>
         </Tooltip>
+        {fresh.element}
       </Box>
       <Box sx={{ px: 2, pb: 1 }}>
         <StatusChip onClick={() => setDetailsOpen(true)} />
@@ -608,7 +641,8 @@ export function AgentPage() {
             </Typography>
           </Box>
         )}
-        {!loading && items.length === 0 && status !== "offline" && (
+        <Starting />
+        {!loading && !starting && items.length === 0 && status !== "offline" && (
           <Box sx={{ px: 3, py: 4, textAlign: "center" }}>
             <Typography color="text.secondary" sx={{ mb: 2 }}>
               {status === "connecting"

@@ -237,6 +237,20 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   Haiku 5.5) and starts sessions faster (0.7s vs ~6s). Pinning SDK 0.3.x breaks the sidecar build
   (no `claude-agent-sdk/embed`; the CLI is now a per-platform native binary). Follow-up: bundle that
   native binary as its own sidecar so new installs without Claude Code get current models too.
+- **Every installed agent, side by side** (hub runs several; each conversation belongs to one):
+  "New conversation" asks which agent when there's more than one; the list merges every agent's
+  conversations (labelled); each agent's own choices show as pickers (opencode: 100+ models with
+  search, effort, build/plan); agents that send older ACP `models`/`modes` are handled too. Known
+  agents (`harnesses.ts`): Claude Code, Codex (`codex-acp`), opencode, Gemini CLI, Goose, Qwen Code,
+  Kimi, Auggie; those with a `probe` must mention ACP in `--help` (the founder's Goose 1.1.3
+  predates it and is skipped). An agent that stops only ends its own conversations
+  (`_karm/session_ended`; the app reopens once, restarting it); one that keeps dying right after
+  starting is left alone for 5 min.
+- **Gotcha, 23 Dec:** opencode's `session/new` hung forever on the founder's machine because all
+  128 inotify instances were in use (it waits on a config-folder watcher). Not a Karm bug; fix is
+  `sysctl fs.inotify.max_user_instances=1024`. The app now shows "Starting opencode…" and explains
+  after 15 s. Karm's own opencode model setting (`/api/model`) was set to `ollama/kimi-k3:cloud`
+  (the founder's opencode default is a local 27B Qwen).
 - **Dev loop on the founder's machine**: `tauri dev` crashes (inotify instances exhausted, 121/128
   used by other apps). Instead: `CHOKIDAR_USEPOLLING=1 pnpm dev` in `packages/app`, sidecar build,
   then `cargo run` in `src-tauri`. The admin token of a running desktop node is in its process

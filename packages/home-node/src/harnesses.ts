@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   accessSync,
   chmodSync,
@@ -27,14 +28,21 @@ export interface DetectedHarness extends KnownHarness {
 }
 
 /**
- * ACP-capable harnesses we know how to launch. Detection is by presence of the
- * command on PATH, so the user gets zero-config exposure of whatever they have
- * installed. Extend this list as more agents ship ACP support.
+ * ACP-capable agents we know how to launch. Found by their command on PATH;
+ * those with a `probe` must also mention ACP in their help output, because
+ * older versions of the same program don't speak it. Extend this list as more
+ * agents ship ACP support.
  */
-export const KNOWN_HARNESSES: KnownHarness[] = [
-  { id: "opencode", name: "opencode", command: "opencode", args: ["acp"] },
+export const KNOWN_HARNESSES: Array<
+  KnownHarness & {
+    /** Check the installed version speaks ACP: run with `--help`, look for this. */
+    probe?: RegExp;
+    /** Args to use instead, when the help output matches this (newer flags). */
+    newer?: { match: RegExp; args: string[] };
+  }
+> = [
   // Zed's Claude Code ACP adapter (npm: @zed-industries/claude-agent-acp,
-  // formerly claude-code-acp). Bundled as a dependency, so it's always found.
+  // formerly claude-code-acp). The desktop app bundles its own (bundledClaude).
   { id: "claude-code", name: "Claude Code", command: "claude-agent-acp", args: [] },
   {
     id: "claude-code-legacy",
@@ -42,8 +50,39 @@ export const KNOWN_HARNESSES: KnownHarness[] = [
     command: "claude-code-acp",
     args: [],
   },
-  { id: "gemini", name: "Gemini CLI", command: "gemini", args: ["--experimental-acp"] },
+  // Zed's adapter for OpenAI Codex (npm: @zed-industries/codex-acp).
+  { id: "codex", name: "Codex", command: "codex-acp", args: [] },
+  { id: "opencode", name: "opencode", command: "opencode", args: ["acp"], probe: /\bacp\b/i },
+  {
+    id: "gemini",
+    name: "Gemini CLI",
+    command: "gemini",
+    args: ["--experimental-acp"],
+    probe: /--(experimental-)?acp\b/,
+    newer: { match: /--acp\b/, args: ["--acp"] },
+  },
+  { id: "goose", name: "Goose", command: "goose", args: ["acp"], probe: /^\s*acp\b/m },
+  {
+    id: "qwen",
+    name: "Qwen Code",
+    command: "qwen",
+    args: ["--experimental-acp"],
+    probe: /--(experimental-)?acp\b/,
+    newer: { match: /--acp\b/, args: ["--acp"] },
+  },
+  { id: "kimi", name: "Kimi CLI", command: "kimi", args: ["--acp"], probe: /--acp\b/ },
+  { id: "auggie", name: "Auggie", command: "auggie", args: ["--acp"], probe: /--acp\b/ },
 ];
+
+/** The help text of a command (both streams), or "" if it won't run quickly. */
+function helpText(path: string): string {
+  try {
+    const r = spawnSync(path, ["--help"], { encoding: "utf8", timeout: 5000 });
+    return `${r.stdout ?? ""}\n${r.stderr ?? ""}`;
+  } catch {
+    return "";
+  }
+}
 
 /** Resolve a command against PATH (cross-platform). Returns the path or null. */
 export function resolveCommand(command: string): string | null {
@@ -147,8 +186,18 @@ export function detectHarnesses(): DetectedHarness[] {
   const bundled = bundledClaude();
   const found: DetectedHarness[] = bundled ? [bundled] : [];
   for (const h of KNOWN_HARNESSES) {
+    // The bundled Claude Code is the same agent as the adapter on PATH.
+    if (bundled && h.id.startsWith("claude-code")) continue;
     const path = resolveCommand(h.command);
-    if (path) found.push({ ...h, path });
+    if (!path) continue;
+    let args = h.args;
+    if (h.probe) {
+      const help = helpText(path);
+      if (!h.probe.test(help)) continue; // an older version without ACP
+      if (h.newer?.match.test(help)) args = h.newer.args;
+    }
+    const { probe: _p, newer: _n, ...known } = h;
+    found.push({ ...known, args, path });
   }
   return found;
 }

@@ -13,6 +13,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import type { LiveSession, SessionSummary } from "../ai/acp/acpClient";
 
+import { useNewConversation } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 
 /** "3m", "2h", "Tue", "12 Dec". */
@@ -53,7 +54,10 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
   const current = useAgentStore((s) => s.sessionId);
   const refresh = useAgentStore((s) => s.refreshSessions);
   const openConversation = useAgentStore((s) => s.openConversation);
-  const newConversation = useAgentStore((s) => s.newConversation);
+  const agents = useAgentStore((s) => s.agents);
+  const fresh = useNewConversation();
+  const agentName = (id?: string) =>
+    agents.length > 1 && id ? (agents.find((a) => a.id === id)?.name ?? id) : null;
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -84,7 +88,7 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
 
   const pick = (s: SessionSummary) => {
     onClose();
-    void openConversation(s.sessionId, s.cwd);
+    void openConversation(s.sessionId, s.cwd, s.agent);
   };
 
   return (
@@ -106,10 +110,7 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
         <Button
           variant="contained"
           startIcon={<Plus size={16} />}
-          onClick={() => {
-            onClose();
-            void newConversation();
-          }}
+          onClick={(e) => fresh.start(e.currentTarget, undefined, onClose)}
           sx={{ flexShrink: 0 }}
         >
           New
@@ -158,16 +159,15 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
                   size="small"
                   aria-label={`New conversation in ${folderName(cwd)}`}
                   title={`New conversation in ${cwd}`}
-                  onClick={() => {
-                    onClose();
-                    void newConversation(cwd);
-                  }}
+                  onClick={(e) => fresh.start(e.currentTarget, cwd, onClose)}
                 >
                   <Plus size={14} />
                 </IconButton>
               </Box>
               {shown.map((s) => {
-                const label = liveLabel(s.live, null);
+                const label = [liveLabel(s.live, null), agentName(s.agent)]
+                  .filter(Boolean)
+                  .join(" · ");
                 const selected = s.sessionId === current;
                 return (
                   <Box
@@ -228,6 +228,7 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
           );
         })}
       </Box>
+      {fresh.element}
     </Drawer>
   );
 }

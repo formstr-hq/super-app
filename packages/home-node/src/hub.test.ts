@@ -17,7 +17,15 @@ function fakeAgent() {
         // Answer initialize right away, like a real agent.
         if (m.method === "initialize")
           queueMicrotask(() =>
-            toHub({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, ok: true } }),
+            toHub({
+              jsonrpc: "2.0",
+              id: m.id,
+              result: {
+                protocolVersion: 1,
+                ok: true,
+                agentCapabilities: { sessionCapabilities: { list: {} } },
+              },
+            }),
           );
       },
       onMessage(h) {
@@ -67,7 +75,10 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 async function setup() {
   const agent = fakeAgent();
-  const hub = new AgentHub({ startAgent: agent.link, workFolder: () => "/work" });
+  const hub = new AgentHub({
+    agents: () => [{ id: "claude", name: "Claude", start: agent.link }],
+    workFolder: () => "/work",
+  });
   const phone = device("Phone");
   const laptop = device("Laptop");
   const p = hub.attach(phone.d);
@@ -103,11 +114,11 @@ describe("AgentHub", () => {
 
   it("rewrites ids so two devices' requests don't collide", async () => {
     const { agent, phone, laptop, p, l } = await setup();
-    p.receive({ jsonrpc: "2.0", id: 5, method: "session/list", params: {} });
-    l.receive({ jsonrpc: "2.0", id: 5, method: "session/list", params: {} });
-    const [a, b] = agent.received.filter((m) => m.method === "session/list");
+    p.receive({ jsonrpc: "2.0", id: 5, method: "session/new", params: { cwd: "." } });
+    l.receive({ jsonrpc: "2.0", id: 5, method: "session/new", params: { cwd: "." } });
+    const [a, b] = agent.received.filter((m) => m.method === "session/new");
     expect(a.id).not.toBe(b.id);
-    agent.say({ jsonrpc: "2.0", id: b.id, result: { sessions: [{ sessionId: "x" }] } });
+    agent.say({ jsonrpc: "2.0", id: b.id, result: { sessionId: "x" } });
     expect(laptop.response(5)).toBeTruthy();
     expect(phone.response(5)).toBeUndefined();
   });
@@ -219,6 +230,7 @@ describe("AgentHub", () => {
     const { agent, laptop, p, l } = await setup();
     await open(agent, p, 1);
     l.receive({ jsonrpc: "2.0", id: 3, method: "session/list", params: {} });
+    await tick();
     const req = agent.last("session/list");
     agent.say({
       jsonrpc: "2.0",
@@ -226,18 +238,113 @@ describe("AgentHub", () => {
       result: { sessions: [{ sessionId: "s1" }, { sessionId: "s2" }] },
     });
     const sessions = laptop.response(3)!.result.sessions;
-    expect(sessions[0]._meta.karm).toMatchObject({ devices: ["Phone"], busy: false });
-    expect(sessions[1]._meta).toBeUndefined();
+    expect(sessions[0]._meta.karm).toMatchObject({
+      agent: "claude",
+      devices: ["Phone"],
+      busy: false,
+    });
+    expect(sessions[1]._meta.karm).toEqual({ agent: "claude" });
     const live = laptop.inbox.filter((m) => m.method === "_karm/live").at(-1)!;
     expect(live.params.sessions[0]).toMatchObject({ sessionId: "s1", devices: ["Phone"] });
   });
 
-  it("closes every device when the agent dies, and starts a new one on next connect", async () => {
-    const { agent, hub, phone, laptop } = await setup();
+  it("when the agent stops, ends its conversations and restarts it on demand", async () => {
+    const { agent, phone, p } = await setup();
+    await open(agent, p, 1);
     agent.crash();
-    expect(phone.closed && laptop.closed).toBe(true);
-    hub.attach(device("Phone again").d);
-    await tick();
+    expect(phone.closed).toBe(false);
+    expect(phone.inbox.find((m) => m.method === "_karm/session_ended")?.params).toMatchObject({
+      sessionId: "s1",
+    });
+    await open(agent, p, 2);
     expect(agent.starts).toBe(2);
+  });
+});
+
+describe("AgentHub with several agents", () => {
+  async function two() {
+    const claude = fakeAgent();
+    const codex = fakeAgent();
+    const hub = new AgentHub({
+      agents: () => [
+        { id: "claude", name: "Claude", start: claude.link },
+        { id: "codex", name: "Codex", start: codex.link },
+      ],
+      workFolder: () => "/work",
+    });
+    const phone = device("Phone");
+    const p = hub.attach(phone.d);
+    await tick();
+    return { claude, codex, hub, phone, p };
+  }
+
+  it("offers the agents in initialize, the default first", async () => {
+    const { phone, p, codex } = await two();
+    p.receive({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    await tick();
+    expect(phone.response(1)?.result._meta.karm.agents).toMatchObject([
+      { id: "claude", name: "Claude", default: true },
+      { id: "codex", name: "Codex", default: false },
+    ]);
+    expect(codex.starts).toBe(0); // started only when needed
+  });
+
+  it("starts a conversation with the agent asked for, and keeps it there", async () => {
+    const { claude, codex, phone, p } = await two();
+    p.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/new",
+      params: { cwd: ".", _meta: { karm: { agent: "codex" } } },
+    });
+    await tick();
+    const req = codex.last("session/new");
+    expect(req).toBeTruthy();
+    codex.say({ jsonrpc: "2.0", id: req.id, result: { sessionId: "cx1" } });
+    expect(phone.response(1)?.result.sessionId).toBe("cx1");
+    p.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/prompt",
+      params: { sessionId: "cx1", prompt: [{ type: "text", text: "hi" }] },
+    });
+    expect(codex.last("session/prompt")).toBeTruthy();
+    expect(claude.received.some((m) => m.method === "session/prompt")).toBe(false);
+  });
+
+  it("lists every agent's conversations, and opens each with its own agent", async () => {
+    const { claude, codex, phone, p } = await two();
+    p.receive({ jsonrpc: "2.0", id: 9, method: "session/list", params: {} });
+    await tick();
+    claude.say({
+      jsonrpc: "2.0",
+      id: claude.last("session/list").id,
+      result: { sessions: [{ sessionId: "c1", cwd: "/w" }] },
+    });
+    codex.say({
+      jsonrpc: "2.0",
+      id: codex.last("session/list").id,
+      result: { sessions: [{ sessionId: "x1", cwd: "/w" }] },
+    });
+    const sessions = phone.response(9)!.result.sessions;
+    expect(sessions.map((s: { _meta: { karm: { agent: string } } }) => s._meta.karm.agent)).toEqual(
+      ["claude", "codex"],
+    );
+    p.receive({ jsonrpc: "2.0", id: 10, method: "session/load", params: { sessionId: "x1" } });
+    expect(codex.last("session/load")).toBeTruthy();
+    expect(claude.received.some((m) => m.method === "session/load")).toBe(false);
+  });
+
+  it("one agent stopping leaves the other's conversations alone", async () => {
+    const { claude, codex, phone, p } = await two();
+    await open(claude, p, 1, "c1");
+    codex.crash(); // never started: nothing to end
+    claude.say({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "c1", update: { sessionUpdate: "agent_message_chunk" } },
+    });
+    expect(phone.updates()).toHaveLength(1);
+    expect(phone.inbox.some((m) => m.method === "_karm/session_ended")).toBe(false);
   });
 });

@@ -1,24 +1,30 @@
 /**
- * One agent, shared by all your devices.
+ * Your agents, shared by all your devices.
  *
- * Before, every connection started its own agent, so the phone and the
- * computer could never see the same conversation. The hub keeps one ACP agent
- * running and lets any number of devices talk to it:
+ * The hub runs the ACP agents installed on this computer (Claude Code,
+ * opencode, Codex, Gemini, …), each started the first time it's needed, and
+ * lets any number of devices talk to them over one connection each:
  *
- * - Each device views one conversation (ACP session) at a time. Everything the
- *   agent says in it goes to every device viewing it, so you can start on the
- *   computer and carry on from the phone, live.
+ * - Every conversation (ACP session) belongs to one agent. A new one goes to
+ *   the agent the device asks for (`_meta.karm.agent`), else the default.
+ * - Each device views one conversation at a time. Everything the agent says
+ *   in it goes to every device viewing it, so you can start on the computer
+ *   and carry on from the phone, live.
  * - A message typed on one device is shown on the others (ACP agents don't
  *   echo prompts back, so the hub does).
  * - A permission question goes to every device viewing that conversation; the
  *   first answer counts and the others are told it's settled. If nobody is
  *   looking, it waits and is shown to whoever opens the conversation next.
- * - `session/list` answers say which conversations are open and on which
- *   devices; `_karm/live` notifications keep every device up to date.
+ * - `session/list` asks every agent and merges the answers, saying which
+ *   agent each conversation belongs to and which are open where;
+ *   `_karm/live` notifications keep every device up to date.
+ * - `initialize` answers with the agents available (`_meta.karm.agents`).
  * - "." as a working folder means the work folder set on the computer now.
+ * - If an agent stops, only its conversations are affected: devices viewing
+ *   them get `_karm/session_ended` and can reopen (which restarts it).
  *
  * Request ids are rewritten on the way through, because several devices
- * share one id space on the agent's side. The agent never knows there's more
+ * share one id space on each agent's side. Agents never know there's more
  * than one device.
  */
 
@@ -34,7 +40,7 @@ export interface RpcMessage {
   error?: { code: number; message: string; data?: unknown };
 }
 
-/** The agent process, as the hub sees it: JSON-RPC messages in and out. */
+/** An agent process, as the hub sees it: JSON-RPC messages in and out. */
 export interface AgentLink {
   send(msg: RpcMessage): void;
   onMessage(handler: (msg: RpcMessage) => void): void;
@@ -44,6 +50,13 @@ export interface AgentLink {
   pid: number | null;
 }
 
+/** An agent the hub can start. */
+export interface AgentSpec {
+  id: string;
+  name: string;
+  start(): AgentLink;
+}
+
 /** A device connected to the hub. */
 export interface HubDevice {
   /** Stable id for this connection. */
@@ -51,12 +64,13 @@ export interface HubDevice {
   /** Friendly name, e.g. "Pixel 9" or "This computer". */
   name: string;
   send(msg: RpcMessage): void;
-  /** Close this device's connection (when the agent goes away). */
+  /** Close this device's connection. */
   close(): void;
 }
 
 export interface LiveSessionInfo {
   sessionId: string;
+  agent: string;
   busy: boolean;
   devices: string[];
   cwd?: string;
@@ -70,15 +84,28 @@ interface Client {
 }
 
 interface Pending {
+  agent: string;
   client: Client | null;
   clientId: RpcId | null;
   method: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   params: any;
+  /** For a fanned-out session/list: where to collect this agent's answer. */
+  list?: ListJob;
+}
+
+interface ListJob {
+  client: Client;
+  clientId: RpcId;
+  waitingFor: Set<string>;
+  sessions: Array<Record<string, unknown>>;
+  timer: ReturnType<typeof setTimeout>;
+  done: boolean;
 }
 
 interface Permission {
   key: string;
+  agent: string;
   sessionId: string;
   agentId: RpcId;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -89,6 +116,7 @@ interface Permission {
 
 interface Live {
   id: string;
+  agent: string;
   busy: boolean;
   cwd?: string;
   /** While a device is loading this conversation, its replay goes only to it. */
@@ -96,27 +124,41 @@ interface Live {
   idleTimer?: ReturnType<typeof setTimeout>;
 }
 
+interface Running {
+  spec: AgentSpec;
+  link: AgentLink;
+  /** Its answer to `initialize`. */
+  ready: Promise<RpcMessage>;
+  startedAt: number;
+}
+
 export interface HubOptions {
-  /** Start the agent. Called when the first device connects (and after a crash). */
-  startAgent(): AgentLink;
+  /** The agents installed, the default first. Read when needed, so it can change. */
+  agents(): AgentSpec[];
   /** The work folder "." stands for, right now. */
   workFolder(): string;
   /** Close conversations nobody has looked at for this long. Default 15 min. */
   idleCloseMs?: number;
+  /** How long `session/list` waits for slow agents. Default 8 s. */
+  listTimeoutMs?: number;
   log?: (line: string) => void;
 }
 
 const INITIALIZE = {
   protocolVersion: 1,
-  // No fs/terminal: the agent uses its own tools on this computer.
+  // No fs/terminal: agents use their own tools on this computer.
   clientCapabilities: {},
   clientInfo: { name: "karm-home-node", version: "0.1.0" },
 };
 
+/** An agent that stops this soon after starting, repeatedly, is left alone for a while. */
+const QUICK_EXIT_MS = 10_000;
+const REST_MS = 5 * 60_000;
+
 export class AgentHub {
-  private agent: AgentLink | null = null;
-  /** The agent's answer to `initialize`, shared with every device. */
-  private ready: Promise<RpcMessage> | null = null;
+  private readonly running = new Map<string, Running>();
+  /** Agents that keep stopping right after they start: id → until when we leave them alone. */
+  private readonly resting = new Map<string, { until: number; quickExits: number }>();
   private readonly clients = new Map<string, Client>();
   private readonly pending = new Map<string, Pending>();
   private readonly sessions = new Map<string, Live>();
@@ -125,15 +167,19 @@ export class AgentHub {
 
   constructor(private readonly opts: HubOptions) {}
 
+  /** The default agent's pid (for the dashboard). */
   get agentPid(): number | null {
-    return this.agent?.pid ?? null;
+    const id = this.defaultAgent()?.id;
+    return id ? (this.running.get(id)?.link.pid ?? null) : null;
   }
 
   /** A device connected. Returns a function to pass it messages, and one to call when it leaves. */
   attach(device: HubDevice): { receive(msg: RpcMessage): void; detach(): void } {
     const client: Client = { device, session: null };
     this.clients.set(device.id, client);
-    this.ensureAgent();
+    // Warm up the default agent: the device will want it in a moment.
+    const def = this.defaultAgent();
+    if (def) this.ensure(def.id);
     return {
       receive: (msg) => this.fromDevice(client, msg),
       detach: () => this.detach(client),
@@ -149,52 +195,113 @@ export class AgentHub {
         .map((c) => c.device.name);
       const waiting = [...this.permissions.values()].some((p) => p.sessionId === s.id);
       if (devices.length || s.busy || waiting)
-        out.push({ sessionId: s.id, busy: s.busy, devices, cwd: s.cwd, waiting });
+        out.push({ sessionId: s.id, agent: s.agent, busy: s.busy, devices, cwd: s.cwd, waiting });
     }
     return out;
   }
 
-  /** Stop the agent (the node is shutting down). */
+  /** Stop every agent (the node is shutting down). */
   stop(): void {
-    this.agent?.stop();
+    for (const r of this.running.values()) r.link.stop();
   }
 
-  // ── agent lifecycle ────────────────────────────────────────────────────
+  // ── agents ─────────────────────────────────────────────────────────────
+
+  private defaultAgent(): AgentSpec | undefined {
+    return this.opts.agents()[0];
+  }
+
+  private spec(id: string | undefined): AgentSpec | undefined {
+    const all = this.opts.agents();
+    return (id && all.find((a) => a.id === id)) || undefined;
+  }
 
   private nextId(prefix: string): string {
     return `${prefix}${++this.seq}`;
   }
 
-  private ensureAgent(): void {
-    if (this.agent) return;
-    const agent = this.opts.startAgent();
-    this.agent = agent;
-    agent.onMessage((msg) => this.fromAgent(msg));
-    agent.onExit(() => this.agentGone(agent));
+  /** Start an agent if it isn't running. Returns null if it can't be started now. */
+  private ensure(agentId: string): Running | null {
+    const existing = this.running.get(agentId);
+    if (existing) return existing;
+    const spec = this.spec(agentId);
+    if (!spec) return null;
+    const rest = this.resting.get(agentId);
+    if (rest && rest.until > Date.now()) return null;
+
+    let link: AgentLink;
+    try {
+      link = spec.start();
+    } catch (e) {
+      this.opts.log?.(`${spec.name} failed to start: ${(e as Error).message}`);
+      return null;
+    }
     const id = this.nextId("init");
-    this.ready = new Promise((resolve) => {
-      this.pending.set(id, {
-        client: null,
-        clientId: null,
-        method: "initialize",
-        params: { resolve },
-      });
+    let resolveReady!: (m: RpcMessage) => void;
+    const ready = new Promise<RpcMessage>((r) => (resolveReady = r));
+    const run: Running = { spec, link, ready, startedAt: Date.now() };
+    this.running.set(agentId, run);
+    this.pending.set(id, {
+      agent: agentId,
+      client: null,
+      clientId: null,
+      method: "initialize",
+      params: { resolve: resolveReady },
     });
-    agent.send({ jsonrpc: "2.0", id, method: "initialize", params: INITIALIZE });
+    link.onMessage((msg) => this.fromAgent(agentId, msg));
+    link.onExit(() => this.agentGone(agentId, run));
+    link.send({ jsonrpc: "2.0", id, method: "initialize", params: INITIALIZE });
+    return run;
   }
 
-  private agentGone(agent: AgentLink): void {
-    if (this.agent !== agent) return;
-    this.opts.log?.("agent exited; devices will reconnect");
-    this.agent = null;
-    this.ready = null;
-    this.pending.clear();
-    this.permissions.clear();
-    for (const s of this.sessions.values()) clearTimeout(s.idleTimer);
-    this.sessions.clear();
-    // Devices reconnect by themselves and reopen their conversation.
-    for (const c of [...this.clients.values()]) c.device.close();
-    this.clients.clear();
+  private agentGone(agentId: string, run: Running): void {
+    if (this.running.get(agentId) !== run) return;
+    this.running.delete(agentId);
+    const name = run.spec.name;
+    this.opts.log?.(`${name} stopped`);
+
+    // Keeps stopping right after it starts? Leave it alone for a while.
+    const rest = this.resting.get(agentId) ?? { until: 0, quickExits: 0 };
+    rest.quickExits = Date.now() - run.startedAt < QUICK_EXIT_MS ? rest.quickExits + 1 : 0;
+    if (rest.quickExits >= 3) rest.until = Date.now() + REST_MS;
+    this.resting.set(agentId, rest);
+
+    // Its pending requests fail; its initialize (if pending) resolves with an error.
+    for (const [id, p] of this.pending) {
+      if (p.agent !== agentId) continue;
+      this.pending.delete(id);
+      const error = { code: -32000, message: `${name} stopped` };
+      if (p.method === "initialize") (p.params.resolve as (m: RpcMessage) => void)({ error });
+      else if (p.list) this.listAnswered(p.list, agentId, []);
+      else if (p.client && p.clientId !== null && this.clients.has(p.client.device.id))
+        p.client.device.send({ jsonrpc: "2.0", id: p.clientId, error });
+    }
+    for (const [key, perm] of this.permissions)
+      if (perm.agent === agentId) this.permissions.delete(key);
+    // Devices viewing its conversations hear it ended; reopening restarts it.
+    for (const [sid, s] of this.sessions) {
+      if (s.agent !== agentId) continue;
+      clearTimeout(s.idleTimer);
+      this.sessions.delete(sid);
+      for (const c of this.clients.values())
+        if (c.session === sid)
+          c.device.send({
+            jsonrpc: "2.0",
+            method: "_karm/session_ended",
+            params: { sessionId: sid, agent: agentId, reason: `${name} stopped` },
+          });
+    }
+    this.announce();
+  }
+
+  private agentsInfo() {
+    const all = this.opts.agents();
+    return all.map((a, i) => ({
+      id: a.id,
+      name: a.name,
+      default: i === 0,
+      running: this.running.has(a.id),
+    }));
   }
 
   // ── device → agent ─────────────────────────────────────────────────────
@@ -206,26 +313,36 @@ export class AgentHub {
 
     if (isResponse) return this.permissionAnswered(client, msg);
     if (!isRequest) {
-      // Notifications (session/cancel, …) pass straight through.
-      if (msg.method) this.toAgent({ ...msg, params: this.withWorkFolder(msg.params) });
+      // Notifications (session/cancel, …) go to the conversation's agent.
+      if (!msg.method) return;
+      const params = this.withWorkFolder(msg.params);
+      const agent = this.agentFor(params);
+      if (agent) this.running.get(agent)?.link.send({ ...msg, params });
       return;
     }
 
     const method = msg.method!;
-    if (method === "initialize") {
-      void this.ready?.then((init) =>
-        client.device.send({
-          jsonrpc: "2.0",
-          id: msg.id,
-          ...(init.error ? { error: init.error } : { result: init.result }),
-        }),
-      );
+    if (method === "initialize") return this.initialize(client, msg.id!);
+    if (method === "session/list") return this.list(client, msg.id!, msg.params);
+
+    const params = this.withWorkFolder(msg.params);
+    const agentId = this.agentFor(params);
+    const run = agentId ? this.ensure(agentId) : null;
+    if (!agentId || !run) {
+      const name = this.spec(agentId)?.name ?? "That agent";
+      client.device.send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: {
+          code: -32001,
+          message: agentId ? `${name} keeps stopping; try again in a few minutes` : "no agent",
+        },
+      });
       return;
     }
 
-    const params = this.withWorkFolder(msg.params);
     if (method === "session/prompt" && params?.sessionId) {
-      const s = this.session(params.sessionId);
+      const s = this.session(params.sessionId, agentId);
       s.busy = true;
       // Show the message on the other devices viewing this conversation.
       for (const block of (params.prompt as Array<{ type: string; text?: string }>) ?? [])
@@ -246,14 +363,114 @@ export class AgentHub {
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
-      this.session(params.sessionId).replayTo = client;
+      this.session(params.sessionId, agentId).replayTo = client;
     }
     if (method === "session/new" || method === "session/resume") this.view(client, null);
 
     const id = this.nextId("d");
-    this.pending.set(id, { client, clientId: msg.id!, method, params });
-    this.toAgent({ jsonrpc: "2.0", id, method, params });
+    this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params });
+    run.link.send({ jsonrpc: "2.0", id, method, params });
   }
+
+  /** Which agent a request is for: the conversation's, the one asked for, or the default. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private agentFor(params: any): string | undefined {
+    const sid = params?.sessionId as string | undefined;
+    const known = sid ? this.sessions.get(sid)?.agent : undefined;
+    if (known) return known;
+    const asked = params?._meta?.karm?.agent as string | undefined;
+    if (asked && this.spec(asked)) return asked;
+    return this.defaultAgent()?.id;
+  }
+
+  /** Answer with the default agent's capabilities, plus the agents on offer. */
+  private initialize(client: Client, clientId: RpcId): void {
+    const def = this.defaultAgent();
+    const run = def ? this.ensure(def.id) : null;
+    const reply = (init: RpcMessage | null) => {
+      if (!this.clients.has(client.device.id)) return;
+      const result = init?.result ?? { protocolVersion: 1, agentCapabilities: {} };
+      client.device.send({
+        jsonrpc: "2.0",
+        id: clientId,
+        result: {
+          ...result,
+          agentCapabilities: {
+            ...result.agentCapabilities,
+            // The hub lists and reopens across agents.
+            loadSession: true,
+            sessionCapabilities: { ...result.agentCapabilities?.sessionCapabilities, list: {} },
+          },
+          _meta: { ...result._meta, karm: { agents: this.agentsInfo() } },
+        },
+      });
+    };
+    if (!run) return reply(null);
+    void run.ready.then((init) => reply(init.error ? null : init));
+  }
+
+  /** Ask every agent for its conversations and merge the answers. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private list(client: Client, clientId: RpcId, params: any): void {
+    const agents = this.opts.agents();
+    const job: ListJob = {
+      client,
+      clientId,
+      waitingFor: new Set(),
+      sessions: [],
+      timer: setTimeout(() => this.finishList(job), this.opts.listTimeoutMs ?? 8000),
+      done: false,
+    };
+    for (const a of agents) {
+      const run = this.ensure(a.id);
+      if (!run) continue;
+      job.waitingFor.add(a.id);
+      void run.ready.then((init) => {
+        const caps = init.result?.agentCapabilities;
+        if (init.error || !caps?.sessionCapabilities?.list || this.running.get(a.id) !== run)
+          return this.listAnswered(job, a.id, []);
+        const id = this.nextId("l");
+        this.pending.set(id, {
+          agent: a.id,
+          client,
+          clientId: null,
+          method: "session/list",
+          params,
+          list: job,
+        });
+        run.link.send({ jsonrpc: "2.0", id, method: "session/list", params: params ?? {} });
+      });
+    }
+    if (job.waitingFor.size === 0) this.finishList(job);
+  }
+
+  private listAnswered(job: ListJob, agentId: string, sessions: Array<Record<string, unknown>>) {
+    if (job.done || !job.waitingFor.delete(agentId)) return;
+    for (const s of sessions) job.sessions.push({ ...s, _agent: agentId });
+    if (job.waitingFor.size === 0) this.finishList(job);
+  }
+
+  private finishList(job: ListJob): void {
+    clearTimeout(job.timer);
+    if (job.done) return;
+    job.done = true;
+    if (!this.clients.has(job.client.device.id)) return;
+    const live = new Map(this.live().map((l) => [l.sessionId, l]));
+    const sessions = job.sessions.map(({ _agent, ...s }) => {
+      const sid = String(s.sessionId);
+      // Remember whose it is, so opening it goes to the right agent.
+      const known = this.sessions.get(sid);
+      if (!known) this.knownOwner.set(sid, String(_agent));
+      return {
+        ...s,
+        _meta: { ...(s._meta as object), karm: { agent: _agent, ...live.get(sid) } },
+      };
+    });
+    job.client.device.send({ jsonrpc: "2.0", id: job.clientId, result: { sessions } });
+  }
+
+  /** Conversations seen in a list but not open: which agent they belong to. */
+  private readonly knownOwner = new Map<string, string>();
 
   /** A device answered a permission question. The first answer counts. */
   private permissionAnswered(client: Client, msg: RpcMessage): void {
@@ -263,7 +480,9 @@ export class AgentHub {
       // doesn't get to cancel this one's question for everyone else.
       if (client.session !== p.sessionId) return;
       this.permissions.delete(p.key);
-      this.toAgent({ jsonrpc: "2.0", id: p.agentId, result: msg.result, error: msg.error });
+      this.running
+        .get(p.agent)
+        ?.link.send({ jsonrpc: "2.0", id: p.agentId, result: msg.result, error: msg.error });
       const optionId = msg.result?.outcome?.optionId ?? null;
       for (const [other, otherId] of p.sentTo) {
         if (other === client || !this.clients.has(other.device.id)) continue;
@@ -286,14 +505,14 @@ export class AgentHub {
 
   // ── agent → devices ────────────────────────────────────────────────────
 
-  private fromAgent(msg: RpcMessage): void {
+  private fromAgent(agentId: string, msg: RpcMessage): void {
     const isResponse = msg.method === undefined && msg.id !== undefined && msg.id !== null;
-    if (isResponse) return this.agentResponded(msg);
+    if (isResponse) return this.agentResponded(agentId, msg);
 
     if (msg.method && msg.id !== undefined && msg.id !== null) {
-      if (msg.method === "session/request_permission") return this.askPermission(msg);
-      // We don't offer files or terminals to the agent; it uses its own tools.
-      this.toAgent({
+      if (msg.method === "session/request_permission") return this.askPermission(agentId, msg);
+      // We don't offer files or terminals to agents; they use their own tools.
+      this.running.get(agentId)?.link.send({
         jsonrpc: "2.0",
         id: msg.id,
         error: { code: -32601, message: `${msg.method} is not supported by Karm` },
@@ -313,14 +532,18 @@ export class AgentHub {
     }
   }
 
-  private agentResponded(msg: RpcMessage): void {
+  private agentResponded(agentId: string, msg: RpcMessage): void {
     const id = String(msg.id);
     const p = this.pending.get(id);
-    if (!p) return;
+    if (!p || p.agent !== agentId) return;
     this.pending.delete(id);
 
     if (p.method === "initialize") {
       (p.params.resolve as (m: RpcMessage) => void)(msg);
+      return;
+    }
+    if (p.list) {
+      this.listAnswered(p.list, agentId, msg.error ? [] : (msg.result?.sessions ?? []));
       return;
     }
 
@@ -328,7 +551,7 @@ export class AgentHub {
     switch (p.method) {
       case "session/new":
         if (ok && p.client && msg.result?.sessionId) {
-          this.session(msg.result.sessionId).cwd = p.params?.cwd;
+          this.session(msg.result.sessionId, agentId).cwd = p.params?.cwd;
           this.view(p.client, msg.result.sessionId);
         }
         break;
@@ -337,11 +560,13 @@ export class AgentHub {
         const s = this.sessions.get(p.params.sessionId);
         if (s && s.replayTo === p.client) s.replayTo = null;
         if (ok && p.client) {
-          this.session(p.params.sessionId).cwd ??= p.params?.cwd;
+          this.session(p.params.sessionId, agentId).cwd ??= p.params?.cwd;
           this.view(p.client, p.params.sessionId);
           // Questions waiting for an answer are shown to whoever opens it.
           for (const perm of this.permissions.values())
             if (perm.sessionId === p.params.sessionId) this.showPermission(perm, p.client);
+        } else if (!ok && s && !this.isViewed(s.id) && !s.busy) {
+          this.sessions.delete(s.id);
         }
         break;
       }
@@ -370,15 +595,6 @@ export class AgentHub {
             p.client ?? undefined,
           );
         break;
-      case "session/list":
-        if (ok && Array.isArray(msg.result?.sessions)) {
-          const live = new Map(this.live().map((l) => [l.sessionId, l]));
-          for (const s of msg.result.sessions as Array<Record<string, unknown>>) {
-            const l = live.get(String(s.sessionId));
-            if (l) s._meta = { ...(s._meta as object), karm: l };
-          }
-        }
-        break;
       case "session/close":
         this.sessions.delete(p.params?.sessionId);
         break;
@@ -388,10 +604,11 @@ export class AgentHub {
       p.client.device.send({ ...msg, id: p.clientId });
   }
 
-  private askPermission(msg: RpcMessage): void {
+  private askPermission(agentId: string, msg: RpcMessage): void {
     const sessionId = String(msg.params?.sessionId ?? "");
     const perm: Permission = {
       key: this.nextId("perm"),
+      agent: agentId,
       sessionId,
       agentId: msg.id!,
       params: msg.params,
@@ -417,19 +634,18 @@ export class AgentHub {
 
   // ── bookkeeping ────────────────────────────────────────────────────────
 
-  private toAgent(msg: RpcMessage): void {
-    this.ensureAgent();
-    this.agent!.send(msg);
-  }
-
-  private session(id: string): Live {
+  private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, busy: false, replayTo: null };
+      s = { id, agent, busy: false, replayTo: null };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);
     return s;
+  }
+
+  private isViewed(sessionId: string): boolean {
+    return [...this.clients.values()].some((c) => c.session === sessionId);
   }
 
   /** Point a device at a conversation (or none), and tidy up the one it left. */
@@ -450,9 +666,9 @@ export class AgentHub {
   }
 
   /**
-   * Close a conversation in the agent once nobody has looked at it for a while
-   * and it isn't doing anything: each open one costs a process on this
-   * computer. It can always be opened again from the list.
+   * Close a conversation in its agent once nobody has looked at it for a
+   * while and it isn't doing anything: each open one can cost a process on
+   * this computer. It can always be opened again from the list.
    */
   private maybeIdle(sessionId: string): void {
     const s = this.sessions.get(sessionId);
@@ -460,17 +676,18 @@ export class AgentHub {
     clearTimeout(s.idleTimer);
     s.idleTimer = setTimeout(
       () => {
-        const viewed = [...this.clients.values()].some((c) => c.session === sessionId);
         const waiting = [...this.permissions.values()].some((p) => p.sessionId === sessionId);
-        if (viewed || s.busy || waiting || !this.agent) return;
+        const run = this.running.get(s.agent);
+        if (this.isViewed(sessionId) || s.busy || waiting || !run) return;
         const id = this.nextId("close");
         this.pending.set(id, {
+          agent: s.agent,
           client: null,
           clientId: null,
           method: "session/close",
           params: { sessionId },
         });
-        this.agent.send({ jsonrpc: "2.0", id, method: "session/close", params: { sessionId } });
+        run.link.send({ jsonrpc: "2.0", id, method: "session/close", params: { sessionId } });
       },
       this.opts.idleCloseMs ?? 15 * 60_000,
     );
@@ -496,8 +713,13 @@ export class AgentHub {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private withWorkFolder(params: any): any {
     if (!params || typeof params !== "object") return params;
+    let out = params;
     if (params.cwd === "." || (params.cwd === undefined && "mcpServers" in params))
-      return { ...params, cwd: this.opts.workFolder() };
-    return params;
+      out = { ...params, cwd: this.opts.workFolder() };
+    // A conversation picked from the list: route it to the agent it came from.
+    const sid = out.sessionId as string | undefined;
+    if (sid && !this.sessions.has(sid) && !out._meta?.karm?.agent && this.knownOwner.has(sid))
+      out = { ...out, _meta: { ...out._meta, karm: { agent: this.knownOwner.get(sid) } } };
+    return out;
   }
 }
