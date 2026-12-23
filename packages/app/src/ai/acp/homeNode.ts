@@ -3,6 +3,8 @@ import type { NostrRuntimeContract } from "@formstr/core";
 import { connect, type NostrDuplex, type PrivacyMode } from "@formstr/nostr-transport";
 import { nip19 } from "nostr-tools";
 
+import { recordConnections, recordDelivery, recordSend } from "../../karm/connectionStats";
+
 import { getTransportIdentity } from "./transportIdentity";
 
 /**
@@ -13,8 +15,78 @@ import { getTransportIdentity } from "./transportIdentity";
  */
 let transportRuntime: NostrRuntimeContract | null = null;
 export function getTransportRuntime(): NostrRuntimeContract {
-  if (!transportRuntime) transportRuntime = new NostrRuntime();
+  if (!transportRuntime) transportRuntime = instrument(new NostrRuntime());
   return transportRuntime;
+}
+
+/**
+ * Record what each relay does for the connection details view: how fast it
+ * accepts what we send, and which one delivers each message first.
+ */
+function instrument(rt: NostrRuntime): NostrRuntime {
+  const pool = rt.pool as unknown as {
+    trackRelays: boolean;
+    seenOn: Map<string, Set<{ url: string }>>;
+    publish(relays: string[], event: unknown): Promise<string>[];
+    listConnectionStatus(): Map<string, boolean>;
+  };
+  pool.trackRelays = true;
+
+  const subscribe = rt.subscribe.bind(rt);
+  rt.subscribe = (relays, filters, options) =>
+    subscribe(relays, filters, {
+      ...options,
+      onEvent: (event) => {
+        // The relays that delivered this event, in arrival order.
+        const seen = pool.seenOn.get(event.id);
+        const first = seen?.values().next().value;
+        if (first) recordDelivery(first.url);
+        pool.seenOn.delete(event.id);
+        if (pool.seenOn.size > 2000) pool.seenOn.clear();
+        options?.onEvent?.(event);
+      },
+    });
+
+  rt.publish = async (relays, event, timeoutMs = 10000) => {
+    const started = performance.now();
+    const attempts = pool.publish(relays, event).map((p, i) =>
+      Promise.race([
+        p,
+        new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), timeoutMs)),
+      ]).then(
+        () => recordSend(relays[i], performance.now() - started),
+        (e: unknown) => recordSend(relays[i], 0, String((e as Error)?.message ?? e)),
+      ),
+    );
+    await Promise.allSettled(attempts);
+    try {
+      recordConnections(pool.listConnectionStatus(), relays);
+    } catch {
+      /* older pools */
+    }
+  };
+  return rt;
+}
+
+/**
+ * A secure (https) web page can't open unencrypted ws:// relays, except on
+ * this machine. The phone app and the desktop app can, so they keep them.
+ */
+export function usableRelays(relays: string[]): string[] {
+  if (typeof location === "undefined" || location.protocol !== "https:") return relays;
+  if (
+    (globalThis as { Capacitor?: { isNativePlatform?(): boolean } }).Capacitor?.isNativePlatform?.()
+  )
+    return relays;
+  return relays.filter((r) => {
+    if (!r.startsWith("ws://")) return true;
+    try {
+      const host = new URL(r).hostname;
+      return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+    } catch {
+      return false;
+    }
+  });
 }
 
 export interface HomeNodeConfig {
@@ -43,9 +115,11 @@ export async function connectHomeNode(config: HomeNodeConfig): Promise<NostrDupl
   const runtime = getTransportRuntime();
   // Cap fan-out: each frame is published to every relay, so fewer relays = fewer
   // events. Prefer the user's configured home-node relays; else a small default.
-  const relays = config.relays?.length
-    ? config.relays
-    : [...new Set(Object.values(MODULE_DEFAULT_RELAYS).flat())].slice(0, 4);
+  const relays = usableRelays(
+    config.relays?.length
+      ? config.relays
+      : [...new Set(Object.values(MODULE_DEFAULT_RELAYS).flat())].slice(0, 4),
+  );
 
   return connect({ runtime, signer, relays, privacy: config.privacy }, { to: homePubkey });
 }

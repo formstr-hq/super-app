@@ -1,0 +1,108 @@
+import { Box, ButtonBase, ListItemText, Menu, MenuItem } from "@mui/material";
+import { Check, ChevronDown } from "lucide-react";
+import { useState } from "react";
+
+import type { ConfigOption } from "../ai/acp/acpClient";
+
+import { useAgentStore } from "./agentStore";
+
+/**
+ * Plain words for Claude Code's permission modes. Other agents' modes show
+ * under their own names.
+ */
+const MODE_WORDS: Record<string, { name: string; description: string }> = {
+  default: { name: "Ask first", description: "Asks before running commands or editing files." },
+  acceptEdits: {
+    name: "Edit freely",
+    description: "Edits files without asking; still asks before running commands.",
+  },
+  plan: { name: "Plan only", description: "Reads and plans. Changes nothing until you approve." },
+  dontAsk: {
+    name: "Don't ask",
+    description: "Never asks. Does only what you've already allowed; skips the rest.",
+  },
+  bypassPermissions: {
+    name: "Do anything",
+    description: "Runs commands and edits files without asking. Only for trusted work.",
+  },
+};
+
+function words(option: ConfigOption, value: string) {
+  const o = option.options.find((x) => x.value === value);
+  const isMode = option.id === "mode" || option.category === "mode";
+  const friendly = isMode ? MODE_WORDS[value] : undefined;
+  return {
+    name: friendly?.name ?? o?.name ?? value,
+    description: friendly?.description ?? o?.description,
+  };
+}
+
+/** A small menu for one of the agent's choices (model, mode, …). */
+export function OptionPicker({ option }: { option: ConfigOption }) {
+  const setOption = useAgentStore((s) => s.setOption);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  if (option.type !== "select" || option.options.length < 2) return null;
+  const current = words(option, option.currentValue);
+  return (
+    <>
+      <ButtonBase
+        onClick={(e) => setAnchor(e.currentTarget)}
+        aria-label={`${option.name}: ${current.name}`}
+        title={option.name}
+        sx={{
+          px: 1,
+          py: 0.4,
+          borderRadius: 2,
+          fontSize: 12.5,
+          color: "text.secondary",
+          gap: 0.4,
+          maxWidth: 180,
+          "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+        }}
+      >
+        <Box
+          component="span"
+          sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
+          {current.name}
+        </Box>
+        <ChevronDown size={13} style={{ flexShrink: 0 }} />
+      </ButtonBase>
+      <Menu
+        anchorEl={anchor}
+        open={!!anchor}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: "top", horizontal: "left" }}
+        transformOrigin={{ vertical: "bottom", horizontal: "left" }}
+        slotProps={{ paper: { sx: { maxWidth: 340 } } }}
+      >
+        {option.options.map((o) => {
+          const w = words(option, o.value);
+          return (
+            <MenuItem
+              key={o.value}
+              selected={o.value === option.currentValue}
+              onClick={() => {
+                setAnchor(null);
+                if (o.value !== option.currentValue) void setOption(option.id, o.value);
+              }}
+              sx={{ alignItems: "flex-start", gap: 1, whiteSpace: "normal" }}
+            >
+              <Box sx={{ width: 16, pt: 0.4, flexShrink: 0 }}>
+                {o.value === option.currentValue && <Check size={14} />}
+              </Box>
+              <ListItemText
+                primary={w.name}
+                secondary={w.description}
+                slotProps={{
+                  primary: { sx: { fontSize: 14 } },
+                  secondary: { sx: { fontSize: 12 } },
+                }}
+              />
+            </MenuItem>
+          );
+        })}
+      </Menu>
+    </>
+  );
+}

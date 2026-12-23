@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
@@ -9,9 +9,10 @@ import { getPublicKey, nip19 } from "nostr-tools";
 
 import { startAdminServer } from "./admin/server.js";
 import { trackAgents } from "./agents.js";
-import { bridgeToHarness } from "./bridge.js";
-import { loadConfig, type ResolvedConfig } from "./config.js";
+import { loadConfig, type HarnessConfig, type ResolvedConfig } from "./config.js";
 import { extendPath } from "./harnesses.js";
+import { AgentHub } from "./hub.js";
+import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { Pairing } from "./pairing.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
@@ -94,8 +95,24 @@ function main(): void {
     cfg.whitelist.has(pubkey),
   );
   const ocConfigPath = join(tmpdir(), "formstr-home-node-opencode.json");
+  // One agent shared by all devices (see hub.ts). A new one starts only when
+  // the agent or its model is changed on the dashboard.
+  const hubs = new Map<string, AgentHub>();
+  const hubFor = (harness: HarnessConfig): AgentHub => {
+    const key = JSON.stringify([harness.command, harness.args, harness.env]);
+    let hub = hubs.get(key);
+    if (!hub) {
+      hub = new AgentHub({
+        startAgent: () => startAgentProcess(harness, (line) => console.log(line)),
+        workFolder: () => cfg.harness.cwd ?? homedir(),
+        log: (line) => console.log(line),
+      });
+      hubs.set(key, hub);
+    }
+    return hub;
+  };
   listener.onConnection((duplex: NostrDuplex) => {
-    // Read the model at spawn time so dashboard changes take effect immediately.
+    // Read the model at connect time so dashboard changes take effect.
     // opencode ignores OPENCODE_MODEL for ACP sessions — the model must come
     // from its config. We point OPENCODE_CONFIG at a tiny generated file that
     // just sets `model`; opencode merges it over the user's global config.
@@ -105,9 +122,11 @@ function main(): void {
         ocConfigPath,
         JSON.stringify({ $schema: "https://opencode.ai/config.json", model: cfg.model }),
       );
-      env = { ...cfg.harness.env, OPENCODE_CONFIG: ocConfigPath };
+      env = { ...cfg.harness.env, OPENCODE_CONFIG: ocConfigPath, KARM_MODEL: cfg.model };
     }
-    bridgeToHarness(duplex, { ...cfg.harness, env }, state);
+    const npub = nip19.npubEncode(duplex.peer);
+    const name = cfg.raw.devices?.[npub]?.name ?? "A device";
+    connectDevice(duplex, hubFor({ ...cfg.harness, env }), state, name);
   });
 
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
@@ -128,6 +147,7 @@ function main(): void {
     admin.close();
     stopPairing();
     localRelay?.close();
+    for (const hub of hubs.values()) hub.stop();
     void listener.close().finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);

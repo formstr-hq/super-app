@@ -84,13 +84,19 @@ export async function connectToOwnNode(): Promise<NodeStatus | null> {
     try {
       const status = await adminApi<NodeStatus>("/api/status");
       const me = getTransportNpub();
-      if (!status.devices.some((d) => d.npub === me))
+      if (!status.devices.some((d) => d.npub === me)) {
         await adminApi("/api/whitelist", {
           npub: me,
           action: "add",
           name: "This computer",
           platform: "desktop",
         });
+      }
+      // One "This computer": an earlier install or a dev build of the
+      // desktop app connected itself with a different key.
+      for (const d of status.devices)
+        if (d.npub !== me && d.platform === "desktop" && d.name === "This computer")
+          await adminApi("/api/whitelist", { npub: d.npub, action: "remove" }).catch(() => {});
       const current = savedHomeNode();
       if (current?.npub !== status.node.npub || current.relays[0] !== node.localRelay)
         saveHomeNode({

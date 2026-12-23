@@ -238,6 +238,10 @@ export function updateWhitelist(
   } else {
     cfg.whitelist.delete(hex);
     npubs.delete(npub);
+    if (cfg.raw.devices?.[npub]) {
+      const { [npub]: _gone, ...rest } = cfg.raw.devices;
+      cfg.raw.devices = rest;
+    }
   }
   cfg.raw.whitelist = [...npubs];
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
@@ -246,7 +250,9 @@ export function updateWhitelist(
 
 /** Remember a paired device's name, and persist it. */
 export function rememberDevice(cfg: ResolvedConfig, npub: string, info: DeviceInfo): void {
-  cfg.raw.devices = { ...cfg.raw.devices, [npub]: info };
+  // Renaming keeps the date it was first connected.
+  const addedAt = cfg.raw.devices?.[npub]?.addedAt ?? info.addedAt;
+  cfg.raw.devices = { ...cfg.raw.devices, [npub]: { ...info, addedAt } };
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
 }
 
