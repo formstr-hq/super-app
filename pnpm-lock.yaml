@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  nostr-signer-capacitor-plugin@0.0.5:
+    hash: 6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d
+    path: patches/nostr-signer-capacitor-plugin@0.0.5.patch
+
 importers:
 
   .:
@@ -119,7 +124,7 @@ importers:
         version: link:../transport
       '@formstr/signer':
         specifier: ^0.3.1
-        version: 0.3.3(typescript@5.9.3)
+        version: 0.3.3(nostr-signer-capacitor-plugin@0.0.5(patch_hash=6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d)(@capacitor/core@9.2.0))(typescript@5.9.3)
       '@mui/material':
         specifier: ^6.4.0
         version: 6.5.0(@emotion/react@11.14.0(@types/react@19.2.14)(react@19.2.5))(@emotion/styled@11.14.1(@emotion/react@11.14.0(@types/react@19.2.14)(react@19.2.5))(@types/react@19.2.14)(react@19.2.5))(@types/react@19.2.14)(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
@@ -132,6 +137,9 @@ importers:
       lucide-react:
         specifier: ^1.8.0
         version: 1.8.0(react@19.2.5)
+      nostr-signer-capacitor-plugin:
+        specifier: ^0.0.5
+        version: 0.0.5(patch_hash=6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d)(@capacitor/core@9.2.0)
       nostr-tools:
         specifier: ^2.24.3
         version: 2.24.3(typescript@5.9.3)
@@ -3413,6 +3421,11 @@ packages:
   node-releases@2.0.37:
     resolution: {integrity: sha512-1h5gKZCF+pO/o3Iqt5Jp7wc9rH3eJJ0+nh/CIoiRwjRxde/hAHyLPXYN4V3CqKAbiZPSeJFSWHmJsbkicta0Eg==}
 
+  nostr-signer-capacitor-plugin@0.0.5:
+    resolution: {integrity: sha512-/EvqWz71HZ5cWmzvfXWTm48AWZtbeZDbOg3vLwXyXPjnIp1DR7Wurww/Mo41ORNu1DNPlqH20l7kIXKO6vR5og==}
+    peerDependencies:
+      '@capacitor/core': ^7.0.0
+
   nostr-tools@2.24.3:
     resolution: {integrity: sha512-8vPgdWuje+H0v2bnxo1/hZOi8VLLMqGjfO+Oxqkx+J22r76rIt/iICKZKBoTXWAP2qTYKCQv89M4A3PRc48JYw==}
     peerDependencies:
@@ -5112,10 +5125,12 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@formstr/signer@0.3.3(typescript@5.9.3)':
+  '@formstr/signer@0.3.3(nostr-signer-capacitor-plugin@0.0.5(patch_hash=6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d)(@capacitor/core@9.2.0))(typescript@5.9.3)':
     dependencies:
       nostr-tools: 2.24.3(typescript@5.9.3)
       qrcode: 1.5.4
+    optionalDependencies:
+      nostr-signer-capacitor-plugin: 0.0.5(patch_hash=6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d)(@capacitor/core@9.2.0)
     transitivePeerDependencies:
       - typescript
 
@@ -7838,6 +7853,10 @@ snapshots:
       semver: 6.3.1
 
   node-releases@2.0.37: {}
+
+  nostr-signer-capacitor-plugin@0.0.5(patch_hash=6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d)(@capacitor/core@9.2.0):
+    dependencies:
+      '@capacitor/core': 9.2.0
 
   nostr-tools@2.24.3(typescript@5.9.3):
     dependencies:

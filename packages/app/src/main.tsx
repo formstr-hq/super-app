@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router-dom";
 
 import "./index.css";
+import { AuthDialogs } from "./components/AuthDialogs";
 import { listenForPairLinks } from "./karm/deepLinks";
 import { connectToOwnNode } from "./karm/desktopNode";
 import { isDesktopApp } from "./karm/platform";
@@ -28,6 +29,7 @@ function ThemedApp() {
       <CssBaseline />
       <SnackbarProvider maxSnack={3} anchorOrigin={{ vertical: "bottom", horizontal: "right" }}>
         <RouterProvider router={router} />
+        <AuthDialogs />
       </SnackbarProvider>
     </ThemeProvider>
   );

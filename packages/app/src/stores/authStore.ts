@@ -1,7 +1,12 @@
 import { fetchProfile, type NostrProfile } from "@formstr/agent/services/profile";
 import type { NostrSigner, SignerMethod } from "@formstr/core";
 import { signerManager, signerPool } from "@formstr/core";
-import { encryptSecretKey, hexToBytes, type StoredAccount } from "@formstr/signer";
+import {
+  encryptSecretKey,
+  hexToBytes,
+  type AndroidSignerAppInfo,
+  type StoredAccount,
+} from "@formstr/signer";
 import { nip19 } from "nostr-tools";
 import { create } from "zustand";
 
@@ -48,6 +53,10 @@ interface AuthStore {
   loginWithNostrConnect(opts: { relays: string[]; onUri: (uri: string) => void }): Promise<void>;
   /** Browser-only NIP-55: pair with an installed Android signer app. */
   loginWithNip55Web(): Promise<void>;
+  /** Native Android only: installed NIP-55 signer apps (Amber, …). */
+  listAndroidSignerApps(): Promise<AndroidSignerAppInfo[]>;
+  /** Native Android only: sign in through an installed NIP-55 signer app. */
+  loginWithAndroidSigner(packageName?: string): Promise<void>;
   switchAccount(pubkey: string): Promise<void>;
   unlock(pubkey: string, passphrase: string): Promise<void>;
   logout(pubkey?: string): Promise<void>;
@@ -101,10 +110,22 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     }));
 
     if (active) {
-      retargetSession(active.pubkey);
-      // Outside retargetSession, and outside its kill switch: live sync rides on
-      // the runtime contract, which both network backends implement.
-      retargetLiveSync(active.pubkey);
+      // A locked account must not run background signing work: no local relay
+      // session, no live sync. Both stay off until the signer is actually
+      // unlocked, so Karm's conversations and projects open without a prompt.
+      if (activeSigner) {
+        retargetSession(active.pubkey);
+        // Outside retargetSession, and outside its kill switch: live sync rides on
+        // the runtime contract, which both network backends implement.
+        retargetLiveSync(active.pubkey);
+      } else {
+        // Close without purging: the account's cache should still be warm when
+        // it is unlocked again. Purging is only for signing out.
+        session?.close();
+        session = null;
+        sessionFor = null;
+        retargetLiveSync(null);
+      }
       const method = mapMethod(active.method);
       if (activeSigner) {
         const adapted = toNostrSigner(activeSigner);
@@ -190,20 +211,25 @@ export const useAuthStore = create<AuthStore>((set, get) => {
 
       sync();
       // Background auto-unlock for methods that don't need a passphrase.
+      // Every one of these is silent: Karm's screens never prompt on load, and
+      // the first operation that actually signs is what asks the user (or
+      // their signer app / extension).
       const active = appSigner.getActiveAccount();
       if (active && !appSigner.getActiveSigner()) {
         try {
-          if (active.method === "extension") {
-            await appSigner.loginWithExtension();
-          } else if (active.method === "nip46" && active.nip46) {
-            // Silent resume: rebuild the BunkerSigner from persisted state via the
-            // shared relay pool. Must NOT replay nip46.uri through loginWithBunkerUri —
-            // a QR (nostrconnect://) login stores a non-bunker URI that parseBunkerInput
-            // rejects ("invalid bunker URI"); unlock() also skips a re-approval prompt.
+          if (active.method === "nip46" && active.nip46) {
+            // Rebuild the BunkerSigner from persisted state via the shared relay
+            // pool. Never replay nip46.uri through loginWithBunkerUri — a QR
+            // (nostrconnect://) login stores a non-bunker URI, and the connect
+            // request would prompt for approval again.
             await appSigner.unlock({ pool: signerPool });
-          } else if (active.method === "nip55-web") {
-            // Resumes from the cached pubkey without opening the signer app;
-            // the first sign/encrypt call is what prompts.
+          } else if (
+            active.method === "extension" ||
+            active.method === "android" ||
+            active.method === "nip55-web"
+          ) {
+            // Cached-pubkey resume; no extension prompt or signer app opened
+            // until the first sign/encrypt call.
             await appSigner.unlock();
           }
         } catch {
@@ -246,6 +272,14 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       await appSigner.loginWithNip55Web();
     },
 
+    async listAndroidSignerApps() {
+      return appSigner.listAndroidSignerApps();
+    },
+
+    async loginWithAndroidSigner(packageName?: string) {
+      await appSigner.loginWithAndroidSigner({ packageName });
+    },
+
     async switchAccount(pubkey: string) {
       await appSigner.switchAccount(pubkey);
     },
@@ -259,11 +293,13 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       if (account.method === "ncryptsec" && account.ncryptsec) {
         await appSigner.loginWithNcryptsec(account.ncryptsec, passphrase);
       } else if (account.method === "extension") {
-        await appSigner.loginWithExtension();
+        // Silent wrapper; the extension itself prompts only when an operation
+        // actually needs a signature.
+        await appSigner.unlock();
       } else if (account.method === "nip46" && account.nip46) {
         // Silent resume via the shared relay pool — see init()'s auto-unlock note.
         await appSigner.unlock({ pool: signerPool });
-      } else if (account.method === "nip55-web") {
+      } else if (account.method === "nip55-web" || account.method === "android") {
         // Cached-pubkey resume; no signer app is opened here.
         await appSigner.unlock();
       }

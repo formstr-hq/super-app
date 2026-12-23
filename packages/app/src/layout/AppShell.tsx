@@ -6,10 +6,8 @@ import { Outlet, useLocation } from "react-router-dom";
 
 import { AIChatPanel } from "../components/ai/AIChatPanel";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
-import { LoginDialog } from "../components/LoginDialog";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
-import { UnlockDialog } from "../components/UnlockDialog";
 import { accentVars, moduleForPath } from "../lib/moduleAccent";
 import { useAuthStore, useSettingsStore, useInvitationsStore } from "../stores";
 
@@ -19,10 +17,7 @@ import { Sidebar, SIDEBAR_WIDTH } from "./Sidebar";
 
 export function AppShell() {
   const { sidebarOpen, aiPanelOpen, setSidebarOpen } = useSettingsStore();
-  const authModalOpen = useAuthStore((s) => s.authModalOpen);
-  const authModalMode = useAuthStore((s) => s.authModalMode);
   const openAuthModal = useAuthStore((s) => s.openAuthModal);
-  const closeAuthModal = useAuthStore((s) => s.closeAuthModal);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
@@ -44,12 +39,20 @@ export function AppShell() {
   const theme = useTheme();
   const pathname = useLocation().pathname;
   const pubkey = useAuthStore((s) => s.pubkey);
+  const locked = useAuthStore((s) => s.locked);
   useEffect(() => {
     if (!pubkey) return;
     void relayManager.fetchUserRelays(pubkey);
+  }, [pubkey]);
+  // The invitation inbox needs the signer to decrypt wraps. Wait until the
+  // account is unlocked: starting it while locked would call getSigner() on
+  // mount and open the passphrase dialog before the person asked to sign
+  // anything.
+  useEffect(() => {
+    if (!pubkey || locked) return;
     void useInvitationsStore.getState().start();
     return () => useInvitationsStore.getState().stop();
-  }, [pubkey]);
+  }, [pubkey, locked]);
 
   // The active module's ink, published to the document root so every surface
   // can read it without the route being threaded through the MUI theme.
@@ -178,8 +181,6 @@ export function AppShell() {
         </Box>
       )}
 
-      <LoginDialog open={authModalOpen && authModalMode === "login"} onClose={closeAuthModal} />
-      <UnlockDialog open={authModalOpen && authModalMode === "unlock"} onClose={closeAuthModal} />
       <MigrationDialog />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <CommandPalette
