@@ -116,6 +116,10 @@ export interface AcpEvents {
   onLive?(sessions: LiveSession[]): void;
   /** The agent behind this conversation stopped (the home node can restart it). */
   onSessionEnded?(reason: string): void;
+  /** The projects on the home node changed. */
+  onProjects?(projects: unknown[]): void;
+  /** A project's board changed; `cards` counts them by column. */
+  onBoard?(projectId: string, cards: Record<string, number> | undefined): void;
   /** Another device answered a permission question first. */
   onPermissionResolved?(info: { toolCallId?: string; optionId: string | null; by: string }): void;
   onThoughtChunk?(text: string): void;
@@ -159,6 +163,13 @@ export class AcpClient {
         "session/update": (params) => this.onSessionUpdate(params),
         "_karm/live": (params) =>
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
+        "_karm/projects": (params) =>
+          this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
+        "_karm/board": (params) =>
+          this.events.onBoard?.(
+            String(params.projectId),
+            params.cards as Record<string, number> | undefined,
+          ),
         "_karm/session_ended": (params) => {
           if (params.sessionId === this.sessionId)
             this.events.onSessionEnded?.(String(params.reason ?? "The agent stopped"));
@@ -263,13 +274,13 @@ export class AcpClient {
    * Start a new conversation on the same connection: empty context, same agent.
    * Also "Start fresh" when a conversation's context fills up.
    */
-  async newSession(cwd = ".", agent?: string): Promise<OpenedSession> {
+  async newSession(cwd = ".", agent?: string, project?: string): Promise<OpenedSession> {
     this.sessionId = null;
     const seq = ++this.opens;
     const res = await this.peer.request<SessionSetup & { sessionId: string }>("session/new", {
       cwd,
       mcpServers: [],
-      ...(agent ? { _meta: { karm: { agent } } } : {}),
+      ...(agent || project ? { _meta: { karm: { agent, project } } } : {}),
     });
     // Only if nothing else was opened while this one was slow to start.
     const current = seq === this.opens;
@@ -337,12 +348,20 @@ export class AcpClient {
     return res?.configOptions ?? [];
   }
 
-  /** Send a user turn; resolves with the stop reason when the turn ends. */
-  async prompt(text: string): Promise<StopReason> {
+  /** Ask the Karm home node itself (`_karm/…`), not the agent. */
+  karm<T>(method: string, params: RpcParams = {}): Promise<T> {
+    return this.peer.request<T>(`_karm/${method}`, params);
+  }
+
+  /**
+   * Send a user turn; resolves with the stop reason when the turn ends.
+   * `extra` goes to the agent as a second block (e.g. what the project is).
+   */
+  async prompt(text: string, extra?: string): Promise<StopReason> {
     if (!this.sessionId) throw new Error("call connect() first");
     const res = await this.peer.request<{ stopReason: StopReason }>("session/prompt", {
       sessionId: this.sessionId,
-      prompt: [{ type: "text", text }],
+      prompt: [{ type: "text", text }, ...(extra ? [{ type: "text", text: extra }] : [])],
     });
     return res.stopReason;
   }

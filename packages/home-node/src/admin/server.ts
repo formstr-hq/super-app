@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 
 import { nip19 } from "nostr-tools";
 
+import { MCP_PATH } from "../boardTools.js";
 import {
   rememberDevice,
   setDefaultAgent,
@@ -23,6 +24,8 @@ export interface AdminDeps {
   myPubkey: string;
   /** Live relay connection status, e.g. from NostrRuntime.pool.listConnectionStatus(). */
   relayStatus: () => Record<string, boolean>;
+  /** The board tools, for agents on this computer. They have tokens of their own. */
+  mcp?: (token: string, msg: object) => object | null | undefined;
   /** Extra routes (e.g. pairing), tried before the built-in ones. Return true if handled. */
   extraRoutes?: (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 }
@@ -110,6 +113,39 @@ function requestToken(req: IncomingMessage, url: URL): string | null {
   return url.searchParams.get("token");
 }
 
+const MAX_TOOL_CALL_BYTES = 1024 * 1024;
+
+/** One MCP call (streamable HTTP, answered directly; we never stream or push). */
+async function answerTools(
+  mcp: NonNullable<AdminDeps["mcp"]>,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+  const token = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
+  if (mcp(token, {}) === undefined) return json(res, 401, { error: "missing or wrong token" });
+  try {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > MAX_TOOL_CALL_BYTES) return json(res, 413, { error: "too big" });
+      chunks.push(c as Buffer);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as object | object[];
+    const answers = [body].flat().map((m) => mcp(token, m ?? {}));
+    const said = answers.filter((a) => a);
+    if (!said.length) {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    json(res, 200, Array.isArray(body) ? said : said[0]);
+  } catch {
+    if (!res.headersSent) json(res, 400, { error: "send JSON" });
+  }
+}
+
 const LOCKED_HTML = `<!doctype html><meta charset="utf-8"><title>Karm home node</title>
 <body style="font:15px system-ui;max-width:520px;margin:80px auto;color:#222">
 <h2>Karm home node</h2><p>Open this page from the Karm app, or use the link with the token that the
@@ -166,6 +202,11 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(authed ? 200 : 401, { "content-type": "text/html; charset=utf-8" });
       res.end(authed ? DASHBOARD_HTML.replace("__ADMIN_TOKEN__", cfg.admin.token) : LOCKED_HTML);
+      return;
+    }
+
+    if (url.pathname === MCP_PATH && deps.mcp) {
+      void answerTools(deps.mcp, req, res);
       return;
     }
 

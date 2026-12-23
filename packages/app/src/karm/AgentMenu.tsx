@@ -1,7 +1,7 @@
 import { ListItemText, Menu, MenuItem, Typography } from "@mui/material";
 import { useState } from "react";
 
-import { useAgentStore } from "./agentStore";
+import { useAgentStore, type AboutProject } from "./agentStore";
 
 /**
  * Start a new conversation. With one agent on the computer it just starts;
@@ -14,13 +14,14 @@ export function useNewConversation() {
     anchor: HTMLElement;
     cwd?: string;
     after?: () => void;
+    about?: AboutProject;
   } | null>(null);
 
-  const start = (anchor: HTMLElement, cwd?: string, after?: () => void) => {
-    if (agents.length > 1) setMenu({ anchor, cwd, after });
+  const start = (anchor: HTMLElement, cwd?: string, after?: () => void, about?: AboutProject) => {
+    if (agents.length > 1) setMenu({ anchor, cwd, after, about });
     else {
       after?.();
-      void newConversation(cwd);
+      void newConversation(cwd, undefined, about);
     }
   };
 
@@ -38,10 +39,10 @@ export function useNewConversation() {
         <MenuItem
           key={a.id}
           onClick={() => {
-            const cwd = menu?.cwd;
+            const { cwd, about } = menu ?? {};
             menu?.after?.();
             setMenu(null);
-            void newConversation(cwd, a.id);
+            void newConversation(cwd, a.id, about);
           }}
         >
           <ListItemText

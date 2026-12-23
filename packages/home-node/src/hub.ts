@@ -23,10 +23,18 @@
  * - If an agent stops, only its conversations are affected: devices viewing
  *   them get `_karm/session_ended` and can reopen (which restarts it).
  *
+ * - Conversations about a project get that project's board as tools (an MCP
+ *   server on this computer), and a card given to an agent becomes a
+ *   conversation the hub starts itself (cardWork.ts).
+ *
  * Request ids are rewritten on the way through, because several devices
  * share one id space on each agent's side. Agents never know there's more
  * than one device.
  */
+import type { BoardStore } from "./boards.js";
+import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
+import { CardWork, type Said, type Started } from "./cardWork.js";
+import type { Project, ProjectStore } from "./projects.js";
 
 export type RpcId = string | number;
 export interface RpcMessage {
@@ -94,6 +102,14 @@ interface Pending {
   list?: ListJob;
   /** A request the hub made itself: called with the answer. */
   done?: (msg: RpcMessage) => void;
+  /** The board tools given to the conversation being started or opened. */
+  token?: string;
+}
+
+/** What a board tools token opens. */
+interface Grant {
+  projectId: string;
+  agent: string;
 }
 
 interface ListJob {
@@ -154,6 +170,12 @@ export interface HubOptions {
    * adapter: the hub removes its transcript file). Resolves false if unknown.
    */
   deleteTranscript?(agentId: string, sessionId: string): Promise<boolean>;
+  /** Projects shared by every device (`_karm/projects/*`). */
+  projects?: ProjectStore;
+  /** Their boards (`_karm/board/*`). Needs `projects`. */
+  boards?: BoardStore;
+  /** Where agents on this computer reach the board tools (see `mcp`). */
+  mcpUrl?: string;
   log?: (line: string) => void;
 }
 
@@ -176,9 +198,34 @@ export class AgentHub {
   private readonly pending = new Map<string, Pending>();
   private readonly sessions = new Map<string, Live>();
   private readonly permissions = new Map<string, Permission>();
+  /** Board tools tokens, and the one each conversation has. */
+  private readonly grants = new Map<string, Grant>();
+  private readonly tokens = new Map<string, string>();
+  private readonly cards: CardWork | null;
   private seq = 0;
 
-  constructor(private readonly opts: HubOptions) {}
+  constructor(private readonly opts: HubOptions) {
+    this.cards =
+      opts.projects && opts.boards
+        ? new CardWork(opts.projects, opts.boards, {
+            start: (agent, cwd, projectId) => this.startFor(agent, cwd, projectId),
+            open: (sessionId, agent, cwd) => this.openFor(sessionId, agent, cwd),
+            say: (sessionId, blocks) => this.say(sessionId, blocks),
+            busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
+            // "Claude Code (yours)" tells copies apart in menus; on a card it's just Claude Code.
+            agentName: (id) => this.spec(id)?.name.replace(/ \([^)]*\)$/, "") ?? "The agent",
+            boardChanged: (projectId) => this.announceBoard(projectId),
+            projectsChanged: () => this.announceProjects(),
+          })
+        : null;
+  }
+
+  /** An agent's call to its board tools. Undefined if the token opens nothing. */
+  mcp(token: string, msg: object): object | null | undefined {
+    const grant = this.grants.get(token);
+    if (!grant || !this.cards?.hasProject(grant.projectId)) return undefined;
+    return answerMcp(this.cards.agentBoard(grant.projectId, grant.agent), msg);
+  }
 
   /** The default agent's pid (for the dashboard). */
   get agentPid(): number | null {
@@ -286,6 +333,7 @@ export class AgentHub {
       const error = { code: -32000, message: `${name} stopped` };
       if (p.method === "initialize") (p.params.resolve as (m: RpcMessage) => void)({ error });
       else if (p.list) this.listAnswered(p.list, agentId, []);
+      else if (p.done) p.done({ error });
       else if (p.client && p.clientId !== null && this.clients.has(p.client.device.id))
         p.client.device.send({ jsonrpc: "2.0", id: p.clientId, error });
     }
@@ -296,6 +344,7 @@ export class AgentHub {
       if (s.agent !== agentId) continue;
       clearTimeout(s.idleTimer);
       this.sessions.delete(sid);
+      if (s.busy) this.cards?.turnEnded(sid, { error: { message: `${name} closed` } });
       for (const c of this.clients.values())
         if (c.session === sid)
           c.device.send({
@@ -337,6 +386,20 @@ export class AgentHub {
     const method = msg.method!;
     if (method === "initialize") return this.initialize(client, msg.id!);
     if (method === "session/list") return this.list(client, msg.id!, msg.params);
+    if (method.startsWith("_karm/projects/")) return this.projectRequest(client, msg);
+    if (method.startsWith("_karm/board/") || method.startsWith("_karm/docs/"))
+      return void (
+        this.cards?.request(method, msg.params ?? {}) ??
+        Promise.reject(new Error("Projects aren't available on this computer."))
+      ).then(
+        (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
     if (method === "_karm/delete_session")
       return void this.deleteSession(client, msg.params).then(
         () => client.device.send({ jsonrpc: "2.0", id: msg.id, result: {} }),
@@ -365,25 +428,8 @@ export class AgentHub {
     }
 
     if (method === "session/prompt" && params?.sessionId) {
-      const s = this.session(params.sessionId, agentId);
-      s.prompts++;
-      s.busy = true;
-      // Show the message on the other devices viewing this conversation.
-      for (const block of (params.prompt as Array<{ type: string; text?: string }>) ?? [])
-        this.broadcast(
-          params.sessionId,
-          {
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: {
-              sessionId: params.sessionId,
-              update: { sessionUpdate: "user_message_chunk", content: block },
-              _meta: { karm: { from: client.device.name } },
-            },
-          },
-          client,
-        );
-      this.announce();
+      this.session(params.sessionId, agentId);
+      this.promptStarted(params.sessionId, params.prompt ?? [], client);
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
@@ -391,9 +437,182 @@ export class AgentHub {
     }
     if (method === "session/new" || method === "session/resume") this.view(client, null);
 
-    const id = this.nextId("d");
-    this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params });
-    run.link.send({ jsonrpc: "2.0", id, method, params });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const forward = (params: any, token?: string) => {
+      const id = this.nextId("d");
+      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, token });
+      run.link.send({ jsonrpc: "2.0", id, method, params });
+    };
+    const projectId = this.projectFor(method, params);
+    if (!projectId) return forward(params);
+    // About a project: it gets the board, if the agent can use it.
+    void run.ready.then((init) => {
+      if (this.running.get(agentId) !== run)
+        return client.device.send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32000, message: `${run.spec.name} stopped` },
+        });
+      const { servers, token } = this.boardTools(init, projectId, agentId, params.sessionId);
+      forward({ ...params, mcpServers: [...(params.mcpServers ?? []), ...servers] }, token);
+    });
+  }
+
+  // ── projects' boards ───────────────────────────────────────────────────
+
+  /** The project a conversation being started or opened is about. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private projectFor(method: string, params: any): string | undefined {
+    if (!this.cards) return undefined;
+    if (method === "session/new") {
+      const asked = params?._meta?.karm?.project;
+      return this.cards.hasProject(asked) ? asked : undefined;
+    }
+    if (method === "session/load" || method === "session/resume")
+      return this.cards.projectOf(String(params?.sessionId ?? ""));
+    return undefined;
+  }
+
+  /** The board as an MCP server, for agents that can use one over HTTP. */
+  private boardTools(
+    init: RpcMessage,
+    projectId: string,
+    agent: string,
+    sessionId?: string,
+  ): { servers: object[]; token?: string } {
+    if (!this.opts.mcpUrl || !init.result?.agentCapabilities?.mcpCapabilities?.http)
+      return { servers: [] };
+    // The same one each time: an agent with the conversation still open keeps using it.
+    const token = (sessionId && this.tokens.get(sessionId)) || newToken();
+    this.grants.set(token, { projectId, agent });
+    if (sessionId) this.tokens.set(sessionId, token);
+    return {
+      token,
+      servers: [
+        {
+          type: "http",
+          name: MCP_NAME,
+          url: this.opts.mcpUrl,
+          headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+        },
+      ],
+    };
+  }
+
+  /** A conversation about a project has started. */
+  private belongsTo(projectId: string, sessionId: string, token?: string): void {
+    if (token) this.tokens.set(sessionId, token);
+    try {
+      this.cards?.grant(projectId, sessionId);
+    } catch (e) {
+      this.opts.log?.((e as Error).message);
+    }
+  }
+
+  private async readyAgent(agentId?: string): Promise<{ id: string; init: RpcMessage }> {
+    const spec = agentId ? this.spec(agentId) : this.defaultAgent();
+    if (!spec) throw new Error("That agent isn't on this computer.");
+    const run = this.ensure(spec.id);
+    if (!run) throw new Error(`${spec.name} keeps stopping; try again in a few minutes.`);
+    const init = await run.ready;
+    if (init.error) throw new Error(init.error.message);
+    return { id: spec.id, init };
+  }
+
+  /** Start a conversation nobody is viewing yet. */
+  private async startFor(
+    agentId: string | undefined,
+    folder: string | undefined,
+    projectId: string,
+  ): Promise<Started> {
+    const { id, init } = await this.readyAgent(agentId);
+    const cwd = folder ?? this.opts.workFolder();
+    const { servers, token } = this.boardTools(init, projectId, id);
+    const answer = await this.ask(id, "session/new", { cwd, mcpServers: servers });
+    const sessionId = answer.result?.sessionId as string | undefined;
+    if (!sessionId) {
+      if (token) this.grants.delete(token);
+      throw new Error(answer.error?.message ?? "The agent couldn't start.");
+    }
+    await this.applyDefaults(id, answer.result);
+    this.session(sessionId, id).cwd = cwd;
+    this.belongsTo(projectId, sessionId, token);
+    return { sessionId, agent: id };
+  }
+
+  /** Open a conversation in its agent, unless it is already. */
+  private async openFor(sessionId: string, agentId?: string, folder?: string): Promise<void> {
+    if (this.sessions.has(sessionId)) return;
+    const { id, init } = await this.readyAgent(agentId ?? this.knownOwner.get(sessionId));
+    const cwd = folder ?? this.opts.workFolder();
+    const projectId = this.cards?.projectOf(sessionId);
+    const { servers } = projectId
+      ? this.boardTools(init, projectId, id, sessionId)
+      : { servers: [] };
+    const answer = await this.ask(id, "session/load", { sessionId, cwd, mcpServers: servers });
+    if (answer.error) throw new Error(`Couldn't open its conversation: ${answer.error.message}`);
+    this.session(sessionId, id).cwd ??= cwd;
+  }
+
+  /** A message of the hub's own, on the person's behalf. */
+  private say(sessionId: string, prompt: Said[]): void {
+    const agentId = this.sessions.get(sessionId)?.agent;
+    if (!agentId) return this.cards?.turnEnded(sessionId, { error: { message: "it closed" } });
+    this.session(sessionId, agentId);
+    this.promptStarted(sessionId, prompt);
+    void this.ask(agentId, "session/prompt", { sessionId, prompt }).then((answer) => {
+      this.promptEnded(sessionId, answer);
+      if (!this.isViewed(sessionId)) this.maybeIdle(sessionId);
+    });
+  }
+
+  /** Mark a conversation busy, and show the message on (other) devices viewing it. */
+  private promptStarted(sessionId: string, prompt: Array<{ type: string }>, from?: Client): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    s.prompts++;
+    s.busy = true;
+    for (const block of prompt)
+      this.broadcast(
+        sessionId,
+        {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "user_message_chunk", content: block },
+            _meta: { karm: { from: from?.device.name ?? "the board" } },
+          },
+        },
+        from,
+      );
+    this.announce();
+  }
+
+  private promptEnded(sessionId: string, answer: RpcMessage): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return; // its agent stopped; agentGone has dealt with it
+    // A message sent mid-turn overlaps the first: busy until the last one is done.
+    s.prompts = Math.max(0, s.prompts - 1);
+    s.busy = s.prompts > 0;
+    if (!s.busy)
+      this.cards?.turnEnded(sessionId, {
+        error: answer.error,
+        stopReason: answer.result?.stopReason,
+      });
+    this.announce();
+  }
+
+  /** Tell every device a board changed; those showing it fetch it again. */
+  private announceBoard(projectId: string): void {
+    const cards = this.cards?.counts(projectId);
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/board", params: { projectId, cards } });
+  }
+
+  private projectList(): Project[] {
+    const all = this.opts.projects?.list() ?? [];
+    return this.cards ? all.map((p) => this.cards!.withCounts(p)) : all;
   }
 
   /**
@@ -443,7 +662,56 @@ export class AgentHub {
       throw new Error(`${this.spec(agentId)?.name ?? "This agent"} can't delete conversations`);
     }
     this.knownOwner.delete(sessionId);
+    const token = this.tokens.get(sessionId);
+    if (token) this.grants.delete(token);
+    this.tokens.delete(sessionId);
+    this.cards?.forgetConversation(sessionId);
+    if (this.opts.projects?.forgetConversation(sessionId)) this.announceProjects();
     this.announce();
+  }
+
+  /** Projects: read, or change and tell every device. */
+  private projectRequest(client: Client, msg: RpcMessage): void {
+    const store = this.opts.projects;
+    const params = msg.params ?? {};
+    const reply = (answer: Partial<RpcMessage>) =>
+      client.device.send({ jsonrpc: "2.0", id: msg.id, ...answer });
+    try {
+      if (!store) throw new Error("Projects aren't available on this computer.");
+      switch (msg.method) {
+        case "_karm/projects/list":
+          return reply({ result: { projects: this.projectList() } });
+        case "_karm/projects/context":
+          return reply({ result: store.readContext(params.id) });
+        case "_karm/projects/save_context":
+          return reply({ result: store.writeContext(params.id, params.text, params.version) });
+        case "_karm/projects/save":
+          reply({ result: { project: store.save(params.project ?? {}) } });
+          break;
+        case "_karm/projects/delete":
+          store.remove(params.id);
+          this.cards?.removeProject(params.id);
+          reply({ result: {} });
+          break;
+        case "_karm/projects/keep":
+          reply({ result: { project: store.keep(params.id, params.conversation) } });
+          break;
+        case "_karm/projects/unkeep":
+          reply({ result: { project: store.unkeep(params.id, params.sessionId) } });
+          break;
+        default:
+          return reply({ error: { code: -32601, message: "Method not found" } });
+      }
+      this.announceProjects();
+    } catch (e) {
+      reply({ error: { code: -32000, message: (e as Error).message } });
+    }
+  }
+
+  private announceProjects(): void {
+    const projects = this.projectList();
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/projects", params: { projects } });
   }
 
   /** Which agent a request is for: the conversation's, the one asked for, or the default. */
@@ -691,6 +959,10 @@ export class AgentHub {
           this.session(msg.result.sessionId, agentId).cwd = p.params?.cwd;
           this.view(p.client, msg.result.sessionId);
         }
+        if (ok && msg.result?.sessionId) {
+          const projectId = this.projectFor("session/new", p.params);
+          if (projectId) this.belongsTo(projectId, msg.result.sessionId, p.token);
+        }
         break;
       case "session/load":
       case "session/resume": {
@@ -707,16 +979,9 @@ export class AgentHub {
         }
         break;
       }
-      case "session/prompt": {
-        const s = this.sessions.get(p.params?.sessionId);
-        // A message sent mid-turn overlaps the first: busy until the last one is done.
-        if (s) {
-          s.prompts = Math.max(0, s.prompts - 1);
-          s.busy = s.prompts > 0;
-        }
-        this.announce();
+      case "session/prompt":
+        this.promptEnded(p.params?.sessionId, msg);
         break;
-      }
       case "session/set_config_option":
         if (ok && p.params?.configId !== "mode" && typeof p.params?.value === "string")
           this.opts.remember?.(agentId, p.params.configId, p.params.value);
@@ -749,6 +1014,20 @@ export class AgentHub {
 
   private askPermission(agentId: string, msg: RpcMessage): void {
     const sessionId = String(msg.params?.sessionId ?? "");
+    // The board tools we gave it ourselves don't need a question each time.
+    if (this.tokens.has(sessionId) && isBoardTool(msg.params?.toolCall)) {
+      const allow = (msg.params.options as Array<{ kind: string; optionId: string }>)?.find(
+        (o) => o.kind === "allow_once",
+      );
+      if (allow) {
+        this.running.get(agentId)?.link.send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { outcome: { outcome: "selected", optionId: allow.optionId } },
+        });
+        return;
+      }
+    }
     const perm: Permission = {
       key: this.nextId("perm"),
       agent: agentId,

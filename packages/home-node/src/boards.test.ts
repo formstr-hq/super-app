@@ -1,0 +1,103 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { BoardStore } from "./boards";
+import { createDoc, listDocs, makeProjectFolder, readDoc, writeDoc } from "./docs";
+
+const scratch = () => mkdtempSync(join(tmpdir(), "karm-boards-"));
+
+describe("BoardStore", () => {
+  it("keeps cards across restarts, in the order they were put", () => {
+    const dir = scratch();
+    const b = new BoardStore(dir);
+    const [one, two, three] = ["one", "two", "three"].map((title) => b.add("p", { title }));
+    b.move("p", three.id, "todo", 0);
+    b.move("p", one.id, "doing");
+    b.move("p", two.id, "doing", 0);
+    const titles = (s: BoardStore, col: string) =>
+      s
+        .get("p")
+        .cards.filter((c) => c.column === col)
+        .map((c) => c.title);
+    const again = new BoardStore(dir);
+    expect(titles(again, "todo")).toEqual(["three"]);
+    expect(titles(again, "doing")).toEqual(["two", "one"]);
+    expect(again.counts("p")).toEqual({ todo: 1, doing: 2, review: 0, done: 0 });
+  });
+
+  it("checks what it's given", () => {
+    const b = new BoardStore(scratch());
+    expect(() => b.add("p", { title: " " })).toThrow(/title/);
+    const card = b.add("p", { title: "x" });
+    expect(() => b.move("p", card.id, "elsewhere")).toThrow(/column/);
+    expect(() => b.move("p", "nope", "done")).toThrow(/no longer exists/);
+    expect(() => b.get("../p")).toThrow();
+  });
+
+  it("doesn't write over a damaged board", () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "p.json"), "{oops");
+    const b = new BoardStore(dir);
+    expect(() => b.add("p", { title: "x" })).toThrow(/can't be read/);
+    expect(readFileSync(join(dir, "p.json"), "utf8")).toBe("{oops");
+  });
+});
+
+describe("docs", () => {
+  it("lists the folder's markdown, not what's hidden, installed or linked in", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "secret.md"), "no");
+    const dir = scratch();
+    for (const d of ["notes", "node_modules", ".git"]) {
+      mkdirSync(join(dir, d));
+      writeFileSync(join(dir, d, "a.md"), "x");
+    }
+    writeFileSync(join(dir, "launch-plan.md"), "x");
+    writeFileSync(join(dir, "code.ts"), "x");
+    symlinkSync(join(outside, "secret.md"), join(dir, "link.md"));
+    expect(
+      listDocs(dir)
+        .map((d) => d.path)
+        .sort(),
+    ).toEqual(["launch-plan.md", "notes/a.md"]);
+    expect(listDocs(dir).find((d) => d.path === "launch-plan.md")?.title).toBe("launch plan");
+    expect(() => readDoc(dir, "link.md")).toThrow(/inside/);
+    expect(() => readDoc(dir, join(outside, "secret.md"))).toThrow(/inside/);
+    expect(() => readDoc(dir, "code.ts")).toThrow(/markdown/);
+  });
+
+  it("creates and saves, but not over a change made meanwhile", () => {
+    const dir = scratch();
+    const doc = createDoc(dir, "Launch / plan: कर्म");
+    expect(doc.path).toBe("Launch-plan-कर्म.md");
+    expect(() => createDoc(dir, "Launch / plan: कर्म")).toThrow(/already/);
+    const saved = writeDoc(dir, doc.path, "mine", doc.version);
+    writeFileSync(join(dir, doc.path), "the agent's longer text");
+    expect(() => writeDoc(dir, doc.path, "mine again", saved.version)).toThrow(/changed/);
+    expect(readDoc(dir, doc.path).text).toBe("the agent's longer text");
+  });
+
+  it("keeps new docs out of git, and still lists them", () => {
+    const repo = scratch();
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args]).toString();
+    git("init", "-q");
+    const sub = join(repo, "app");
+    mkdirSync(sub);
+    const doc = createDoc(sub, "Research");
+    expect(doc.path).toBe(".karm/Research.md");
+    expect(listDocs(sub).map((d) => d.path)).toEqual([".karm/Research.md"]);
+    expect(writeDoc(sub, doc.path, "found it", doc.version).text).toBe("found it");
+    git("add", "-A");
+    expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("never reuses a folder that's already there", () => {
+    const home = scratch();
+    expect(makeProjectFolder("../Taxes", home)).toBe(join(home, "Karm", "Taxes"));
+    expect(makeProjectFolder("Taxes", home)).toBe(join(home, "Karm", "Taxes-2"));
+  });
+});

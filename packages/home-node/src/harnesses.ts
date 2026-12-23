@@ -167,6 +167,10 @@ export function bundledClaude(): DetectedHarness | null {
   // itself, so its models (and fixes) are current. The copy inside Karm is
   // only as new as the Karm build. KARM_CLAUDE=included forces the bundled one.
   const own = process.env.KARM_CLAUDE === "included" ? null : resolveCommand("claude");
+  // Only the bundled copy (or a plain script) is started through `bun`. For
+  // anything else the stand-in must stay off the PATH: the agent's own commands
+  // inherit it, and a `bun build` there would get this binary, not Bun.
+  const needsShim = !own || /\.[cm]?js$/.test(own);
   return {
     id: "claude-code-included",
     name: own ? "Claude Code (yours)" : "Claude Code (included)",
@@ -175,7 +179,7 @@ export function bundledClaude(): DetectedHarness | null {
     path: bin,
     env: {
       CLAUDE_AGENT_ACP_IS_SINGLE_FILE_BUN: "1",
-      PATH: [shim, process.env.PATH].filter(Boolean).join(delimiter),
+      ...(needsShim ? { PATH: [shim, process.env.PATH].filter(Boolean).join(delimiter) } : {}),
       ...(own ? { CLAUDE_CODE_EXECUTABLE: own } : {}),
     },
   };

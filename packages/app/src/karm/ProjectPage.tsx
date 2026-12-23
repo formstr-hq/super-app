@@ -1,0 +1,445 @@
+import {
+  Box,
+  Button,
+  ButtonBase,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Tab,
+  Tabs,
+  Typography,
+} from "@mui/material";
+import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+
+import { useAgentName, useNewConversation } from "./AgentMenu";
+import { useAgentStore } from "./agentStore";
+import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
+import { ago } from "./ConversationList";
+import { KarmScreen } from "./KarmScreen";
+import { ActivityLabel, ProjectBoard } from "./ProjectBoard";
+import { ProjectCardDialog } from "./ProjectCardDialog";
+import { ProjectDialog } from "./ProjectDialog";
+import { DocRow, ProjectDoc, ProjectDocs, useDocs } from "./ProjectDocs";
+import { EditableText, message, Problem, Section } from "./projectParts";
+import {
+  deleteProject,
+  projectIntro,
+  readContext,
+  saveContext,
+  saveProject,
+  unkeepConversation,
+  type ContextFile,
+  type KeptConversation,
+  type Project,
+} from "./projects";
+import { ProjectsUnavailable } from "./ProjectsPage";
+
+/** What agents read first in this project: the file itself, editable here. */
+function Context({ project }: { project: Project }) {
+  const [file, setFile] = useState<ContextFile | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setFile(await readContext(project.id));
+      setProblem(null);
+    } catch (e) {
+      setProblem(message(e));
+    }
+  }, [project.id]);
+  useEffect(() => {
+    void load();
+  }, [load, project.context, project.folder]);
+
+  if (!file)
+    return (
+      <Section title="Context">
+        <Problem text={problem} />
+        {!problem && (
+          <Typography color="text.secondary" sx={{ fontSize: 14 }}>
+            Opening {project.context}…
+          </Typography>
+        )}
+      </Section>
+    );
+  // About four characters to a token.
+  const tokens = Math.max(1, Math.round(file.text.length / 4000));
+  return (
+    <>
+      <EditableText
+        title="Context"
+        mono
+        text={file.text}
+        empty="This file is empty."
+        note={`${file.path} · about ${tokens}k tokens${tokens > 20 ? ". Shorter is better: agents read all of it." : ""}`}
+        onSave={async (text) => setFile(await saveContext(project.id, text, file.version))}
+      />
+      <Button size="small" color="inherit" onClick={() => void load()} sx={{ mt: 0.5, ml: -0.5 }}>
+        Reload from the computer
+      </Button>
+    </>
+  );
+}
+
+function Kept({
+  conversation: c,
+  onOpen,
+  onRemove,
+}: {
+  conversation: KeptConversation;
+  onOpen: () => void;
+  onRemove: () => void;
+}) {
+  const agent = useAgentName(c.agent);
+  return (
+    <Box
+      sx={{ display: "flex", alignItems: "center", borderTop: 1, borderColor: "divider", gap: 0.5 }}
+    >
+      <ButtonBase
+        onClick={onOpen}
+        sx={{ flex: 1, minWidth: 0, display: "block", textAlign: "left", py: 1.25 }}
+      >
+        <Typography noWrap sx={{ fontSize: 14.5 }}>
+          {c.title}
+        </Typography>
+        <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+          {[agent, `added ${ago(c.addedAt)}`].filter(Boolean).join(" · ")}
+        </Typography>
+      </ButtonBase>
+      <IconButton
+        size="small"
+        onClick={onRemove}
+        aria-label={`Remove ${c.title} from the project`}
+        title="Remove from project"
+      >
+        <X size={15} />
+      </IconButton>
+    </Box>
+  );
+}
+
+type View = "overview" | "board" | "docs";
+
+function WaitingRow({ card, onOpen }: { card: ProjectCard; onOpen: () => void }) {
+  const activity = useCardActivity()(card);
+  return (
+    <ButtonBase
+      onClick={onOpen}
+      sx={{
+        display: "flex",
+        width: "100%",
+        textAlign: "left",
+        gap: 1.5,
+        py: 1.25,
+        borderTop: 1,
+        borderColor: "divider",
+      }}
+    >
+      <Typography sx={{ flex: 1, minWidth: 0, fontSize: 15 }}>{card.title}</Typography>
+      {activity === "asking" ? (
+        <ActivityLabel activity={activity} />
+      ) : (
+        <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+          in Review · {ago(card.updatedAt)}
+        </Typography>
+      )}
+    </ButtonBase>
+  );
+}
+
+/** What needs you first, then the board and docs in brief. */
+function Glance({
+  project,
+  cards,
+  go,
+}: {
+  project: Project;
+  cards: ProjectCard[] | null;
+  go: (to: { tab?: View; card?: string; doc?: string }) => void;
+}) {
+  const activity = useCardActivity();
+  const { docs } = useDocs(project);
+  const waiting = (cards ?? []).filter(
+    (c) => activity(c) === "asking" || (c.column === "review" && !activity(c)),
+  );
+  return (
+    <>
+      {waiting.length > 0 && (
+        <Section title="Waiting for you">
+          {waiting.map((c) => (
+            <WaitingRow key={c.id} card={c} onOpen={() => go({ tab: "board", card: c.id })} />
+          ))}
+        </Section>
+      )}
+      <Section
+        title="Board"
+        action={
+          <Button size="small" onClick={() => go({ tab: "board" })}>
+            Open board
+          </Button>
+        }
+      >
+        <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
+          {cards?.length === 0
+            ? "No cards yet. Add what needs doing, and give cards to an agent."
+            : COLUMNS.map(
+                (c) => `${c.name} ${(cards ?? []).filter((x) => x.column === c.id).length}`,
+              ).join(" · ")}
+        </Typography>
+      </Section>
+      <Section
+        title="Docs"
+        action={
+          <Button size="small" onClick={() => go({ tab: "docs" })}>
+            {docs && docs.length > 3 ? `All ${docs.length}` : "Open docs"}
+          </Button>
+        }
+      >
+        {docs?.length === 0 && (
+          <Typography sx={{ fontSize: 14, color: "text.secondary" }}>No docs yet.</Typography>
+        )}
+        {docs?.slice(0, 3).map((d) => (
+          <DocRow
+            key={d.path}
+            doc={d}
+            project={project}
+            onOpen={(doc) => go({ tab: "docs", doc })}
+          />
+        ))}
+      </Section>
+    </>
+  );
+}
+
+/** One project: an overview, its board and its docs. */
+export function ProjectPage() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const projects = useAgentStore((s) => s.projects);
+  const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const connect = useAgentStore((s) => s.connect);
+  const openConversation = useAgentStore((s) => s.openConversation);
+  const fresh = useNewConversation();
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    void connect();
+  }, [connect]);
+
+  const project = projects?.find((p) => p.id === id);
+  const [params, setParams] = useSearchParams();
+  const board = useBoard(id ?? "");
+  // In the address, so Back works and a card can be reopened.
+  const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
+    setParams({
+      ...(tab && tab !== "overview" ? { tab } : {}),
+      ...(card ? { card } : {}),
+      ...(doc ? { doc } : {}),
+    });
+  const back = (
+    <Button
+      size="small"
+      color="inherit"
+      startIcon={<ArrowLeft size={15} />}
+      onClick={() => navigate("/projects")}
+      sx={{ ml: -0.5, mb: 1 }}
+    >
+      Projects
+    </Button>
+  );
+
+  if (!projects)
+    return (
+      <KarmScreen>
+        <ProjectsUnavailable />
+      </KarmScreen>
+    );
+  if (!project)
+    return (
+      <KarmScreen>
+        {back}
+        <Typography color="text.secondary">This project no longer exists.</Typography>
+      </KarmScreen>
+    );
+
+  // A computer with an older Karm has projects but no boards or docs.
+  const older = !project.cards;
+  const asked = params.get("tab");
+  const view: View = !older && (asked === "board" || asked === "docs") ? asked : "overview";
+  const cards = board.cards ?? [];
+  const card = cards.find((c) => c.id === params.get("card"));
+  const doc = params.get("doc");
+
+  return (
+    <KarmScreen wide={view === "board"}>
+      {back}
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
+        <Typography
+          component="h1"
+          variant="h5"
+          sx={{ fontWeight: 600, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}
+        >
+          {project.name}
+        </Typography>
+        <IconButton onClick={() => setEditing(true)} aria-label="Edit project" title="Edit">
+          <Pencil size={17} />
+        </IconButton>
+        <IconButton onClick={() => setDeleting(true)} aria-label="Delete project" title="Delete">
+          <Trash2 size={17} />
+        </IconButton>
+      </Box>
+      {older ? (
+        <Typography sx={{ mt: 1, fontSize: 14, color: "text.secondary" }}>
+          The board and docs need the latest Karm on your computer.
+        </Typography>
+      ) : (
+        <Tabs
+          value={view}
+          onChange={(_, tab: View) => go({ tab })}
+          aria-label="Project"
+          sx={{ mt: 1, mb: 1, borderBottom: 1, borderColor: "divider" }}
+        >
+          <Tab value="overview" label="Overview" />
+          <Tab
+            value="board"
+            label={project.cards?.review ? `Board · ${project.cards.review} to review` : "Board"}
+          />
+          <Tab value="docs" label="Docs" />
+        </Tabs>
+      )}
+      <Problem text={problem ?? (older ? null : board.problem)} />
+
+      {view === "board" && board.cards && (
+        <ProjectBoard
+          projectId={project.id}
+          cards={cards}
+          onMove={(cardId, column, index) => void board.move(cardId, column, index)}
+          onOpen={(cardId) => go({ tab: "board", card: cardId })}
+        />
+      )}
+      {view === "docs" &&
+        (doc ? (
+          <ProjectDoc
+            key={doc}
+            project={project}
+            path={doc}
+            cards={cards}
+            onOpenCard={(cardId) => go({ tab: "board", card: cardId })}
+            onBack={() => go({ tab: "docs" })}
+          />
+        ) : (
+          <ProjectDocs project={project} onOpen={(path) => go({ tab: "docs", doc: path })} />
+        ))}
+      {view === "overview" && (
+        <>
+          {project.goal && (
+            <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>{project.goal}</Typography>
+          )}
+          {project.folder && (
+            <Typography
+              sx={{ mt: 0.5, fontSize: 13, color: "text.secondary", wordBreak: "break-all" }}
+            >
+              {project.folderLabel ?? project.folder}
+            </Typography>
+          )}
+          <Button
+            variant="contained"
+            disabled={!connected}
+            sx={{ mt: 2 }}
+            onClick={(e) =>
+              fresh.start(e.currentTarget, project.folder, () => navigate("/agent"), {
+                id: project.id,
+                name: project.name,
+                intro: projectIntro(project),
+              })
+            }
+          >
+            Work on this with an agent
+          </Button>
+          {fresh.element}
+
+          {!older && <Glance project={project} cards={board.cards} go={go} />}
+          <EditableText
+            key={project.id}
+            title="Where it stands"
+            text={project.status ?? ""}
+            empty="Write a line or two, so you and your agent can pick it up later."
+            onSave={(status) => saveProject({ id: project.id, status })}
+          />
+
+          {project.context && (older || !/\.(md|markdown)$/i.test(project.context)) && (
+            <Context project={project} />
+          )}
+
+          <Section title="Kept conversations">
+            {project.conversations.length === 0 ? (
+              <Typography color="text.secondary" sx={{ fontSize: 14 }}>
+                None. In Conversations, use “Add to project” on the ones worth keeping here.
+              </Typography>
+            ) : (
+              project.conversations.map((c) => (
+                <Kept
+                  key={c.sessionId}
+                  conversation={c}
+                  onOpen={() => {
+                    navigate("/agent");
+                    void openConversation(c.sessionId, c.cwd, c.agent);
+                  }}
+                  onRemove={() => {
+                    setProblem(null);
+                    unkeepConversation(project.id, c.sessionId).catch((e) =>
+                      setProblem(message(e)),
+                    );
+                  }}
+                />
+              ))
+            )}
+          </Section>
+        </>
+      )}
+
+      {card && (
+        <ProjectCardDialog
+          key={card.id}
+          project={project}
+          card={card}
+          onMove={(column) => board.move(card.id, column)}
+          onOpenDoc={(path) => go({ tab: "docs", doc: path })}
+          onClose={() => go({ tab: "board" })}
+        />
+      )}
+      {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
+      <Dialog open={deleting} onClose={() => setDeleting(false)}>
+        <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>
+        <DialogContent>
+          <Typography sx={{ fontSize: 14 }}>
+            The project is removed from every device. Its folder, files and conversations stay.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button color="inherit" onClick={() => setDeleting(false)}>
+            Keep it
+          </Button>
+          <Button
+            color="error"
+            variant="contained"
+            onClick={() => {
+              setDeleting(false);
+              deleteProject(project.id).then(
+                () => navigate("/projects"),
+                (e) => setProblem(message(e)),
+              );
+            }}
+          >
+            Delete
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </KarmScreen>
+  );
+}

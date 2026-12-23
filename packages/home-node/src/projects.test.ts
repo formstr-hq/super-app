@@ -1,0 +1,97 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { ProjectStore } from "./projects";
+
+let dir: string;
+let file: string;
+let store: ProjectStore;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "karm-projects-"));
+  mkdirSync(join(dir, "work", "docs"), { recursive: true });
+  writeFileSync(join(dir, "work", "docs", "CONTEXT.md"), "# Hello\n");
+  writeFileSync(join(dir, "secret.txt"), "secret");
+  file = join(dir, "projects.json");
+  store = new ProjectStore(file);
+});
+
+describe("ProjectStore", () => {
+  it("needs only a name, and keeps projects across restarts", () => {
+    const p = store.save({ name: "  Taxes 2026 " });
+    expect(p).toMatchObject({ name: "Taxes 2026", conversations: [] });
+    expect(new ProjectStore(file).list()).toEqual([p]);
+    expect(statSync(file).mode & 0o077).toBe(0);
+    expect(() => store.save({ name: " " })).toThrow(/name/);
+  });
+
+  it("changes only the fields given, and clears emptied ones", () => {
+    const p = store.save({ name: "Karm", goal: "Ship", status: "Going" });
+    store.save({ id: p.id, status: "" });
+    expect(store.list()[0]).toMatchObject({ name: "Karm", goal: "Ship" });
+    expect(store.list()[0].status).toBeUndefined();
+    expect(() => store.save({ id: "nope", name: "x" })).toThrow(/no longer exists/);
+  });
+
+  it("shows a folder in your home as ~, and accepts it that way", () => {
+    const p = store.save({ name: "Home", folder: "~" });
+    expect(p).toMatchObject({ folder: homedir(), folderLabel: "~" });
+    expect(store.save({ id: p.id, folder: dir }).folderLabel).toBe(dir);
+    expect(store.save({ id: p.id, folder: "" }).folderLabel).toBeUndefined();
+  });
+
+  it("keeps the context file inside the project's folder", () => {
+    const folder = join(dir, "work");
+    expect(() => store.save({ name: "x", folder: join(dir, "missing") })).toThrow(/no folder/);
+    expect(() => store.save({ name: "x", folder: "work" })).toThrow(/full path/);
+    expect(() => store.save({ name: "x", folder, context: "../secret.txt" })).toThrow(/inside/);
+    symlinkSync(join(dir, "secret.txt"), join(folder, "link.md"));
+    expect(() => store.save({ name: "x", folder, context: "link.md" })).toThrow(/inside/);
+    expect(() => store.save({ name: "x", context: "docs/CONTEXT.md" })).toThrow(/folder first/);
+    expect(store.list()).toEqual([]);
+    expect(store.save({ name: "x", folder, context: "docs/CONTEXT.md" }).context).toBe(
+      join("docs", "CONTEXT.md"),
+    );
+  });
+
+  it("saves the context, but not over someone else's edit", () => {
+    const path = join(dir, "work", "docs", "CONTEXT.md");
+    const p = store.save({ name: "x", folder: join(dir, "work"), context: "docs/CONTEXT.md" });
+    const open = store.readContext(p.id);
+    expect(open.text).toBe("# Hello\n");
+    const saved = store.writeContext(p.id, "# Mine\n", open.version);
+    expect(readFileSync(path, "utf8")).toBe("# Mine\n");
+    writeFileSync(path, "# The agent's longer edit\n");
+    expect(() => store.writeContext(p.id, "# Late\n", saved.version)).toThrow(/changed/);
+    expect(readFileSync(path, "utf8")).toBe("# The agent's longer edit\n");
+  });
+
+  it("holds only conversations someone added, once each", () => {
+    const p = store.save({ name: "Karm" });
+    store.keep(p.id, { sessionId: "s1", title: "Icons", agent: "claude-code" });
+    store.keep(p.id, { sessionId: "s1", title: "Icons" });
+    store.keep(p.id, { sessionId: "s2" });
+    expect(store.list()[0].conversations.map((c) => c.sessionId)).toEqual(["s2", "s1"]);
+    store.unkeep(p.id, "s2");
+    expect(store.forgetConversation("s1")).toBe(true);
+    expect(store.forgetConversation("s1")).toBe(false);
+    expect(store.list()[0].conversations).toEqual([]);
+    store.remove(p.id);
+    expect(store.list()).toEqual([]);
+  });
+
+  it("refuses to start on a damaged file instead of overwriting it", () => {
+    writeFileSync(file, "{ not json");
+    expect(() => new ProjectStore(file)).toThrow();
+    expect(readFileSync(file, "utf8")).toBe("{ not json");
+  });
+});

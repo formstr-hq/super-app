@@ -1,0 +1,137 @@
+import { Box, Button, ButtonBase, CircularProgress, Typography } from "@mui/material";
+import { ChevronRight, Plus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { useAgentStore } from "./agentStore";
+import { savedHomeNode } from "./homeNodeLink";
+import { ConnectPrompt, KarmScreen } from "./KarmScreen";
+import { ProjectDialog } from "./ProjectDialog";
+
+/** Why projects can't be shown yet, or null when they can. */
+export function ProjectsUnavailable() {
+  const status = useAgentStore((s) => s.status);
+  const problem = useAgentStore((s) => s.problem);
+  const connect = useAgentStore((s) => s.connect);
+  const name = savedHomeNode()?.name ?? "your computer";
+  if (status === "unpaired") return <ConnectPrompt />;
+  if (status === "offline")
+    return (
+      <Box sx={{ textAlign: "center", py: 6 }}>
+        <Typography color="text.secondary" sx={{ mb: 1.5 }}>
+          {problem}
+        </Typography>
+        <Button onClick={() => void connect()}>Try again</Button>
+      </Box>
+    );
+  if (status === "ready" || status === "working")
+    return (
+      <Typography color="text.secondary" sx={{ textAlign: "center", py: 6 }}>
+        Projects need the latest Karm on {name}. Update it there, then come back.
+      </Typography>
+    );
+  return (
+    <Box sx={{ textAlign: "center", py: 6 }}>
+      <CircularProgress size={24} />
+      <Typography color="text.secondary" sx={{ mt: 1.5 }}>
+        Connecting to {name}…
+      </Typography>
+    </Box>
+  );
+}
+
+/** The projects you made. Nothing gets here by itself. */
+export function ProjectsPage() {
+  const projects = useAgentStore((s) => s.projects);
+  const connect = useAgentStore((s) => s.connect);
+  const [creating, setCreating] = useState(false);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    void connect();
+  }, [connect]);
+
+  if (!projects)
+    return (
+      <KarmScreen>
+        <ProjectsUnavailable />
+      </KarmScreen>
+    );
+
+  const newButton = (
+    <Button
+      variant="contained"
+      startIcon={<Plus size={16} />}
+      onClick={() => setCreating(true)}
+      sx={{ flexShrink: 0 }}
+    >
+      New project
+    </Button>
+  );
+
+  return (
+    <KarmScreen>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2.5 }}>
+        <Typography component="h1" variant="h5" sx={{ fontWeight: 600, flex: 1 }}>
+          Projects
+        </Typography>
+        {projects.length > 0 && newButton}
+      </Box>
+      {projects.length === 0 ? (
+        <Box sx={{ textAlign: "center", py: 6 }}>
+          <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No projects yet</Typography>
+          <Typography color="text.secondary" sx={{ mb: 2.5, maxWidth: 380, mx: "auto" }}>
+            Make one for work with a goal that you’ll come back to. Conversations stay separate
+            unless you add them.
+          </Typography>
+          {newButton}
+        </Box>
+      ) : (
+        <Box sx={{ borderTop: 1, borderColor: "divider" }}>
+          {[...projects]
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .map((p) => (
+              <ButtonBase
+                key={p.id}
+                onClick={() => navigate(`/projects/${p.id}`)}
+                sx={{
+                  display: "flex",
+                  width: "100%",
+                  textAlign: "left",
+                  gap: 1,
+                  px: 1,
+                  py: 1.5,
+                  borderBottom: 1,
+                  borderColor: "divider",
+                  "&:hover": { bgcolor: "action.hover" },
+                }}
+              >
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography noWrap sx={{ fontWeight: 600 }}>
+                    {p.name}
+                  </Typography>
+                  {(p.status || p.goal) && (
+                    <Typography noWrap sx={{ fontSize: 14, color: "text.secondary" }}>
+                      {p.status || p.goal}
+                    </Typography>
+                  )}
+                </Box>
+                {!!p.cards?.review && (
+                  <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
+                    {p.cards.review} to review
+                  </Typography>
+                )}
+                <ChevronRight size={16} />
+              </ButtonBase>
+            ))}
+        </Box>
+      )}
+      {creating && (
+        <ProjectDialog
+          onClose={() => setCreating(false)}
+          onSaved={(p) => navigate(`/projects/${p.id}`)}
+        />
+      )}
+    </KarmScreen>
+  );
+}

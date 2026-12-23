@@ -1,0 +1,105 @@
+import { Box, Button, ButtonBase, Link, Typography } from "@mui/material";
+import { FolderKanban, MessagesSquare } from "lucide-react";
+import type { ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+
+import { KarmMark } from "./KarmMark";
+import { isDesktopApp } from "./platform";
+
+const DOWNLOAD_URL = "https://github.com/formstr-hq/super-app/releases";
+
+const TABS = [
+  { label: "Conversations", path: "/agent", icon: MessagesSquare },
+  { label: "Projects", path: "/projects", icon: FolderKanban },
+];
+
+/** On phones: Conversations and Projects, one tap apart. */
+export function KarmTabs() {
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  return (
+    <Box
+      component="nav"
+      aria-label="Karm"
+      sx={{
+        display: { xs: "flex", md: "none" },
+        flexShrink: 0,
+        borderTop: 1,
+        borderColor: "divider",
+        pb: "env(safe-area-inset-bottom)",
+      }}
+    >
+      {TABS.map(({ label, path, icon: Icon }) => {
+        const on = pathname.startsWith(path);
+        return (
+          <ButtonBase
+            key={path}
+            aria-current={on ? "page" : undefined}
+            onClick={() => navigate(path)}
+            sx={{
+              flex: 1,
+              flexDirection: "column",
+              gap: 0.25,
+              py: 0.75,
+              fontFamily: "inherit",
+              fontSize: 11,
+              fontWeight: on ? 600 : 400,
+              color: on ? "text.primary" : "text.secondary",
+            }}
+          >
+            <Icon size={18} />
+            {label}
+          </ButtonBase>
+        );
+      })}
+    </Box>
+  );
+}
+
+/** A scrolling page with the phone tabs under it. */
+export function KarmScreen({ children, wide }: { children: ReactNode; wide?: boolean }) {
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <Box sx={{ maxWidth: wide ? 1240 : 780, mx: "auto", px: { xs: 2, md: 3 }, py: 3 }}>
+          {children}
+        </Box>
+      </Box>
+      <KarmTabs />
+    </Box>
+  );
+}
+
+/** Shown until this device is connected to a computer. */
+export function ConnectPrompt() {
+  const navigate = useNavigate();
+  return (
+    <Box sx={{ maxWidth: 440, mx: "auto", px: 3, py: 8, textAlign: "center" }}>
+      <Box sx={{ mb: 2 }}>
+        <KarmMark />
+      </Box>
+      <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
+        Connect to your computer
+      </Typography>
+      <Typography color="text.secondary" sx={{ mb: 3 }}>
+        Your agent runs on your computer. Connect this device to use it from here.
+      </Typography>
+      <Button
+        variant="contained"
+        size="large"
+        onClick={() => navigate(isDesktopApp() ? "/devices" : "/pair")}
+      >
+        Connect to my computer
+      </Button>
+      {!isDesktopApp() && (
+        <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>
+          Karm isn’t on your computer yet?{" "}
+          <Link href={DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">
+            Download it
+          </Link>
+          , then connect this device.
+        </Typography>
+      )}
+    </Box>
+  );
+}

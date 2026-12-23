@@ -18,6 +18,7 @@ import {
   LogIn,
   Smartphone,
   Sparkles,
+  FolderKanban,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -30,7 +31,8 @@ export const SIDEBAR_WIDTH = 240;
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
 
 const NAV_ITEMS = [
-  { label: "Agent", path: "/agent", icon: Sparkles },
+  { label: "Conversations", path: "/agent", icon: Sparkles },
+  { label: "Projects", path: "/projects", icon: FolderKanban },
   { label: "Forms", path: "/forms", icon: FileText },
   { label: "Calendar", path: "/calendar", icon: Calendar },
   { label: "Kanban", path: "/kanban", icon: SquareKanban },

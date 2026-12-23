@@ -10,7 +10,7 @@ import {
 } from "@dnd-kit/core";
 import type { Column, KanbanBoard, KanbanCard } from "@formstr/kanban-sdk";
 import { Box, Card, Typography } from "@mui/material";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import { groupCardsByColumn, sortedColumns, statusFor } from "../../kanban/columns";
 import { resolveDropTarget } from "../../kanban/dndMapping";
@@ -24,6 +24,8 @@ interface BoardViewProps {
   onMoveCard: (cardId: string, targetStatus: string, targetIndex: number) => void;
   onAddCard: (column: Column) => void;
   onOpenCard: (card: KanbanCard) => void;
+  /** Replaces the line under each card (id, labels, people). */
+  renderFooter?: (card: KanbanCard) => ReactNode;
 }
 
 export function BoardView({
@@ -33,6 +35,7 @@ export function BoardView({
   onMoveCard,
   onAddCard,
   onOpenCard,
+  renderFooter,
 }: BoardViewProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
 
@@ -101,6 +104,7 @@ export function BoardView({
             readOnly={readOnly}
             onAddCard={() => onAddCard(column)}
             onOpenCard={onOpenCard}
+            renderFooter={renderFooter}
           />
         ))}
       </Box>

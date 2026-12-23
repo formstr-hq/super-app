@@ -12,7 +12,8 @@ import { useAuthStore, useSettingsStore } from "../stores";
 import { MONO_FONT } from "../theme";
 
 const NAV_ITEMS = [
-  { label: "Agent", path: "/agent" },
+  { label: "Conversations", path: "/agent" },
+  { label: "Projects", path: "/projects" },
   { label: "Forms", path: "/forms" },
   { label: "Calendar", path: "/calendar" },
   { label: "Kanban", path: "/kanban" },
@@ -24,6 +25,8 @@ const navItems = () =>
   isDesktopApp() ? [...NAV_ITEMS, { label: "Devices", path: "/devices" } as const] : NAV_ITEMS;
 
 const ROUTE_LABELS: Record<string, string> = {
+  "/agent": "Karm",
+  "/projects": "Projects",
   "/forms": "Forms",
   "/calendar": "Calendar",
   "/kanban": "Kanban",

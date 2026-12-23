@@ -95,7 +95,15 @@ export function AppShell() {
   );
 
   return (
-    <Box sx={{ display: "flex", minHeight: "100vh", bgcolor: "background.default" }}>
+    <Box
+      sx={{
+        display: "flex",
+        bgcolor: "background.default",
+        // App-like pages scroll inside themselves, so their headers and actions
+        // stay put; the window must not grow with their content.
+        ...(fullBleed ? { height: "100dvh", overflow: "hidden" } : { minHeight: "100vh" }),
+      }}
+    >
       {/* Mobile / tablet overlay sidebar */}
       {!isDesktop && (
         <Drawer
@@ -134,7 +142,7 @@ export function AppShell() {
           sx={{
             flex: 1,
             minHeight: 0,
-            overflow: fullBleed ? "hidden" : "auto",
+            overflow: "auto",
             display: fullBleed ? "flex" : "block",
             flexDirection: "column",
           }}

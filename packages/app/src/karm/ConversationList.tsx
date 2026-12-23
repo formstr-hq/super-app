@@ -17,6 +17,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import type { LiveSession, SessionSummary } from "../ai/acp/acpClient";
 
+import { AddToProject, projectNames } from "./AddToProject";
 import { useNewConversation } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 
@@ -59,6 +60,7 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
   const refresh = useAgentStore((s) => s.refreshSessions);
   const openConversation = useAgentStore((s) => s.openConversation);
   const agents = useAgentStore((s) => s.agents);
+  const projects = useAgentStore((s) => s.projects);
   const fresh = useNewConversation();
   const agentName = (id?: string) =>
     agents.length > 1 && id ? (agents.find((a) => a.id === id)?.name ?? id) : null;
@@ -183,7 +185,12 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
                 </IconButton>
               </Box>
               {shown.map((s) => {
-                const label = [liveLabel(s.live, null), agentName(s.agent)]
+                const inProjects = projectNames(projects, s.sessionId);
+                const label = [
+                  liveLabel(s.live, null),
+                  agentName(s.agent),
+                  inProjects.length > 0 && `in ${inProjects.join(", ")}`,
+                ]
                   .filter(Boolean)
                   .join(" · ");
                 const selected = s.sessionId === current;
@@ -240,6 +247,15 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
                         {ago(s.updatedAt)}
                       </Typography>
                     </Box>
+                    <AddToProject
+                      className="karm-delete"
+                      conversation={{
+                        sessionId: s.sessionId,
+                        title: s.title || "Untitled conversation",
+                        agent: s.agent,
+                        cwd: s.cwd,
+                      }}
+                    />
                     <IconButton
                       className="karm-delete"
                       size="small"

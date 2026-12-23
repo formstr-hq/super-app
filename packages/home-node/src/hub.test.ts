@@ -1,6 +1,11 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { AgentHub, type AgentLink, type HubDevice, type RpcMessage } from "./hub";
+import { ProjectStore } from "./projects";
 
 /** A scripted ACP agent: records what it receives, lets the test reply. */
 function fakeAgent(sessionCapabilities: Record<string, unknown> = { list: {} }) {
@@ -507,5 +512,47 @@ describe("AgentHub deleting", () => {
     });
     await tick();
     expect(phone.response(4)?.error?.message).toMatch(/working/);
+  });
+});
+
+describe("AgentHub projects", () => {
+  it("shares projects with every device and never sends them to an agent", async () => {
+    const agent = fakeAgent({ list: {}, delete: {} });
+    const hub = new AgentHub({
+      agents: () => [{ id: "claude", name: "Claude", start: agent.link }],
+      workFolder: () => "/work",
+      projects: new ProjectStore(join(mkdtempSync(join(tmpdir(), "karm-hub-")), "projects.json")),
+    });
+    const phone = device("Phone");
+    const laptop = device("Laptop");
+    const p = hub.attach(phone.d);
+    hub.attach(laptop.d);
+    const call = (id: number, name: string, params: object) =>
+      p.receive({ jsonrpc: "2.0", id, method: `_karm/projects/${name}`, params });
+    const seen = () => laptop.inbox.filter((m) => m.method === "_karm/projects").at(-1)?.params;
+
+    call(1, "save", { project: { name: "Karm" } });
+    const id = phone.response(1)!.result.project.id;
+    expect(seen().projects).toMatchObject([{ name: "Karm" }]);
+
+    // A conversation joins only when added, and leaves when it's deleted.
+    call(2, "keep", { id, conversation: { sessionId: "s1", title: "Icons" } });
+    expect(seen().projects[0].conversations).toHaveLength(1);
+    p.receive({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "_karm/delete_session",
+      params: { sessionId: "s1" },
+    });
+    await tick();
+    agent.say({ jsonrpc: "2.0", id: agent.last("session/delete").id, result: {} });
+    await tick();
+    expect(seen().projects[0].conversations).toHaveLength(0);
+
+    call(4, "save", { project: { name: "" } });
+    expect(phone.response(4)!.error?.message).toMatch(/name/);
+    call(5, "nonsense", {});
+    expect(phone.response(5)!.error?.code).toBe(-32601);
+    expect(agent.received.some((m) => m.method?.startsWith("_karm/"))).toBe(false);
   });
 });

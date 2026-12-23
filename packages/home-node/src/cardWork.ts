@@ -1,0 +1,323 @@
+/**
+ * Boards and docs of projects, and agents working on cards.
+ *
+ * Giving a card to an agent starts a conversation in the project's folder,
+ * with the card as its first message. The card sits in Doing while the agent
+ * works and goes to Review when its turn ends, whether it finished or has a
+ * question: either way it's waiting for the person. Only the person moves it
+ * to Done. "Ask for changes" goes back to the same conversation.
+ *
+ * The hub runs the conversations; this decides what they mean for the cards.
+ */
+import { isColumn, type BoardStore, type Card, type ColumnId } from "./boards.js";
+import type { AgentBoard } from "./boardTools.js";
+import {
+  createDoc,
+  docInfo,
+  listDocs,
+  makeProjectFolder,
+  newDocsFolder,
+  readDoc,
+  writeDoc,
+} from "./docs.js";
+import type { Project, ProjectStore } from "./projects.js";
+
+export interface Said {
+  type: "text";
+  text: string;
+}
+
+/** What card work needs from the hub. */
+export interface Conversations {
+  start(agentId: string | undefined, cwd: string | undefined, projectId: string): Promise<Started>;
+  /** Make sure a conversation is open in its agent. */
+  open(sessionId: string, agentId: string | undefined, cwd: string | undefined): Promise<void>;
+  /** Send a message without waiting for the answer; `turnEnded` hears about that. */
+  say(sessionId: string, blocks: Said[]): void;
+  busy(sessionId: string): boolean;
+  agentName(agentId: string | undefined): string;
+  /** Something changed on a project's board. */
+  boardChanged(projectId: string): void;
+  /** A project itself changed. */
+  projectsChanged(): void;
+}
+export interface Started {
+  sessionId: string;
+  agent: string;
+}
+
+type Params = Record<string, unknown>;
+
+export class CardWork {
+  /** Cards being given to an agent right now, so two taps don't start two conversations. */
+  private readonly starting = new Set<string>();
+  /** The last comment when an agent's turn began: later ones by it are its report. */
+  private readonly before = new Map<string, string | undefined>();
+
+  constructor(
+    private readonly projects: ProjectStore,
+    private readonly boards: BoardStore,
+    private readonly talk: Conversations,
+  ) {}
+
+  withCounts(p: Project): Project & { cards: Record<ColumnId, number> } {
+    return { ...p, cards: this.boards.counts(p.id) };
+  }
+
+  counts(projectId: string) {
+    return this.boards.counts(projectId);
+  }
+
+  /** `_karm/board/*` and `_karm/docs/*`, from a device. */
+  async request(method: string, params: Params): Promise<unknown> {
+    const project = this.projects.find(params.projectId);
+    const id = project.id;
+    const cardId = params.cardId;
+    const changed = (card?: Card) => {
+      this.talk.boardChanged(id);
+      return card ? { card } : {};
+    };
+    switch (method) {
+      case "_karm/board/get":
+        return this.boards.get(id);
+      case "_karm/board/add":
+        return changed(this.boards.add(id, params));
+      case "_karm/board/update":
+        return changed(this.boards.update(id, cardId, params));
+      case "_karm/board/move":
+        return changed(this.boards.move(id, cardId, params.column, params.index));
+      case "_karm/board/comment":
+        return changed(this.boards.comment(id, cardId, "person", "You", params.text));
+      case "_karm/board/link":
+        return changed(this.link(project, cardId, params.target, params.title));
+      case "_karm/board/unlink":
+        return changed(this.boards.unlink(id, cardId, params.linkId));
+      case "_karm/board/delete":
+        if (this.working(this.boards.card(id, cardId)))
+          throw new Error("An agent is working on this card. Stop it first.");
+        this.boards.removeCard(id, cardId);
+        return changed();
+      case "_karm/board/give":
+        return { card: await this.give(project, cardId, params.agent as string | undefined) };
+      case "_karm/board/reply":
+        return { card: await this.reply(project, cardId, params.text) };
+      case "_karm/docs/list":
+        return { docs: project.folder ? listDocs(project.folder) : [] };
+      case "_karm/docs/read":
+        return readDoc(this.folder(project), params.path);
+      case "_karm/docs/save":
+        return writeDoc(this.folder(project), params.path, params.text, params.version);
+      case "_karm/docs/create": {
+        let folder = project.folder;
+        if (!folder) {
+          if (typeof params.title !== "string" || !params.title.trim())
+            throw new Error("Give the doc a name.");
+          folder = makeProjectFolder(project.name);
+          this.projects.save({ id, folder });
+          this.talk.projectsChanged();
+        }
+        return createDoc(folder, params.title);
+      }
+      default:
+        throw new Error("This computer's Karm doesn't know how to do that. Update it there.");
+    }
+  }
+
+  /** The board, as an agent may use it. */
+  agentBoard(projectId: string, agentId: string): AgentBoard {
+    const project = this.projects.find(projectId);
+    const name = this.talk.agentName(agentId);
+    const open = (id: unknown) => {
+      const card = this.boards.card(projectId, id);
+      if (card.column === "done")
+        throw new Error("This card is done. The person can move it back if there's more to do.");
+      return card;
+    };
+    const changed = (card: Card) => {
+      this.talk.boardChanged(projectId);
+      return card;
+    };
+    return {
+      cards: () => this.boards.get(projectId).cards,
+      card: (id) => this.boards.card(projectId, id),
+      add: (title, description) => changed(this.boards.add(projectId, { title, description })),
+      update: (id, change) =>
+        changed(this.boards.update(projectId, open(id).id, change as Record<string, unknown>)),
+      comment: (id, text) => changed(this.boards.comment(projectId, id, "agent", name, text)),
+      move: (id, column) => {
+        if (column === "done")
+          throw new Error("Only the person moves cards to done. Move it to review instead.");
+        if (!isColumn(column)) throw new Error("Choose todo, doing or review.");
+        return changed(this.boards.move(projectId, open(id).id, column));
+      },
+      link: (id, target, title) => changed(this.link(project, open(id).id, target, title)),
+    };
+  }
+
+  /** The project whose board a conversation may use, if any. */
+  projectOf(sessionId: string): string | undefined {
+    return this.boards.projectOf(
+      sessionId,
+      this.projects.list().map((p) => p.id),
+    );
+  }
+
+  /** Let a conversation use the project's board from now on. */
+  grant(projectId: string, sessionId: string): void {
+    this.boards.grant(projectId, sessionId);
+  }
+
+  hasProject(projectId: unknown): projectId is string {
+    return this.projects.list().some((p) => p.id === projectId);
+  }
+
+  /** An agent has nothing more to do in a conversation: its card waits for the person. */
+  turnEnded(sessionId: string, end: { error?: { message: string }; stopReason?: string }): void {
+    const projectId = this.projectOf(sessionId);
+    if (!projectId) return;
+    const cards = this.boards
+      .get(projectId)
+      .cards.filter((c) => c.sessionId === sessionId && c.column === "doing");
+    for (const card of cards) {
+      const note = (text: string) => this.boards.comment(projectId, card.id, "karm", "Karm", text);
+      const agent = this.talk.agentName(card.agent);
+      if (end.error) note(`${agent} stopped: ${end.error.message}`.slice(0, 1000));
+      else if (end.stopReason === "cancelled") note(`${agent} was stopped before it finished.`);
+      else {
+        const from = card.comments.findIndex((c) => c.id === this.before.get(sessionId));
+        const reported = card.comments.slice(from + 1).some((c) => c.by === "agent");
+        if (end.stopReason && end.stopReason !== "end_turn")
+          note(`${agent} stopped early. Open the conversation to see how far it got.`);
+        else if (!reported) note(`${agent} is done for now. Its answer is in the conversation.`);
+        this.boards.move(projectId, card.id, "review");
+      }
+    }
+    this.before.delete(sessionId);
+    if (cards.length) this.talk.boardChanged(projectId);
+  }
+
+  forgetConversation(sessionId: string): void {
+    for (const p of this.projects.list())
+      try {
+        if (this.boards.forgetConversation(p.id, sessionId)) this.talk.boardChanged(p.id);
+      } catch {
+        /* a damaged board doesn't stop a conversation being deleted */
+      }
+  }
+
+  removeProject(projectId: string): void {
+    this.boards.remove(projectId);
+  }
+
+  private working(card: Card): boolean {
+    return this.starting.has(card.id) || (!!card.sessionId && this.talk.busy(card.sessionId));
+  }
+
+  private folder(project: Project): string {
+    if (!project.folder) throw new Error("This project has no folder yet.");
+    return project.folder;
+  }
+
+  private link(project: Project, cardId: unknown, target: unknown, title: unknown): Card {
+    const t = typeof target === "string" ? target.trim() : "";
+    if (!t) throw new Error("What should it link to?");
+    const name = typeof title === "string" ? title : undefined;
+    if (/^[a-z][a-z\d+.-]*:/i.test(t)) {
+      if (!/^https?:\/\//i.test(t) || !URL.canParse(t))
+        throw new Error("That address doesn't look right. Use one that starts with https://");
+      return this.boards.link(project.id, cardId, { kind: "web", target: t, title: name });
+    }
+    const doc = docInfo(this.folder(project), t);
+    return this.boards.link(project.id, cardId, {
+      kind: "doc",
+      target: doc.path,
+      title: name || doc.title,
+    });
+  }
+
+  private async give(project: Project, cardId: unknown, agentId?: string): Promise<Card> {
+    const card = this.boards.card(project.id, cardId);
+    if (this.working(card)) throw new Error("An agent is already working on this card.");
+    this.starting.add(card.id);
+    try {
+      const { sessionId, agent } = await this.talk.start(agentId, project.folder, project.id);
+      this.boards.assign(project.id, card.id, agent, sessionId);
+      const next = this.boards.move(project.id, card.id, "doing");
+      this.send(next, sessionId, [
+        { type: "text", text: cardMessage(next) },
+        { type: "text", text: cardBriefing(project, next) },
+      ]);
+      this.talk.boardChanged(project.id);
+      return next;
+    } finally {
+      this.starting.delete(card.id);
+    }
+  }
+
+  private async reply(project: Project, cardId: unknown, text: unknown): Promise<Card> {
+    const said = typeof text === "string" ? text.trim() : "";
+    if (!said) throw new Error("Write what should change first.");
+    const card = this.boards.card(project.id, cardId);
+    if (!card.sessionId) throw new Error("Give this card to an agent first.");
+    if (this.starting.has(card.id)) throw new Error("An agent is just starting on this card.");
+    await this.talk.open(card.sessionId, card.agent, project.folder);
+    this.boards.comment(project.id, card.id, "person", "You", said);
+    const next = this.boards.move(project.id, card.id, "doing");
+    this.send(next, card.sessionId, [
+      { type: "text", text: said },
+      { type: "text", text: cardBriefing(project, next) },
+    ]);
+    this.talk.boardChanged(project.id);
+    return next;
+  }
+
+  private send(card: Card, sessionId: string, blocks: Said[]): void {
+    this.before.set(sessionId, card.comments.at(-1)?.id);
+    this.talk.say(sessionId, blocks);
+  }
+}
+
+/** The card as the person's first message: what they see in the conversation. */
+function cardMessage(card: Card): string {
+  return [
+    card.title,
+    card.description,
+    card.links.length &&
+      `Linked:\n${card.links.map((l) => `- ${l.title ? `${l.title}: ` : ""}${l.target}`).join("\n")}`,
+    card.comments.some((c) => c.by === "person") &&
+      `Comments:\n${card.comments
+        .filter((c) => c.by === "person")
+        .map((c) => `- ${c.text}`)
+        .join("\n")}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+/** Where an agent's notes belong: in a repository, the folder git ignores. */
+function notesFolder(p: Project): string {
+  try {
+    const dir = p.folder && newDocsFolder(p.folder);
+    if (dir) return `the project's ${dir}/ folder (git ignores it, so notes aren't committed)`;
+  } catch {
+    /* the folder is gone or read-only; the agent will find out */
+  }
+  return "the project's folder";
+}
+
+/** What the agent also needs to know. The tag keeps it out of the chat. */
+function cardBriefing(p: Project, card: Card): string {
+  return [
+    "<karm-project>",
+    `This is a card on the board of the project "${p.name}". Card id: ${card.id}`,
+    p.goal && `What done looks like for the project: ${p.goal}`,
+    p.status && `Where it stands: ${p.status}`,
+    p.folder && p.context && `Before starting, read ${p.context} for context.`,
+    "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
+      "comment on the card in a line or two and move it to review. Put longer findings in a " +
+      `markdown file in ${notesFolder(p)} and link it to the card.`,
+    "</karm-project>",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}

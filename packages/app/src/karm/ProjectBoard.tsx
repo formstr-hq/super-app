@@ -1,0 +1,289 @@
+import type { KanbanBoard, KanbanCard } from "@formstr/kanban-sdk";
+import {
+  Box,
+  Button,
+  ButtonBase,
+  Card,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  TextField,
+  Typography,
+  useMediaQuery,
+  useTheme,
+} from "@mui/material";
+import { MessageSquare, Paperclip, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { BoardView } from "../components/kanban/BoardView";
+
+import { useAgentName } from "./AgentMenu";
+import {
+  addCard,
+  COLUMNS,
+  useCardActivity,
+  type CardActivity,
+  type ColumnId,
+  type ProjectCard,
+} from "./boards";
+import { message, Problem } from "./projectParts";
+
+/** The project's board in the shape Karm's Kanban screens draw. */
+const BOARD: KanbanBoard = {
+  id: "project",
+  pubkey: "",
+  eventId: "",
+  title: "",
+  description: "",
+  columns: COLUMNS.map((c, order) => ({ ...c, order })),
+  maintainers: [],
+  members: [],
+  noZap: true,
+  createdAt: 0,
+  isPrivate: true, // a card's status is its column's id
+  legacy: false,
+  rawTags: [],
+};
+
+const asKanban = (c: ProjectCard, rank: number): KanbanCard => ({
+  id: c.id,
+  pubkey: "",
+  authorPubkey: "",
+  rotated: false,
+  eventId: "",
+  boardCoordinate: "",
+  title: c.title,
+  description: c.description,
+  status: c.column,
+  rank,
+  attachments: [],
+  assignees: [],
+  labels: [],
+  links: [],
+  binned: false,
+  isPrivate: true,
+  createdAt: 0,
+  rawTags: [],
+});
+
+export function ActivityLabel({ activity }: { activity: CardActivity }) {
+  if (!activity) return null;
+  const asking = activity === "asking";
+  return (
+    <Typography
+      component="span"
+      sx={{ fontSize: 12, fontWeight: 600, color: asking ? "warning.main" : "success.main" }}
+    >
+      {asking ? "needs your OK" : "working now"}
+    </Typography>
+  );
+}
+
+function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActivity }) {
+  const agent = useAgentName(card.agent);
+  const said = card.comments.length;
+  if (!activity && !agent && !said && !card.links.length) return null;
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 1,
+        fontSize: 12,
+        color: "text.secondary",
+        "& > span": { display: "inline-flex", alignItems: "center", gap: 0.375 },
+      }}
+    >
+      <ActivityLabel activity={activity} />
+      {!activity && agent && <span>{agent}</span>}
+      <Box sx={{ flex: 1 }} />
+      {card.links.length > 0 && (
+        <span title="Links">
+          <Paperclip size={12} aria-label="Links" /> {card.links.length}
+        </span>
+      )}
+      {said > 0 && (
+        <span title="Comments">
+          <MessageSquare size={12} aria-label="Comments" /> {said}
+        </span>
+      )}
+    </Box>
+  );
+}
+
+function NewCardDialog({
+  projectId,
+  column,
+  onClose,
+}: {
+  projectId: string;
+  column: ColumnId;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const save = async () => {
+    setSaving(true);
+    try {
+      await addCard(projectId, { title, description, column });
+      onClose();
+    } catch (e) {
+      setProblem(message(e));
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog open onClose={onClose} fullWidth maxWidth="xs">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <DialogTitle sx={{ fontSize: 18 }}>New card</DialogTitle>
+        <DialogContent sx={{ display: "grid", gap: 2, pt: "8px !important" }}>
+          <TextField
+            label="What needs doing?"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            autoFocus
+            required
+          />
+          <TextField
+            label="Details (optional)"
+            helperText="If you give the card to an agent, this is its task."
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            multiline
+            minRows={3}
+            maxRows={12}
+          />
+          <Problem text={problem} />
+        </DialogContent>
+        <DialogActions>
+          <Button color="inherit" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="contained" disabled={!title.trim() || saving}>
+            Add card
+          </Button>
+        </DialogActions>
+      </form>
+    </Dialog>
+  );
+}
+
+/** The board: every column side by side, or one at a time on a phone. */
+export function ProjectBoard({
+  projectId,
+  cards,
+  onMove,
+  onOpen,
+}: {
+  projectId: string;
+  cards: ProjectCard[];
+  onMove: (cardId: string, column: ColumnId, index: number) => void;
+  onOpen: (cardId: string) => void;
+}) {
+  const phone = useMediaQuery(useTheme().breakpoints.down("md"));
+  const activity = useCardActivity();
+  const [adding, setAdding] = useState<ColumnId | null>(null);
+  const [column, setColumn] = useState<ColumnId>(
+    () => (["review", "doing", "todo"] as const).find((id) => has(cards, id)) ?? "todo",
+  );
+  const kanban = useMemo(() => cards.map(asKanban), [cards]);
+  const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
+  const footer = (id: string) => {
+    const card = byId.get(id);
+    return card ? <CardFooter card={card} activity={activity(card)} /> : null;
+  };
+
+  const shown = cards.filter((c) => c.column === column);
+  return (
+    <>
+      {phone ? (
+        <>
+          <Box role="tablist" aria-label="Columns" sx={{ display: "flex", gap: 0.75, my: 1.5 }}>
+            {COLUMNS.map((c) => {
+              const on = c.id === column;
+              return (
+                <ButtonBase
+                  key={c.id}
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => setColumn(c.id)}
+                  sx={{
+                    flex: 1,
+                    py: 0.875,
+                    borderRadius: 1,
+                    border: 1,
+                    borderColor: on ? "text.primary" : "divider",
+                    fontFamily: "inherit",
+                    fontSize: 13,
+                    fontWeight: on ? 600 : 400,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {c.name} {cards.filter((x) => x.column === c.id).length}
+                </ButtonBase>
+              );
+            })}
+          </Box>
+          <Box sx={{ display: "grid", gap: 1 }}>
+            {shown.map((c) => (
+              <Card key={c.id} variant="outlined" sx={{ borderRadius: 1 }}>
+                <ButtonBase
+                  onClick={() => onOpen(c.id)}
+                  sx={{ display: "block", width: "100%", textAlign: "left", p: 1.5 }}
+                >
+                  <Typography sx={{ fontSize: 15, fontWeight: 500, mb: 0.5 }}>{c.title}</Typography>
+                  {footer(c.id)}
+                </ButtonBase>
+              </Card>
+            ))}
+            {shown.length === 0 && (
+              <Typography color="text.secondary" sx={{ fontSize: 14, py: 2, textAlign: "center" }}>
+                {EMPTY[column]}
+              </Typography>
+            )}
+            <Button
+              color="inherit"
+              startIcon={<Plus size={16} />}
+              onClick={() => setAdding(column)}
+              sx={{ justifySelf: "start" }}
+            >
+              Add card
+            </Button>
+          </Box>
+        </>
+      ) : (
+        <Box sx={{ mx: -2, display: "flex", minHeight: 320 }}>
+          <BoardView
+            board={BOARD}
+            cards={kanban}
+            readOnly={false}
+            onMoveCard={(id, col, index) => onMove(id, col as ColumnId, index)}
+            onAddCard={(col) => setAdding(col.id as ColumnId)}
+            onOpenCard={(c) => onOpen(c.id)}
+            renderFooter={(c) => footer(c.id)}
+          />
+        </Box>
+      )}
+      {adding && (
+        <NewCardDialog projectId={projectId} column={adding} onClose={() => setAdding(null)} />
+      )}
+    </>
+  );
+}
+
+const has = (cards: ProjectCard[], id: ColumnId) => cards.some((c) => c.column === id);
+
+const EMPTY: Record<ColumnId, string> = {
+  todo: "Nothing to do. Add a card, and give it to an agent if you like.",
+  doing: "Nothing in progress.",
+  review: "Nothing waiting for you.",
+  done: "Nothing done yet.",
+};

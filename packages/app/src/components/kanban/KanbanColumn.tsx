@@ -4,6 +4,7 @@ import type { Column, KanbanCard } from "@formstr/kanban-sdk";
 import { Box, Button, Paper, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { Plus } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { columnAccent, type ColumnAccent } from "../../kanban/columnAccent";
 import { columnDroppableId } from "../../kanban/dndMapping";
@@ -34,6 +35,7 @@ interface KanbanColumnProps {
   readOnly: boolean;
   onAddCard: () => void;
   onOpenCard: (card: KanbanCard) => void;
+  renderFooter?: (card: KanbanCard) => ReactNode;
 }
 
 export function KanbanColumn({
@@ -42,6 +44,7 @@ export function KanbanColumn({
   readOnly,
   onAddCard,
   onOpenCard,
+  renderFooter,
 }: KanbanColumnProps) {
   const theme = useTheme();
   const { setNodeRef, isOver } = useDroppable({ id: columnDroppableId(column.id) });
@@ -132,6 +135,7 @@ export function KanbanColumn({
               card={card}
               disabled={readOnly}
               onOpen={() => onOpenCard(card)}
+              footer={renderFooter?.(card)}
             />
           ))}
         </SortableContext>
