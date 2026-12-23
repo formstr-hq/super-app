@@ -6,7 +6,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -40,6 +40,13 @@ describe("ProjectStore", () => {
     expect(store.list()[0]).toMatchObject({ name: "Karm", goal: "Ship" });
     expect(store.list()[0].status).toBeUndefined();
     expect(() => store.save({ id: "nope", name: "x" })).toThrow(/no longer exists/);
+  });
+
+  it("shows a folder in your home as ~, and accepts it that way", () => {
+    const p = store.save({ name: "Home", folder: "~" });
+    expect(p).toMatchObject({ folder: homedir(), folderLabel: "~" });
+    expect(store.save({ id: p.id, folder: dir }).folderLabel).toBe(dir);
+    expect(store.save({ id: p.id, folder: "" }).folderLabel).toBeUndefined();
   });
 
   it("keeps the context file inside the project's folder", () => {

@@ -19,6 +19,8 @@ export interface Project {
   goal?: string;
   status?: string;
   folder?: string;
+  /** The folder with your home shown as ~. */
+  folderLabel?: string;
   context?: string;
   conversations: KeptConversation[];
   createdAt: string;

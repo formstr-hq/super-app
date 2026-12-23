@@ -37,6 +37,8 @@ export interface Project {
   status?: string;
   /** Its folder on this computer. Optional: a budget is a project too. */
   folder?: string;
+  /** The folder as people write it: `~/work` rather than `/home/someone/work`. */
+  folderLabel?: string;
   /** The file agents read first, relative to the folder. */
   context?: string;
   /** Conversations someone chose to keep with the project. */
@@ -59,6 +61,14 @@ type Field = keyof typeof MAX;
 const expandHome = (p: string) =>
   p === "~" ? homedir() : /^~[\\/]/.test(p) ? join(homedir(), p.slice(2)) : p;
 
+const shortenHome = (p: string) =>
+  p === homedir() ? "~" : p.startsWith(homedir() + sep) ? `~${p.slice(homedir().length)}` : p;
+
+const labelled = (p: Project): Project => {
+  const { folderLabel: _old, ...rest } = p;
+  return p.folder ? { ...rest, folderLabel: shortenHome(p.folder) } : rest;
+};
+
 export class ProjectStore {
   private projects: Project[] = [];
 
@@ -66,7 +76,7 @@ export class ProjectStore {
     if (!existsSync(file)) return;
     // An unreadable file stops here rather than being overwritten by the next save.
     const raw = JSON.parse(readFileSync(file, "utf8")) as { projects?: Project[] };
-    this.projects = raw.projects ?? [];
+    this.projects = (raw.projects ?? []).map(labelled);
   }
 
   list(): Project[] {
@@ -77,7 +87,7 @@ export class ProjectStore {
   save(input: Record<string, unknown>): Project {
     const now = new Date().toISOString();
     const existing = input.id ? this.get(input.id) : null;
-    const next: Project = existing
+    let next: Project = existing
       ? { ...existing }
       : { id: randomUUID(), name: "", conversations: [], createdAt: now, updatedAt: now };
     for (const key of Object.keys(MAX) as Field[]) {
@@ -95,6 +105,7 @@ export class ProjectStore {
       next.context = relative(realpathSync(next.folder!), path);
     }
     next.updatedAt = now;
+    next = labelled(next);
     this.write(
       existing ? this.projects.map((p) => (p === existing ? next : p)) : [...this.projects, next],
     );

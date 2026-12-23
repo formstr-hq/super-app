@@ -10,7 +10,6 @@ import {
 import { useState } from "react";
 
 import { useAgentStore } from "./agentStore";
-import { savedHomeNode } from "./homeNodeLink";
 import { saveProject, type Project } from "./projects";
 
 /** Create a project, or change its name, goal, folder and context file. */
@@ -26,12 +25,11 @@ export function ProjectDialog({
 }) {
   const [name, setName] = useState(project?.name ?? "");
   const [goal, setGoal] = useState(project?.goal ?? "");
-  const [folder, setFolder] = useState(project?.folder ?? "");
+  const [folder, setFolder] = useState(project?.folderLabel ?? project?.folder ?? "");
   const [context, setContext] = useState(project?.context ?? "");
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
-  const computer = savedHomeNode()?.name ?? "your computer";
 
   const save = async () => {
     setSaving(true);
@@ -77,7 +75,7 @@ export function ProjectDialog({
             maxRows={4}
           />
           <TextField
-            label={`Folder on ${computer} (optional)`}
+            label="Folder on your computer (optional)"
             placeholder="~/Documents/launch"
             value={folder}
             onChange={(e) => setFolder(e.target.value)}

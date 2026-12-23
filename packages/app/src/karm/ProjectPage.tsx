@@ -306,7 +306,7 @@ export function ProjectPage() {
       )}
       {project.folder && (
         <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary", wordBreak: "break-all" }}>
-          {project.folder}
+          {project.folderLabel ?? project.folder}
         </Typography>
       )}
       <Button
