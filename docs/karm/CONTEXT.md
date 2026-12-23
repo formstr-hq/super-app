@@ -328,6 +328,12 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   while the agent works and goes to Review when its turn ends, finished or with a question. "Ask for
   changes" goes to the same conversation, reopened if needed. **Only the person moves a card to
   Done.** Permission questions wait ("needs your OK" on the card) for whoever opens the conversation.
+- **Reviews by another agent**: "Ask for a review" on a card in Doing or Review starts a new conversation
+  (any agent on the computer) with the card, its comments and your instructions, such as "test it
+  yourself" or "record a video". The card stays in Review ("being reviewed"); nothing else can start on
+  it meanwhile, and the reviewer can't move or edit it. Its comments go along with the next "Ask for changes",
+  or by themselves with "Send review to …". Recordings stay on the computer, named in the comment:
+  Karm can't play them yet.
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these
