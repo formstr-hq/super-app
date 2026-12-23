@@ -87,6 +87,8 @@ interface AgentState {
   startFresh(): Promise<void>;
   openConversation(sessionId: string, cwd?: string, agent?: string): Promise<void>;
   refreshSessions(): Promise<void>;
+  /** Delete a conversation for good. Rejects with the reason if it can't. */
+  deleteConversation(sessionId: string, agent?: string): Promise<void>;
   setOption(configId: string, value: string): Promise<void>;
   disconnect(): void;
 }
@@ -291,6 +293,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
               set({ status: "ready" });
               const { sessionId, cwd, agent } = get();
               if (!sessionId) return;
+              // Deleted on another device: nothing to reopen.
+              if (/deleted/i.test(reason)) {
+                void get().newConversation(cwd ?? undefined, agent ?? undefined);
+                return;
+              }
               // Its agent stopped (crashed, or was updated). Reopen once, which
               // restarts it; if that fails too, say so.
               if (!reopened) {
@@ -456,6 +463,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
         set({ loading: false });
         push({ kind: "note", id: uuid(), text: "Couldn't open that conversation." });
       }
+    },
+
+    async deleteConversation(sessionId, agent) {
+      if (!client) throw new Error("Not connected");
+      await client.deleteSession(sessionId, agent);
+      set((s) => ({ sessions: s.sessions?.filter((x) => x.sessionId !== sessionId) ?? null }));
+      if (get().sessionId === sessionId)
+        await get().newConversation(get().cwd ?? undefined, get().agent ?? undefined);
     },
 
     async refreshSessions() {

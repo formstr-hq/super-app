@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
 import { listen } from "@formstr/nostr-transport";
@@ -17,6 +17,7 @@ import { Pairing } from "./pairing.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
+import { trashClaudeTranscript } from "./transcripts.js";
 
 /**
  * A relay refusing a connection or dropping one must never take the home node
@@ -135,6 +136,10 @@ function main(): void {
       ...cfg.raw.agentDefaults?.[id],
     }),
     remember: (id, configId, value) => rememberAgentDefault(cfg, id, configId, value),
+    // Claude Code's adapter can't delete; its transcripts go to Karm's trash.
+    deleteTranscript: async (id, sessionId) =>
+      id.startsWith("claude-code") &&
+      trashClaudeTranscript(sessionId, join(dirname(cfg.path), "deleted-conversations")),
   });
   listener.onConnection((duplex: NostrDuplex) => {
     const npub = nip19.npubEncode(duplex.peer);

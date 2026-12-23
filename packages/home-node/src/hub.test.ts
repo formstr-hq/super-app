@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { AgentHub, type AgentLink, type HubDevice, type RpcMessage } from "./hub";
 
 /** A scripted ACP agent: records what it receives, lets the test reply. */
-function fakeAgent() {
+function fakeAgent(sessionCapabilities: Record<string, unknown> = { list: {} }) {
   const received: RpcMessage[] = [];
   let toHub: (m: RpcMessage) => void = () => {};
   let exit: () => void = () => {};
@@ -23,7 +23,7 @@ function fakeAgent() {
               result: {
                 protocolVersion: 1,
                 ok: true,
-                agentCapabilities: { sessionCapabilities: { list: {} } },
+                agentCapabilities: { sessionCapabilities },
               },
             }),
           );
@@ -408,5 +408,82 @@ describe("AgentHub defaults", () => {
       agent.say({ jsonrpc: "2.0", id: agent.last("session/set_config_option").id, result: {} });
     }
     expect(remembered).toEqual(["oc.model=big"]);
+  });
+});
+
+describe("AgentHub deleting", () => {
+  it("uses the agent's session/delete when it has one, and tells other viewers", async () => {
+    const agent = fakeAgent({ list: {}, close: {}, delete: {} });
+    const hub = new AgentHub({
+      agents: () => [{ id: "oc", name: "opencode", start: agent.link }],
+      workFolder: () => "/work",
+    });
+    const phone = device("Phone");
+    const laptop = device("Laptop");
+    const p = hub.attach(phone.d);
+    const l = hub.attach(laptop.d);
+    await tick();
+    await open(agent, l, 1);
+    p.receive({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "_karm/delete_session",
+      params: { sessionId: "s1" },
+    });
+    await tick();
+    expect(laptop.inbox.find((m) => m.method === "_karm/session_ended")?.params.reason).toMatch(
+      /deleted/,
+    );
+    // Closed first (it was open), then deleted.
+    const close = agent.last("session/close");
+    agent.say({ jsonrpc: "2.0", id: close.id, result: {} });
+    await tick();
+    const del = agent.last("session/delete");
+    expect(del.params).toEqual({ sessionId: "s1" });
+    agent.say({ jsonrpc: "2.0", id: del.id, result: {} });
+    await tick();
+    expect(phone.response(7)?.result).toEqual({});
+  });
+
+  it("falls back to removing the transcript, and refuses while working", async () => {
+    const agent = fakeAgent();
+    const removed: string[] = [];
+    const hub = new AgentHub({
+      agents: () => [{ id: "claude-code", name: "Claude", start: agent.link }],
+      workFolder: () => "/work",
+      deleteTranscript: async (_a, sid) => {
+        removed.push(sid);
+        return true;
+      },
+    });
+    const phone = device("Phone");
+    const p = hub.attach(phone.d);
+    await tick();
+    p.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "_karm/delete_session",
+      params: { sessionId: "old" },
+    });
+    await tick();
+    await tick();
+    expect(removed).toEqual(["old"]);
+    expect(phone.response(1)?.result).toEqual({});
+
+    await open(agent, p, 2, "busy1");
+    p.receive({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId: "busy1", prompt: [] },
+    });
+    p.receive({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "_karm/delete_session",
+      params: { sessionId: "busy1" },
+    });
+    await tick();
+    expect(phone.response(4)?.error?.message).toMatch(/working/);
   });
 });

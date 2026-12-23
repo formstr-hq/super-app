@@ -147,6 +147,11 @@ export interface HubOptions {
   defaults?(agentId: string): Record<string, string>;
   /** A device changed a choice: remember it as the agent's default. */
   remember?(agentId: string, configId: string, value: string): void;
+  /**
+   * Delete a conversation of an agent that can't do it itself (Claude Code's
+   * adapter: the hub removes its transcript file). Resolves false if unknown.
+   */
+  deleteTranscript?(agentId: string, sessionId: string): Promise<boolean>;
   log?: (line: string) => void;
 }
 
@@ -330,6 +335,16 @@ export class AgentHub {
     const method = msg.method!;
     if (method === "initialize") return this.initialize(client, msg.id!);
     if (method === "session/list") return this.list(client, msg.id!, msg.params);
+    if (method === "_karm/delete_session")
+      return void this.deleteSession(client, msg.params).then(
+        () => client.device.send({ jsonrpc: "2.0", id: msg.id, result: {} }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
 
     const params = this.withWorkFolder(msg.params);
     const agentId = this.agentFor(params);
@@ -376,6 +391,56 @@ export class AgentHub {
     const id = this.nextId("d");
     this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params });
     run.link.send({ jsonrpc: "2.0", id, method, params });
+  }
+
+  /**
+   * Delete a conversation for good: with the agent's own session/delete when
+   * it has one, else (Claude Code) by removing its transcript. Not while it's
+   * working; anyone viewing it is told it ended.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async deleteSession(client: Client, params: any): Promise<void> {
+    const sessionId = String(params?.sessionId ?? "");
+    if (!sessionId) throw new Error("which conversation?");
+    const agentId =
+      this.sessions.get(sessionId)?.agent ??
+      this.knownOwner.get(sessionId) ??
+      (params?._meta?.karm?.agent as string | undefined) ??
+      this.defaultAgent()?.id;
+    if (!agentId) throw new Error("no agent");
+    const live = this.sessions.get(sessionId);
+    if (live?.busy) throw new Error("It's working right now. Stop it first.");
+
+    // Tell anyone viewing it, then close it in the agent.
+    for (const c of this.clients.values())
+      if (c.session === sessionId) {
+        c.session = null;
+        if (c !== client)
+          c.device.send({
+            jsonrpc: "2.0",
+            method: "_karm/session_ended",
+            params: { sessionId, agent: agentId, reason: "This conversation was deleted" },
+          });
+      }
+    for (const [key, perm] of this.permissions)
+      if (perm.sessionId === sessionId) this.permissions.delete(key);
+    const run = this.ensure(agentId);
+    const init = run ? await run.ready : null;
+    const caps = init?.result?.agentCapabilities?.sessionCapabilities ?? {};
+    if (live && run && caps.close) await this.ask(agentId, "session/close", { sessionId });
+    if (live) {
+      clearTimeout(live.idleTimer);
+      this.sessions.delete(sessionId);
+    }
+
+    if (caps.delete) {
+      const answer = await this.ask(agentId, "session/delete", { sessionId });
+      if (answer.error) throw new Error(answer.error.message);
+    } else if (!(await this.opts.deleteTranscript?.(agentId, sessionId))) {
+      throw new Error(`${this.spec(agentId)?.name ?? "This agent"} can't delete conversations`);
+    }
+    this.knownOwner.delete(sessionId);
+    this.announce();
   }
 
   /** Which agent a request is for: the conversation's, the one asked for, or the default. */

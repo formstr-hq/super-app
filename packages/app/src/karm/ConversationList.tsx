@@ -1,6 +1,10 @@
 import {
   Box,
   Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Drawer,
   IconButton,
   InputAdornment,
@@ -8,7 +12,7 @@ import {
   Typography,
   useMediaQuery,
 } from "@mui/material";
-import { Folder, Plus, Search, X } from "lucide-react";
+import { Folder, Plus, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import type { LiveSession, SessionSummary } from "../ai/acp/acpClient";
@@ -85,6 +89,20 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
       }))
       .sort((a, b) => Number(b.active) - Number(a.active) || b.latest.localeCompare(a.latest));
   }, [sessions, live, query]);
+
+  const deleteConversation = useAgentStore((s) => s.deleteConversation);
+  const [deleting, setDeleting] = useState<SessionSummary | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    try {
+      await deleteConversation(deleting.sessionId, deleting.agent);
+      setDeleting(null);
+      setDeleteError(null);
+    } catch (e) {
+      setDeleteError((e as Error)?.message ?? "Couldn't delete it.");
+    }
+  };
 
   const pick = (s: SessionSummary) => {
     onClose();
@@ -172,46 +190,66 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
                 return (
                   <Box
                     key={s.sessionId}
-                    component="button"
-                    onClick={() => pick(s)}
                     sx={{
-                      all: "unset",
-                      boxSizing: "border-box",
-                      cursor: "pointer",
                       display: "flex",
-                      alignItems: "baseline",
-                      gap: 1,
-                      width: "100%",
-                      px: 2,
-                      pl: 4.5,
-                      py: 0.9,
+                      alignItems: "center",
                       bgcolor: selected ? "action.selected" : "transparent",
                       "&:hover": { bgcolor: "action.hover" },
+                      "& .karm-delete": { opacity: { xs: 0.6, md: 0 } },
+                      "&:hover .karm-delete, & .karm-delete:focus-visible": { opacity: 1 },
                     }}
                   >
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Typography noWrap sx={{ fontSize: 14 }}>
-                        {s.title || "Untitled conversation"}
-                      </Typography>
-                      {label && (
-                        <Typography
-                          sx={{
-                            fontSize: 12,
-                            fontWeight: 600,
-                            color: s.live?.waiting
-                              ? "warning.main"
-                              : s.live?.busy
-                                ? "success.main"
-                                : "text.secondary",
-                          }}
-                        >
-                          {label}
+                    <Box
+                      component="button"
+                      onClick={() => pick(s)}
+                      sx={{
+                        all: "unset",
+                        boxSizing: "border-box",
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "baseline",
+                        gap: 1,
+                        flex: 1,
+                        minWidth: 0,
+                        pl: 4.5,
+                        pr: 0.5,
+                        py: 0.9,
+                      }}
+                    >
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Typography noWrap sx={{ fontSize: 14 }}>
+                          {s.title || "Untitled conversation"}
                         </Typography>
-                      )}
+                        {label && (
+                          <Typography
+                            sx={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: s.live?.waiting
+                                ? "warning.main"
+                                : s.live?.busy
+                                  ? "success.main"
+                                  : "text.secondary",
+                            }}
+                          >
+                            {label}
+                          </Typography>
+                        )}
+                      </Box>
+                      <Typography sx={{ fontSize: 12, color: "text.secondary", flexShrink: 0 }}>
+                        {ago(s.updatedAt)}
+                      </Typography>
                     </Box>
-                    <Typography sx={{ fontSize: 12, color: "text.secondary", flexShrink: 0 }}>
-                      {ago(s.updatedAt)}
-                    </Typography>
+                    <IconButton
+                      className="karm-delete"
+                      size="small"
+                      aria-label={`Delete ${s.title || "conversation"}`}
+                      title="Delete"
+                      onClick={() => setDeleting(s)}
+                      sx={{ mr: 1 }}
+                    >
+                      <Trash2 size={14} />
+                    </IconButton>
                   </Box>
                 );
               })}
@@ -229,6 +267,39 @@ export function ConversationList({ open, onClose }: { open: boolean; onClose: ()
         })}
       </Box>
       {fresh.element}
+      <Dialog
+        open={!!deleting}
+        onClose={() => {
+          setDeleting(null);
+          setDeleteError(null);
+        }}
+      >
+        <DialogTitle sx={{ fontSize: 17 }}>Delete this conversation?</DialogTitle>
+        <DialogContent>
+          <Typography sx={{ fontSize: 14 }}>
+            “{deleting?.title || "Untitled conversation"}” will be removed from every device.
+          </Typography>
+          {deleteError && (
+            <Typography sx={{ fontSize: 13.5, color: "error.main", mt: 1 }}>
+              {deleteError}
+            </Typography>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button
+            color="inherit"
+            onClick={() => {
+              setDeleting(null);
+              setDeleteError(null);
+            }}
+          >
+            Keep it
+          </Button>
+          <Button color="error" variant="contained" onClick={() => void confirmDelete()}>
+            Delete
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Drawer>
   );
 }

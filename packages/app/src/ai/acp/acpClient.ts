@@ -310,6 +310,15 @@ export class AcpClient {
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
   }
 
+  /** Delete a conversation for good (through the Karm home node). */
+  async deleteSession(sessionId: string, agent?: string): Promise<void> {
+    await this.peer.request("_karm/delete_session", {
+      sessionId,
+      ...(agent ? { _meta: { karm: { agent } } } : {}),
+    });
+    if (this.sessionId === sessionId) this.sessionId = null;
+  }
+
   /** Change one of the agent's choices (model, mode, …) for this conversation. */
   async setConfigOption(configId: string, value: string): Promise<ConfigOption[]> {
     if (!this.sessionId) throw new Error("no conversation open");

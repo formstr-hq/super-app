@@ -254,6 +254,12 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   carry over). The old dashboard `model` counts as opencode's model. Verified 23 Dec: opencode
   conversation opens on the founder's default (`ollama-cloud/deepseek-v4.1-flash:1214`) and
   answers in ~3 s.
+- **Deleting conversations** (list → bin icon → confirm): `_karm/delete_session` to the hub, which
+  refuses while the agent is working, tells every device viewing it ("This conversation was
+  deleted"; they start a new one), closes it, then uses ACP `session/delete` when the agent has it
+  (opencode) or moves Claude Code's transcript to `<app data>/deleted-conversations/<folder>/`
+  (recoverable by moving it back to `~/.claude/projects/<folder>/`). Verified 23 Dec in the dev app
+  (Claude and opencode; gone after reload).
 - **Gotcha, 23 Dec:** opencode's `session/new` hung forever on the founder's machine because all
   128 inotify instances were in use (it waits on a config-folder watcher). Not a Karm bug; fix is
   `sysctl fs.inotify.max_user_instances=1024`. The app now shows "Starting opencode…" and explains
