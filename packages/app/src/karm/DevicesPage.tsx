@@ -8,14 +8,19 @@ import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
+import { formatNpub, npubToHex } from "../lib/npub";
+import { useProfileName } from "../lib/profileCache";
+import { useAuthStore } from "../stores";
 
 import {
   adminApi,
   adminApiRaw,
   connectToOwnNode,
   type NodeStatus,
+  type OwnerResult,
   type PairStatus,
 } from "./desktopNode";
+import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp, webPairLink } from "./platform";
 
 function Row({
@@ -77,7 +82,19 @@ export function DevicesPage() {
   const [folder, setFolder] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [ownerDialog, setOwnerDialog] = useState<"set" | "change" | null>(null);
+  const [ownerBusy, setOwnerBusy] = useState(false);
+  const [ownerError, setOwnerError] = useState<string | null>(null);
   const me = getTransportNpub();
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const profile = useAuthStore((s) => s.profile);
+  const openAuthModal = useAuthStore((s) => s.openAuthModal);
+  const ownerHex = status?.owner ? npubToHex(status.owner) : null;
+  const ownerName = useProfileName(ownerHex);
+  const pendingHex = status?.ownerPending?.npub ? npubToHex(status.ownerPending.npub) : null;
+  const pendingOwnerName = useProfileName(pendingHex);
+  const accountName =
+    profile?.displayName || profile?.name || (pubkey ? formatNpub(pubkey) : "this account");
 
   const refresh = useCallback(async () => {
     try {
@@ -152,6 +169,48 @@ export function DevicesPage() {
     void refresh();
   };
 
+  /** Sign with the active account, then ask the node to record it as owner. */
+  const requestOwner = async () => {
+    if (!status || !pubkey) return;
+    setOwnerBusy(true);
+    setOwnerError(null);
+    try {
+      const event = await signOwnerRequest(status.node.npub);
+      const result = await adminApiRaw<OwnerResult>("/api/owner", { event });
+      if (!result.ok) {
+        setOwnerError(result.error ?? "Couldn't set the owner.");
+        return;
+      }
+      // A change was already confirmed in the dialog on this computer.
+      if (result.needsConfirmation) {
+        const confirmed = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept: true });
+        if (!confirmed.ok) {
+          setOwnerError(confirmed.error ?? "Couldn't confirm the owner change.");
+          return;
+        }
+      }
+      await refresh();
+    } catch (e) {
+      setOwnerError(e instanceof Error ? e.message : "Couldn't set the owner.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
+
+  const confirmPendingOwner = async (accept: boolean) => {
+    setOwnerBusy(true);
+    setOwnerError(null);
+    try {
+      const result = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept });
+      if (!result.ok) setOwnerError(result.error ?? "Couldn't confirm the owner change.");
+      await refresh();
+    } catch (e) {
+      setOwnerError(e instanceof Error ? e.message : "Couldn't confirm the owner change.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
+
   if (!isDesktopApp())
     return (
       <Box sx={{ maxWidth: 520, mx: "auto", py: 8, textAlign: "center" }}>
@@ -188,6 +247,40 @@ export function DevicesPage() {
         title="Karm is running"
         text={status ? `${status.node.name} is ready.` : "Starting…"}
       />
+      <Row
+        ok={!!status?.owner}
+        title={status?.owner ? `Owner: ${ownerName}` : "No owner yet"}
+        text={
+          status?.owner
+            ? ownerHex && ownerHex === pubkey
+              ? "This account owns this computer."
+              : `Owned by ${formatNpub(ownerHex ?? "")}. Sign in as this account to manage it.`
+            : "Sign in and set the account that owns this computer."
+        }
+        action={
+          status &&
+          (pubkey ? (
+            ownerHex !== pubkey && (
+              <Button
+                disabled={ownerBusy}
+                onClick={() => {
+                  setOwnerError(null);
+                  setOwnerDialog(status.owner ? "change" : "set");
+                }}
+              >
+                {status.owner ? "Change owner" : "Set owner"}
+              </Button>
+            )
+          ) : (
+            <Button onClick={() => openAuthModal("login")}>Sign in</Button>
+          ))
+        }
+      />
+      {ownerError && (
+        <Typography role="alert" sx={{ pl: 7, py: 1, color: "error.main", fontSize: 13.5 }}>
+          {ownerError}
+        </Typography>
+      )}
       <Row
         ok={!!agent}
         title={agent ? `Your agent: ${agent.name}` : "No agent found"}
@@ -430,6 +523,101 @@ export function DevicesPage() {
           )}
         </Box>
       ))}
+
+      <Dialog
+        open={!!ownerDialog}
+        onClose={() => !ownerBusy && setOwnerDialog(null)}
+        PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
+      >
+        {ownerDialog && (
+          <>
+            <Typography variant="overline" color="text.secondary">
+              {ownerDialog === "change" ? "Change owner" : "Set owner"}
+            </Typography>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {accountName}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              {ownerDialog === "change"
+                ? `Make ${accountName} the owner of this computer instead of ${ownerName}? `
+                : `Make ${accountName} the owner of this computer? `}
+              Only the owner will be able to approve owner-only actions later.
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+              Karm will ask this account to sign the request.
+            </Typography>
+            <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="inherit"
+                sx={{ flex: 1 }}
+                disabled={ownerBusy}
+                onClick={() => setOwnerDialog(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                sx={{ flex: 1.4 }}
+                disabled={ownerBusy}
+                onClick={() => {
+                  setOwnerDialog(null);
+                  void requestOwner();
+                }}
+              >
+                {ownerDialog === "change" ? "Change owner" : "Set owner"}
+              </Button>
+            </Box>
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={!!status?.ownerPending}
+        PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
+      >
+        {status?.ownerPending && (
+          <>
+            <Typography variant="overline" color="text.secondary">
+              Confirm new owner
+            </Typography>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {pendingOwnerName}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              This account signed a request to own this computer
+              {ownerName ? ` instead of ${ownerName}` : ""}. Only confirm if you made this change on
+              this computer.
+            </Typography>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: "block", mt: 1, wordBreak: "break-all" }}
+            >
+              {status.ownerPending.npub}
+            </Typography>
+            <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="inherit"
+                sx={{ flex: 1 }}
+                disabled={ownerBusy}
+                onClick={() => void confirmPendingOwner(false)}
+              >
+                Keep current owner
+              </Button>
+              <Button
+                variant="contained"
+                sx={{ flex: 1.4 }}
+                disabled={ownerBusy}
+                onClick={() => void confirmPendingOwner(true)}
+              >
+                Yes, change owner
+              </Button>
+            </Box>
+          </>
+        )}
+      </Dialog>
 
       <Dialog open={!!pair?.pending} PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}>
         {pair?.pending && (

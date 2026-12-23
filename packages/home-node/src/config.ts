@@ -26,6 +26,11 @@ export interface HomeNodeConfig {
   /** Allowed edge devices, as npubs. Only these may open a session. */
   whitelist: string[];
   /**
+   * The account that owns this computer, as a public key only (npub or hex).
+   * Set through the admin API with a request signed by that account.
+   */
+  owner?: string;
+  /**
    * The ACP harness to expose. OPTIONAL — if omitted, the daemon auto-detects
    * installed harnesses (opencode, Claude Code, Gemini) on PATH (zero-click).
    */
@@ -87,6 +92,8 @@ export interface ResolvedConfig {
   secretKey: Uint8Array;
   relays: string[];
   whitelist: Set<string>; // hex pubkeys
+  /** The owner account as a hex public key, or null until one is set. */
+  owner?: string | null;
   /** The harness actually spawned per session (the default). */
   harness: HarnessConfig;
   /** All ACPs this node exposes (auto-detected + configured), for the dashboard. */
@@ -116,6 +123,15 @@ function decodeNsec(nsec: string): Uint8Array {
 function decodeNpub(npub: string): string {
   const { type, data } = nip19.decode(npub);
   if (type !== "npub") throw new Error(`whitelist entry is not an npub: ${npub}`);
+  return data as string;
+}
+
+/** Accept a public key as npub or 64-char hex; returns lowercase hex. */
+export function decodePublicKey(value: string): string {
+  const trimmed = value.trim();
+  if (/^[0-9a-f]{64}$/i.test(trimmed)) return trimmed.toLowerCase();
+  const { type, data } = nip19.decode(trimmed);
+  if (type !== "npub") throw new Error("expected a public key (npub or hex)");
   return data as string;
 }
 
@@ -191,6 +207,7 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
     secretKey: decodeNsec(raw.nsec),
     relays: raw.relays,
     whitelist: new Set((raw.whitelist ?? []).map(decodeNpub)),
+    owner: raw.owner ? decodePublicKey(raw.owner) : null,
     harness,
     exposed,
     harnessAuto,
@@ -288,6 +305,19 @@ export function updateWhitelist(
     }
   }
   cfg.raw.whitelist = [...npubs];
+  writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
+  return hex;
+}
+
+/**
+ * Set the home node's owner, public key only, and persist it. Does not touch
+ * the device allowlist: already-paired devices keep working.
+ */
+export function updateOwner(cfg: ResolvedConfig, pubkey: string): string {
+  const hex = decodePublicKey(pubkey);
+  const npub = nip19.npubEncode(hex);
+  cfg.owner = hex;
+  cfg.raw.owner = npub;
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
   return hex;
 }

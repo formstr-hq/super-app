@@ -35,8 +35,21 @@ export interface NodeStatus {
     }>;
     configPath?: string;
   };
+  /** The account that owns this computer, as an npub, or null. */
+  owner?: string | null;
+  /** A different account waiting for confirmation on this computer. */
+  ownerPending?: { npub: string; requestedAt: number } | null;
   devices: Array<{ npub: string; name?: string; platform?: string; addedAt?: string }>;
   sessions: Array<{ id: string; status: string; peerNpub: string }>;
+}
+
+export interface OwnerResult {
+  ok: boolean;
+  error?: string;
+  owner?: string | null;
+  pending?: { npub: string; requestedAt: number } | null;
+  changed?: boolean;
+  needsConfirmation?: boolean;
 }
 
 export interface PairStatus {
@@ -65,18 +78,18 @@ export async function adminApi<T>(path: string, body?: unknown): Promise<T> {
 }
 
 /** Like adminApi, but returns the JSON body even for errors (e.g. `{ ok: false, error }`). */
-export async function adminApiRaw(
+export async function adminApiRaw<T extends { ok: boolean; error?: string } = OwnerResult>(
   path: string,
   body?: unknown,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<T> {
   const node = await homeNodeInfo();
-  if (!node) return { ok: false, error: "No home node on this computer" };
+  if (!node) return { ok: false, error: "No home node on this computer" } as T;
   const res = await fetch(node.adminUrl + path, {
     method: body === undefined ? "GET" : "POST",
     headers: { authorization: `Bearer ${node.adminToken}`, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return (await res.json().catch(() => ({ ok: false }))) as { ok: boolean; error?: string };
+  return (await res.json().catch(() => ({ ok: false }))) as T;
 }
 
 /**

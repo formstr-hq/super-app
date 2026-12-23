@@ -25,6 +25,7 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
      "nsec": "nsec1...", // this home node's identity
      "relays": ["wss://relay.damus.io", "wss://nos.lol"],
      "whitelist": ["npub1phone...", "npub1laptop..."], // your edge devices
+     "owner": "npub1yourownaccount...", // public key of the account that owns this node
      "cwd": "/home/you/projects/your-repo", // where the agent works
      "privacy": "nip44",
      "admin": { "port": 4577, "host": "yggdrasil" }
@@ -35,6 +36,11 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
      the super-app). Keep it secret.
    - `whitelist`: the npub of **each** edge device that may connect. Nothing else
      can open a session.
+   - `owner` (optional): the public key of the account that owns this computer,
+     stored as an npub or hex public key only. Set it from the desktop app's
+     Devices screen; the admin API accepts only a request signed by the account.
+     Changing an existing owner must be confirmed on the computer. Setting an
+     owner never changes the device allowlist, so paired devices keep working.
    - **`harness` is optional.** If omitted, the daemon **auto-detects** installed
      ACP agents on `PATH` (opencode → `opencode acp`, Claude Code →
      `claude-code-acp`, Gemini → `gemini --experimental-acp`) and exposes them

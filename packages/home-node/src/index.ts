@@ -16,6 +16,7 @@ import { extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
+import { Owner } from "./owner.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
@@ -162,6 +163,7 @@ function main(): void {
     connectDevice(duplex, hub, state, name);
   });
 
+  const owner = new Owner({ cfg, nodePubkey: myPubkey, state });
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
   const stopPairing = pairing.start();
   const admin = startAdminServer({
@@ -169,6 +171,7 @@ function main(): void {
     state,
     myPubkey,
     relayStatus,
+    owner,
     mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
   });
