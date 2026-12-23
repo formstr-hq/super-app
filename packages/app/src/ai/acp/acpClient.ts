@@ -116,6 +116,8 @@ export interface AcpEvents {
   onLive?(sessions: LiveSession[]): void;
   /** The agent behind this conversation stopped (the home node can restart it). */
   onSessionEnded?(reason: string): void;
+  /** The projects on the home node changed. */
+  onProjects?(projects: unknown[]): void;
   /** Another device answered a permission question first. */
   onPermissionResolved?(info: { toolCallId?: string; optionId: string | null; by: string }): void;
   onThoughtChunk?(text: string): void;
@@ -159,6 +161,8 @@ export class AcpClient {
         "session/update": (params) => this.onSessionUpdate(params),
         "_karm/live": (params) =>
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
+        "_karm/projects": (params) =>
+          this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
         "_karm/session_ended": (params) => {
           if (params.sessionId === this.sessionId)
             this.events.onSessionEnded?.(String(params.reason ?? "The agent stopped"));
@@ -337,12 +341,20 @@ export class AcpClient {
     return res?.configOptions ?? [];
   }
 
-  /** Send a user turn; resolves with the stop reason when the turn ends. */
-  async prompt(text: string): Promise<StopReason> {
+  /** Ask the Karm home node itself (`_karm/…`), not the agent. */
+  karm<T>(method: string, params: RpcParams = {}): Promise<T> {
+    return this.peer.request<T>(`_karm/${method}`, params);
+  }
+
+  /**
+   * Send a user turn; resolves with the stop reason when the turn ends.
+   * `extra` goes to the agent as a second block (e.g. what the project is).
+   */
+  async prompt(text: string, extra?: string): Promise<StopReason> {
     if (!this.sessionId) throw new Error("call connect() first");
     const res = await this.peer.request<{ stopReason: StopReason }>("session/prompt", {
       sessionId: this.sessionId,
-      prompt: [{ type: "text", text }],
+      prompt: [{ type: "text", text }, ...(extra ? [{ type: "text", text: extra }] : [])],
     });
     return res.stopReason;
   }

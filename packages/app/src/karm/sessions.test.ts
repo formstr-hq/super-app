@@ -6,6 +6,7 @@ import { JsonRpcPeer, type RpcParams } from "../ai/acp/jsonrpc";
 
 import { isBookkeeping } from "./agentStore";
 import { routeKind } from "./connectionStats";
+import { projectIntro } from "./projects";
 
 function duplexPair() {
   const a2b = new TransformStream<Uint8Array, Uint8Array>();
@@ -127,5 +128,24 @@ describe("transcript bookkeeping", () => {
     expect(isBookkeeping("<command-name>/clear</command-name>")).toBe(true);
     expect(isBookkeeping("<system-reminder>x</system-reminder>")).toBe(true);
     expect(isBookkeeping("Fix the <Button> in the header")).toBe(false);
+  });
+});
+
+describe("projectIntro", () => {
+  const base = { id: "p", conversations: [], createdAt: "", updatedAt: "" };
+
+  it("tells the agent about the project, and never shows as something you said", () => {
+    const intro = projectIntro({
+      ...base,
+      name: "Karm",
+      goal: "Ship it",
+      folder: "/w",
+      context: "CONTEXT.md",
+    });
+    expect(intro).toContain('"Karm"');
+    expect(intro).toContain("Ship it");
+    expect(intro).toContain("read CONTEXT.md");
+    expect(isBookkeeping(intro)).toBe(true);
+    expect(projectIntro({ ...base, name: "Taxes" })).not.toMatch(/undefined|read/);
   });
 });

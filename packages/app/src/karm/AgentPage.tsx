@@ -24,6 +24,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { AddToProject, projectNames } from "./AddToProject";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { useAgentStore, type AgentItem } from "./agentStore";
 import { ConnectionDetails } from "./ConnectionDetails";
@@ -31,6 +32,7 @@ import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
 import { ConversationList, folderName } from "./ConversationList";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmMark } from "./KarmMark";
+import { ConnectPrompt, KarmTabs } from "./KarmScreen";
 import { Markdown } from "./Markdown";
 import { OptionPicker } from "./OptionPicker";
 import { isDesktopApp } from "./platform";
@@ -500,7 +502,10 @@ export function AgentPage() {
   const sessionId = useAgentStore((s) => s.sessionId);
   const cwd = useAgentStore((s) => s.cwd);
   const starting = useAgentStore((s) => s.starting);
-  const agentName = useAgentName(useAgentStore((s) => s.agent));
+  const about = useAgentStore((s) => s.about);
+  const projects = useAgentStore((s) => s.projects);
+  const agentId = useAgentStore((s) => s.agent);
+  const agentName = useAgentName(agentId);
   const fresh = useNewConversation();
   const { connect, send, stop } = useAgentStore.getState();
   const busy = useBusy();
@@ -541,27 +546,7 @@ export function AgentPage() {
     void send(t);
   };
 
-  if (status === "unpaired")
-    return (
-      <Box sx={{ maxWidth: 440, mx: "auto", px: 3, py: 8, textAlign: "center" }}>
-        <Box sx={{ mb: 2 }}>
-          <KarmMark />
-        </Box>
-        <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
-          Connect to your computer
-        </Typography>
-        <Typography color="text.secondary" sx={{ mb: 3 }}>
-          Your agent runs on your computer. Connect this device to use it from here.
-        </Typography>
-        <Button
-          variant="contained"
-          size="large"
-          onClick={() => navigate(isDesktopApp() ? "/devices" : "/pair")}
-        >
-          Connect to my computer
-        </Button>
-      </Box>
-    );
+  if (status === "unpaired") return <ConnectPrompt />;
 
   const last = items[items.length - 1];
   // Shown for as long as the agent is on it, also under text it has written:
@@ -572,6 +557,7 @@ export function AgentPage() {
     last?.kind !== "thought" && // shows its own dots
     !(last?.kind === "permission" && !last.answer);
   const ready = status === "ready" || status === "working";
+  const inProjects = sessionId ? projectNames(projects, sessionId) : [];
 
   return (
     <Box
@@ -595,16 +581,33 @@ export function AgentPage() {
           <Typography noWrap sx={{ fontWeight: 600, fontSize: 16 }}>
             {title}
           </Typography>
-          {(folder || agentName) && (
+          {(folder || agentName || inProjects.length > 0) && (
             <Typography
               noWrap
               title={folder ?? undefined}
               sx={{ fontSize: 12, color: "text.secondary" }}
             >
-              {[folder && folderName(folder), agentName].filter(Boolean).join(" · ")}
+              {[
+                folder && folderName(folder),
+                agentName,
+                inProjects.length > 0 && `in ${inProjects.join(", ")}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </Typography>
           )}
         </Box>
+        {sessionId && items.length > 0 && (
+          <AddToProject
+            size={18}
+            conversation={{
+              sessionId,
+              title,
+              agent: agentId ?? undefined,
+              cwd: folder ?? undefined,
+            }}
+          />
+        )}
         {isDesktopApp() && (
           <Tooltip title="Connect your phone">
             <IconButton onClick={() => navigate("/devices")} aria-label="Connect your phone">
@@ -706,6 +709,16 @@ export function AgentPage() {
 
       <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
         <CommandHints text={text} onPick={setText} />
+        {about && (
+          <Box sx={{ px: 1.5, pb: 1 }}>
+            <Chip
+              size="small"
+              label={`About ${about.name}`}
+              title="Your agent gets the project's goal and context with your first message"
+              onDelete={() => useAgentStore.setState({ about: null })}
+            />
+          </Box>
+        )}
         <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
           <TextField
             fullWidth
@@ -749,7 +762,7 @@ export function AgentPage() {
             gap: 0.25,
             px: 1.5,
             pt: 0.25,
-            pb: "max(6px, env(safe-area-inset-bottom))",
+            pb: { xs: "6px", md: "max(6px, env(safe-area-inset-bottom))" }, // phones: the tabs have it
             minHeight: 30,
           }}
         >
@@ -759,6 +772,7 @@ export function AgentPage() {
         </Box>
       </Box>
 
+      <KarmTabs />
       <ConversationList open={listOpen} onClose={() => setListOpen(false)} />
       <ConnectionDetails open={detailsOpen} onClose={() => setDetailsOpen(false)} />
     </Box>

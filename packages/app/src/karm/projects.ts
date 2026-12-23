@@ -1,0 +1,80 @@
+/**
+ * Projects on the home node: work with a goal, made on purpose. They're kept
+ * on the computer (home-node/src/projects.ts) and shared by every device; the
+ * list lives in the agent store and is updated whenever any device changes one.
+ */
+import { karmRequest, useAgentStore } from "./agentStore";
+
+export interface KeptConversation {
+  sessionId: string;
+  title: string;
+  agent?: string;
+  cwd?: string;
+  addedAt: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  goal?: string;
+  status?: string;
+  folder?: string;
+  context?: string;
+  conversations: KeptConversation[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProjectFields = Partial<
+  Pick<Project, "id" | "name" | "goal" | "status" | "folder" | "context">
+>;
+
+export interface ContextFile {
+  path: string;
+  text: string;
+  version: string;
+}
+
+export async function saveProject(project: ProjectFields): Promise<Project> {
+  const res = await karmRequest<{ project: Project }>("projects/save", { project });
+  // Show it now; the computer's own update follows.
+  useAgentStore.setState((s) => {
+    const all = s.projects ?? [];
+    return {
+      projects: all.some((p) => p.id === res.project.id)
+        ? all.map((p) => (p.id === res.project.id ? res.project : p))
+        : [...all, res.project],
+    };
+  });
+  return res.project;
+}
+
+export const deleteProject = (id: string) => karmRequest("projects/delete", { id });
+
+export const keepConversation = (id: string, conversation: Omit<KeptConversation, "addedAt">) =>
+  karmRequest("projects/keep", { id, conversation });
+
+export const unkeepConversation = (id: string, sessionId: string) =>
+  karmRequest("projects/unkeep", { id, sessionId });
+
+export const readContext = (id: string) => karmRequest<ContextFile>("projects/context", { id });
+
+export const saveContext = (id: string, text: string, version: string) =>
+  karmRequest<ContextFile>("projects/save_context", { id, text, version });
+
+/**
+ * What the agent is told about the project, sent along with your first message.
+ * The tag keeps it out of the chat when the conversation is shown again.
+ */
+export function projectIntro(p: Project): string {
+  return [
+    "<karm-project>",
+    `This conversation is about the project "${p.name}".`,
+    p.goal && `What done looks like: ${p.goal}`,
+    p.status && `Where it stands: ${p.status}`,
+    p.folder && p.context && `Before starting, read ${p.context} for context.`,
+    "</karm-project>",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}

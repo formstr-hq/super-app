@@ -1,0 +1,216 @@
+/**
+ * Projects: work with a goal, created on purpose by the person. A project
+ * never appears by itself and never collects conversations by itself; only
+ * what someone adds is in it.
+ *
+ * Kept in `projects.json` next to the home node's config, so every paired
+ * device sees the same ones. Nothing is written into a project's folder,
+ * except its context file when someone edits it from Karm.
+ */
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+export interface KeptConversation {
+  sessionId: string;
+  title: string;
+  agent?: string;
+  cwd?: string;
+  addedAt: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  /** What done looks like. */
+  goal?: string;
+  /** Where it stands, in the person's words. */
+  status?: string;
+  /** Its folder on this computer. Optional: a budget is a project too. */
+  folder?: string;
+  /** The file agents read first, relative to the folder. */
+  context?: string;
+  /** Conversations someone chose to keep with the project. */
+  conversations: KeptConversation[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContextFile {
+  path: string;
+  text: string;
+  /** Pass back when saving, so an edit made meanwhile isn't overwritten. */
+  version: string;
+}
+
+const MAX = { name: 120, goal: 2000, status: 8000, folder: 1000, context: 500 } as const;
+const MAX_CONTEXT_BYTES = 512 * 1024;
+type Field = keyof typeof MAX;
+
+const expandHome = (p: string) =>
+  p === "~" ? homedir() : /^~[\\/]/.test(p) ? join(homedir(), p.slice(2)) : p;
+
+export class ProjectStore {
+  private projects: Project[] = [];
+
+  constructor(private readonly file: string) {
+    if (!existsSync(file)) return;
+    // An unreadable file stops here rather than being overwritten by the next save.
+    const raw = JSON.parse(readFileSync(file, "utf8")) as { projects?: Project[] };
+    this.projects = raw.projects ?? [];
+  }
+
+  list(): Project[] {
+    return this.projects;
+  }
+
+  /** Create a project (no id), or change the fields given (with an id). */
+  save(input: Record<string, unknown>): Project {
+    const now = new Date().toISOString();
+    const existing = input.id ? this.get(input.id) : null;
+    const next: Project = existing
+      ? { ...existing }
+      : { id: randomUUID(), name: "", conversations: [], createdAt: now, updatedAt: now };
+    for (const key of Object.keys(MAX) as Field[]) {
+      if (input[key] === undefined) continue;
+      const value = String(input[key] ?? "").trim();
+      if (value.length > MAX[key]) throw new Error(`That ${key} is too long.`);
+      if (key === "name") next.name = value;
+      else if (value) next[key] = value;
+      else delete next[key];
+    }
+    if (!next.name) throw new Error("Give the project a name.");
+    if (next.folder && next.folder !== existing?.folder) next.folder = checkFolder(next.folder);
+    if (next.context && (next.context !== existing?.context || next.folder !== existing?.folder)) {
+      const path = contextPath(next);
+      next.context = relative(realpathSync(next.folder!), path);
+    }
+    next.updatedAt = now;
+    this.write(
+      existing ? this.projects.map((p) => (p === existing ? next : p)) : [...this.projects, next],
+    );
+    return next;
+  }
+
+  /** Forget a project. Its folder and conversations are left alone. */
+  remove(id: unknown): void {
+    const project = this.get(id);
+    this.write(this.projects.filter((p) => p !== project));
+  }
+
+  /** Keep a conversation with a project. */
+  keep(id: unknown, conversation: Record<string, unknown>): Project {
+    const project = this.get(id);
+    const sessionId = String(conversation?.sessionId ?? "");
+    if (!sessionId) throw new Error("Which conversation?");
+    if (project.conversations.some((c) => c.sessionId === sessionId)) return project;
+    const text = (v: unknown, max: number) => (v ? String(v).slice(0, max) : undefined);
+    return this.setConversations(project, [
+      {
+        sessionId,
+        title: text(conversation.title, 200) ?? "Untitled conversation",
+        agent: text(conversation.agent, 100),
+        cwd: text(conversation.cwd, MAX.folder),
+        addedAt: new Date().toISOString(),
+      },
+      ...project.conversations,
+    ]);
+  }
+
+  /** Take a conversation out of a project. The conversation itself stays. */
+  unkeep(id: unknown, sessionId: unknown): Project {
+    const project = this.get(id);
+    return this.setConversations(
+      project,
+      project.conversations.filter((c) => c.sessionId !== sessionId),
+    );
+  }
+
+  /** A conversation was deleted: take it out of every project. True if it was in one. */
+  forgetConversation(sessionId: string): boolean {
+    const has = (p: Project) => p.conversations.some((c) => c.sessionId === sessionId);
+    if (!this.projects.some(has)) return false;
+    this.write(
+      this.projects.map((p) =>
+        has(p)
+          ? { ...p, conversations: p.conversations.filter((c) => c.sessionId !== sessionId) }
+          : p,
+      ),
+    );
+    return true;
+  }
+
+  readContext(id: unknown): ContextFile {
+    const project = this.get(id);
+    const path = contextPath(project);
+    return { path: project.context!, text: readFileSync(path, "utf8"), version: version(path) };
+  }
+
+  writeContext(id: unknown, text: unknown, expected: unknown): ContextFile {
+    if (typeof text !== "string") throw new Error("Nothing to save.");
+    if (Buffer.byteLength(text) > MAX_CONTEXT_BYTES) throw new Error("That's too long to save.");
+    const path = contextPath(this.get(id));
+    if (version(path) !== expected)
+      throw new Error("This file changed on the computer while you were editing. Reload it first.");
+    writeFileSync(path, text);
+    return this.readContext(id);
+  }
+
+  private get(id: unknown): Project {
+    const found = this.projects.find((p) => p.id === id);
+    if (!found) throw new Error("That project no longer exists.");
+    return found;
+  }
+
+  private setConversations(project: Project, conversations: KeptConversation[]): Project {
+    const next = { ...project, conversations, updatedAt: new Date().toISOString() };
+    this.write(this.projects.map((p) => (p === project ? next : p)));
+    return next;
+  }
+
+  private write(projects: Project[]): void {
+    mkdirSync(dirname(this.file), { recursive: true });
+    // Written whole, then swapped in: a crash can't leave half a file.
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ projects }, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, this.file);
+    this.projects = projects;
+  }
+}
+
+function version(path: string): string {
+  const s = statSync(path);
+  return `${s.mtimeMs}:${s.size}`;
+}
+
+function checkFolder(input: string): string {
+  const folder = expandHome(input);
+  if (!isAbsolute(folder)) throw new Error("Use the folder's full path, or start it with ~/");
+  if (!existsSync(folder) || !statSync(folder).isDirectory())
+    throw new Error(`There's no folder ${input} on this computer.`);
+  return resolve(folder);
+}
+
+/** The context file's real path. It must be a file inside the project's folder. */
+function contextPath(project: Project): string {
+  if (!project.context) throw new Error("This project has no context file.");
+  if (!project.folder) throw new Error("Choose a folder first; the context file is inside it.");
+  const wanted = resolve(project.folder, expandHome(project.context));
+  if (!existsSync(wanted) || !statSync(wanted).isFile())
+    throw new Error(`There's no file ${project.context} in that folder.`);
+  const root = realpathSync(project.folder);
+  const real = realpathSync(wanted);
+  if (!real.startsWith(root.endsWith(sep) ? root : root + sep))
+    throw new Error("The context file has to be inside the project's folder.");
+  if (statSync(real).size > MAX_CONTEXT_BYTES) throw new Error("That file is too big for context.");
+  return real;
+}

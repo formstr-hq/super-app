@@ -286,9 +286,27 @@ opens it from the list mid-turn (sees "Working…", typing indicator) → phone 
 Note: Claude Code answers a message sent mid-turn in the same turn, so two prompts can get one
 combined answer.
 
-Next (founder asked): **projects** (start as folders on the computer: conversations, then board,
-docs, Context page), designed in `marketing/karma-people/` first; **real icons** (options for the
-founder to pick).
+### Projects (branch `feat/karm-projects`, 23 Dec)
+
+Founder's direction: **conversations and projects are separate.** A conversation starts on a whim; a
+project is deliberate and user-defined. Karm never detects, suggests or fills projects. Design:
+`marketing/karma-people/prototype/projects.html` (approved).
+
+- **Store** (`home-node/src/projects.ts`): `projects.json` next to the home node config: name (the
+  only required field), goal, status ("Where it stands"), folder, context file, kept conversations.
+  Hub methods `_karm/projects/{list,save,delete,keep,unkeep,context,save_context}`; every change is
+  sent to all devices as `_karm/projects`. They never reach an agent.
+- **Context file** must be inside the project's folder (real path checked, so no symlinks out);
+  saving is refused if the file changed since it was opened.
+- **App**: Projects page and project page (`/projects`, `/projects/:id`), "Add to project" on a
+  conversation (list and header), phone tabs Conversations | Projects. The "Agent" tab is now called
+  Conversations.
+- **"Work on this with an agent"** starts a conversation in the project's folder; the first message
+  carries a hidden `<karm-project>` block (goal, status, which file to read first), filtered from the
+  chat by `isBookkeeping`. The conversation is not added to the project unless someone adds it.
+- An older home node just hides projects and says it needs updating.
+- **Not built yet** from the design: "Waiting for your decision", agent-suggested context edits, the
+  one-click `AGENTS.md`, a "Needs you" tab. Board and Docs need their own design.
 
 ## 4. Plan
 

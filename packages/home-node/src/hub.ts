@@ -27,6 +27,7 @@
  * share one id space on each agent's side. Agents never know there's more
  * than one device.
  */
+import type { ProjectStore } from "./projects.js";
 
 export type RpcId = string | number;
 export interface RpcMessage {
@@ -154,6 +155,8 @@ export interface HubOptions {
    * adapter: the hub removes its transcript file). Resolves false if unknown.
    */
   deleteTranscript?(agentId: string, sessionId: string): Promise<boolean>;
+  /** Projects shared by every device (`_karm/projects/*`). */
+  projects?: ProjectStore;
   log?: (line: string) => void;
 }
 
@@ -337,6 +340,7 @@ export class AgentHub {
     const method = msg.method!;
     if (method === "initialize") return this.initialize(client, msg.id!);
     if (method === "session/list") return this.list(client, msg.id!, msg.params);
+    if (method.startsWith("_karm/projects/")) return this.projectRequest(client, msg);
     if (method === "_karm/delete_session")
       return void this.deleteSession(client, msg.params).then(
         () => client.device.send({ jsonrpc: "2.0", id: msg.id, result: {} }),
@@ -443,7 +447,51 @@ export class AgentHub {
       throw new Error(`${this.spec(agentId)?.name ?? "This agent"} can't delete conversations`);
     }
     this.knownOwner.delete(sessionId);
+    if (this.opts.projects?.forgetConversation(sessionId)) this.announceProjects();
     this.announce();
+  }
+
+  /** Projects: read, or change and tell every device. */
+  private projectRequest(client: Client, msg: RpcMessage): void {
+    const store = this.opts.projects;
+    const params = msg.params ?? {};
+    const reply = (answer: Partial<RpcMessage>) =>
+      client.device.send({ jsonrpc: "2.0", id: msg.id, ...answer });
+    try {
+      if (!store) throw new Error("Projects aren't available on this computer.");
+      switch (msg.method) {
+        case "_karm/projects/list":
+          return reply({ result: { projects: store.list() } });
+        case "_karm/projects/context":
+          return reply({ result: store.readContext(params.id) });
+        case "_karm/projects/save_context":
+          return reply({ result: store.writeContext(params.id, params.text, params.version) });
+        case "_karm/projects/save":
+          reply({ result: { project: store.save(params.project ?? {}) } });
+          break;
+        case "_karm/projects/delete":
+          store.remove(params.id);
+          reply({ result: {} });
+          break;
+        case "_karm/projects/keep":
+          reply({ result: { project: store.keep(params.id, params.conversation) } });
+          break;
+        case "_karm/projects/unkeep":
+          reply({ result: { project: store.unkeep(params.id, params.sessionId) } });
+          break;
+        default:
+          return reply({ error: { code: -32601, message: "Method not found" } });
+      }
+      this.announceProjects();
+    } catch (e) {
+      reply({ error: { code: -32000, message: (e as Error).message } });
+    }
+  }
+
+  private announceProjects(): void {
+    const projects = this.opts.projects?.list() ?? [];
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/projects", params: { projects } });
   }
 
   /** Which agent a request is for: the conversation's, the one asked for, or the default. */
