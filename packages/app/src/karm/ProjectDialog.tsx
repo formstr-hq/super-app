@@ -12,7 +12,7 @@ import { useState } from "react";
 
 import { formatNpub } from "../lib/npub";
 
-import { AccountName, useAccountName, useComputerAccounts } from "./accounts";
+import { AccountName, AccountsShown, useAccountName, useComputerAccounts } from "./accounts";
 import { useAgentStore } from "./agentStore";
 import { notSaved } from "./projectParts";
 import { saveProject, type Project } from "./projects";
@@ -41,6 +41,9 @@ export function ProjectDialog({
   const accounts = useComputerAccounts();
   const kept = project?.account?.pubkey === account ? project?.account : undefined;
   const accountName = useAccountName(account ? (kept ?? { pubkey: account }) : undefined);
+  const choices = [...new Set([...(accounts ?? []), ...(account ? [account] : [])])].map(
+    (pubkey) => (pubkey === kept?.pubkey ? kept : { pubkey }),
+  );
   const removed = !!account && !!accounts && !accounts.includes(account);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -139,9 +142,11 @@ export function ProjectDialog({
               }
             >
               <MenuItem value="">None</MenuItem>
-              {[...new Set(account ? [...accounts, account] : accounts)].map((pubkey) => (
-                <MenuItem key={pubkey} value={pubkey}>
-                  <AccountName account={pubkey === kept?.pubkey ? kept : { pubkey }} />
+              {choices.map((a) => (
+                <MenuItem key={a.pubkey} value={a.pubkey}>
+                  <AccountsShown.Provider value={choices}>
+                    <AccountName account={a} />
+                  </AccountsShown.Provider>
                 </MenuItem>
               ))}
             </TextField>

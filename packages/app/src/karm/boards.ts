@@ -21,6 +21,8 @@ export interface CardLink {
   kind: "doc" | "web";
   target: string;
   title?: string;
+  /** Whose link it is, in a project with an account. */
+  account?: Account;
 }
 
 export interface CardComment {

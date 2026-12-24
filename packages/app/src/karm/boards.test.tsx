@@ -3,8 +3,9 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectionLost } from "../ai/acp/jsonrpc";
+import { formatNpub } from "../lib/npub";
 
-vi.mock("../lib/profileCache", () => ({ useProfileName: () => "" }));
+vi.mock("../lib/profileCache", () => ({ useProfileName: () => "", profileName: () => "" }));
 
 import * as store from "./agentStore";
 import { withCardMoved, type ColumnId, type ProjectCard } from "./boards";
@@ -148,6 +149,35 @@ describe("reviews on a card", () => {
 });
 
 describe("who wrote what", () => {
+  it("shows the key of accounts with the same name, and who linked and asked for a review", () => {
+    const [one, two, bob] = ["a", "b", "c"].map((c) => ({
+      pubkey: c.repeat(64),
+      name: c === "c" ? "Bob" : "Alice",
+    }));
+    store.useAgentStore.setState({ live: [], agents: [] });
+    render(
+      <MemoryRouter>
+        <ProjectCardDialog
+          project={{ id: "p", name: "P", conversations: [], createdAt: "", updatedAt: "" }}
+          card={card("one", "review", {
+            author: { account: one },
+            review: { agent: "codex", sessionId: "s", account: bob },
+            links: [{ id: "l", kind: "web", target: "https://example.com", account: two }],
+          })}
+          onMove={vi.fn()}
+          onOpenDoc={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    const keyed = (pubkey: string) => `Alice (${formatNpub(pubkey)})`;
+    expect(screen.getByText(/^Added by/).textContent).toBe(`Added by ${keyed(one.pubkey)}`);
+    expect(screen.getByText(/added by/).textContent).toBe(
+      `example.com · added by ${keyed(two.pubkey)}`,
+    );
+    expect(screen.getByText(/^Review by/).textContent).toBe("Review by an agent, asked for by Bob");
+  });
+
   it("names each account, and who agents work for", () => {
     const [alice, bob] = ["a", "b"].map((c) => ({
       pubkey: c.repeat(64),

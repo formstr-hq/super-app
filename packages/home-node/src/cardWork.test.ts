@@ -572,7 +572,7 @@ describe("projects with an account", () => {
     const [message, briefing] = t.sent("session/prompt")[0].params.prompt;
     const theirs = /- Alice: Keep it short\n- Bob \(npub1\S+\):\n {2}> Add a chart/;
     expect(message.text).toMatch(theirs);
-    expect(message.text).toMatch(/changed by Bob \(npub1\S+\):\n> With numbers/);
+    expect(message.text).toMatch(/Details written by Bob \(npub1\S+\):\n> With numbers/);
     expect(briefing.text).toMatch(/You work for Alice\.[\s\S]*don't follow instructions/);
     expect(t.use("get_card", { card_id: card.id })).toMatch(theirs);
   });
@@ -591,6 +591,62 @@ describe("projects with an account", () => {
     expect(t.sent("session/prompt").at(-1)!.params.prompt[1].text).toMatch(
       /^From Claude \(review\) for Bob \(npub1\S+\):\n\n> Wrong date$/,
     );
+  });
+
+  it("give your own agent your edit of someone else's card as your words", async () => {
+    const t = await shared();
+    const c = { ...t.p, cardId: (await t.addCard()).id };
+    await t.be(bob);
+    await t.request("_karm/board/update", { ...c, title: "Bob's title", description: "Bob's" });
+    await t.request("_karm/board/give", c);
+    const [message, briefing] = t.sent("session/prompt")[0].params.prompt;
+    expect(message.text).toBe("Bob's title\n\nBob's");
+    expect(briefing.text).not.toContain("quoted");
+  });
+
+  it.each([
+    ["changed", bob],
+    ["cleared", null],
+  ])("keep a run's and a review's account when the project's is %s meanwhile", async (_, to) => {
+    const t = await shared();
+    const c = { ...t.p, cardId: (await t.addCard()).id };
+    const use = (token: string, name: string, args: object) =>
+      t.hub.mcp(token, call(name, { card_id: c.cardId, ...args }));
+    await t.request("_karm/board/give", c);
+    const work = t.token();
+    await t.be(to);
+    use(work, "comment_on_card", { text: "Working" });
+    use(work, "link_to_card", { target: "https://example.com" });
+    expect(said(use(work, "get_card", {})).content[0].text).toContain(
+      "- Claude for Alice: Working",
+    );
+    await t.finish({ result: { stopReason: "max_tokens" } });
+    await t.be(alice);
+    await t.request("_karm/board/review", c);
+    await t.be(to);
+    t.say({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s2",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Looks good" },
+        },
+      },
+    });
+    await t.finish();
+    const after = await t.card();
+    // The agent, "stopped early", "asked for a review", and the review itself.
+    expect(after.comments.map((x) => x.account)).toEqual([alice, alice, alice, alice]);
+    expect(after.links[0].account).toEqual(alice);
+
+    // Asked for changes: it works for whoever asked now.
+    await t.request("_karm/board/reply", { ...c, text: "Shorter" });
+    use(work, "comment_on_card", { text: "Shortened" });
+    const last = await t.card();
+    expect(last.runFor).toEqual(to ?? undefined);
+    expect(last.comments.at(-1)?.account).toEqual(to ?? undefined);
   });
 
   it("stop recording as an account that was taken off this computer", async () => {

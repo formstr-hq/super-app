@@ -6,9 +6,10 @@ import { ProjectDialog } from "./ProjectDialog";
 import { saveProject, type Project } from "./projects";
 
 const [ALICE, BOB] = ["a".repeat(64), "b".repeat(64)];
-vi.mock("../lib/profileCache", () => ({
-  useProfileName: (pk: string | null) => (pk === ALICE ? "Alice" : pk === BOB ? "Bob" : ""),
-}));
+vi.mock("../lib/profileCache", () => {
+  const name = (pk: string | null) => (pk === ALICE ? "Alice" : pk === BOB ? "Bob" : "");
+  return { useProfileName: name, profileName: name };
+});
 vi.mock("./projects", () => ({ saveProject: vi.fn(async (p) => p) }));
 
 const project = { id: "p1", name: "Launch", conversations: [] } as unknown as Project;

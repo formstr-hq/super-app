@@ -3,10 +3,10 @@
  * is recorded as is the project's setting on the computer (home-node/src/
  * projects.ts), not whoever this app is signed in as.
  */
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 import { formatNpub } from "../lib/npub";
-import { useProfileName } from "../lib/profileCache";
+import { profileName, useProfileName } from "../lib/profileCache";
 
 import { karmRequest, useAgentStore } from "./agentStore";
 
@@ -25,16 +25,28 @@ export interface Author {
 
 /** An account's name now, else the one recorded, else its short key. */
 export function useAccountName(account: Account | undefined): string {
-  const now = useProfileName(account?.pubkey ?? null);
-  if (!account) return "";
+  useProfileName(account?.pubkey ?? null);
+  return account ? nameOf(account) : "";
+}
+
+function nameOf(account: Account): string {
+  const now = profileName(account.pubkey);
   const short = formatNpub(account.pubkey);
   return now && now !== short ? now : account.name || short;
 }
 
-/** An account's name, with its key on hover: names aren't unique. */
+/** The accounts shown together, so two with the same name can be told apart. */
+export const AccountsShown = createContext<Account[]>([]);
+
+/** An account's name, and its key if another one shown has the same name. */
 export function AccountName({ account }: { account: Account }) {
   const name = useAccountName(account);
-  return <span title={formatNpub(account.pubkey)}>{name}</span>;
+  const key = formatNpub(account.pubkey);
+  const plain = (n: string) => n.trim().toLowerCase();
+  const shared = useContext(AccountsShown).some(
+    (a) => a.pubkey !== account.pubkey && plain(nameOf(a)) === plain(name),
+  );
+  return <span title={key}>{shared ? `${name} (${key})` : name}</span>;
 }
 
 /** "Alice", or "Claude Code for Alice". */

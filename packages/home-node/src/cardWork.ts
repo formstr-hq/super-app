@@ -107,7 +107,7 @@ export class CardWork {
       case "_karm/board/comment":
         return changed(this.comment(id, cardId, params.text));
       case "_karm/board/link":
-        return changed(this.link(project, cardId, params.target, params.title));
+        return changed(this.link(project, cardId, params.target, params.title, account));
       case "_karm/board/unlink":
         return changed(this.boards.unlink(id, cardId, params.linkId));
       case "_karm/board/delete":
@@ -154,7 +154,7 @@ export class CardWork {
   agentBoard(projectId: string, agentId: string, sessionId?: string): AgentBoard {
     const project = this.projects.find(projectId);
     const name = this.talk.agentName(agentId);
-    const account = () => this.projects.accountOf(projectId);
+    const account = () => this.accountIn(projectId, sessionId);
     const author = () => ({ agent: name, account: account() });
     const open = (id: unknown) => {
       const card = this.boards.card(projectId, id);
@@ -203,7 +203,8 @@ export class CardWork {
           throw new Error("You're reviewing this card. Comment on it; the person moves it.");
         return changed(this.boards.move(projectId, open(id).id, column));
       },
-      link: (id, target, title) => changed(this.link(project, open(id).id, target, title)),
+      link: (id, target, title) =>
+        changed(this.link(project, open(id).id, target, title, account())),
     };
   }
 
@@ -215,9 +216,18 @@ export class CardWork {
     );
   }
 
-  /** Let a conversation use the project's board from now on. */
+  /** Let a conversation use the project's board from now on, for the project's account. */
   grant(projectId: string, sessionId: string): void {
-    this.boards.grant(projectId, sessionId);
+    this.boards.grant(projectId, sessionId, this.projects.accountOf(projectId));
+  }
+
+  /**
+   * Who a conversation works for: the account it was started as, or last asked
+   * for changes as, even if the project has another one by now.
+   */
+  private accountIn(projectId: string, sessionId: string | undefined): Account | undefined {
+    const known = sessionId ? this.boards.worksFor(projectId, sessionId) : undefined;
+    return known === undefined ? this.projects.accountOf(projectId) : (known ?? undefined);
   }
 
   hasProject(projectId: unknown): projectId is string {
@@ -241,7 +251,8 @@ export class CardWork {
     if (reviewed) this.reviewEnded(projectId, reviewed, sessionId, end);
     const cards = all.filter((c) => c.sessionId === sessionId && c.column === "doing");
     for (const card of cards) {
-      const note = (text: string) => this.note(projectId, card.id, text);
+      const me = this.accountIn(projectId, sessionId);
+      const note = (text: string) => this.note(projectId, card.id, text, me);
       const agent = this.talk.agentName(card.agent);
       if (end.error) note(`${agent} stopped: ${end.error.message}`.slice(0, 1000));
       else if (end.stopReason === "cancelled") note(`${agent} was stopped before it finished.`);
@@ -260,6 +271,7 @@ export class CardWork {
 
   private reviewEnded(projectId: string, card: Card, sessionId: string, end: TurnEnd): void {
     const agent = this.talk.agentName(card.review?.agent);
+    const me = this.accountIn(projectId, sessionId);
     const from = card.comments.findIndex((c) => c.id === this.before.get(sessionId));
     const reported = card.comments.slice(from + 1).some((c) => c.review === sessionId);
     const finished = !end.error && (!end.stopReason || end.stopReason === "end_turn");
@@ -267,15 +279,7 @@ export class CardWork {
     if (finished && !reported && answer) {
       // It couldn't comment (or didn't): what it said last is its review.
       const text = answer.length > MAX_ANSWER ? `${answer.slice(0, MAX_ANSWER)}…` : answer;
-      this.boards.comment(
-        projectId,
-        card.id,
-        "agent",
-        `${agent} (review)`,
-        text,
-        this.projects.accountOf(projectId),
-        sessionId,
-      );
+      this.boards.comment(projectId, card.id, "agent", `${agent} (review)`, text, me, sessionId);
       return;
     }
     const text = end.error
@@ -285,7 +289,7 @@ export class CardWork {
         : end.stopReason && end.stopReason !== "end_turn"
           ? `${agent} stopped its review early. Open the review to see how far it got.`
           : !reported && `${agent} has finished its review. Open the review to read it.`;
-    if (text) this.note(projectId, card.id, text);
+    if (text) this.note(projectId, card.id, text, me);
   }
 
   forgetConversation(sessionId: string): void {
@@ -308,9 +312,8 @@ export class CardWork {
     return this.boards.comment(projectId, cardId, "person", name, text, account);
   }
 
-  /** Karm saying what happened. */
-  private note(projectId: string, cardId: string, text: string): Card {
-    const account = this.projects.accountOf(projectId);
+  /** Karm saying what happened, in work for an account. */
+  private note(projectId: string, cardId: string, text: string, account?: Account): Card {
     return this.boards.comment(projectId, cardId, "karm", "Karm", text, account);
   }
 
@@ -343,11 +346,16 @@ export class CardWork {
     return project.folder;
   }
 
-  private link(project: Project, cardId: unknown, target: unknown, title: unknown): Card {
+  private link(
+    project: Project,
+    cardId: unknown,
+    target: unknown,
+    title: unknown,
+    account?: Account,
+  ): Card {
     const t = typeof target === "string" ? target.trim() : "";
     if (!t) throw new Error("What should it link to?");
     const name = typeof title === "string" ? title : undefined;
-    const account = this.projects.accountOf(project.id);
     if (/^[a-z][a-z\d+.-]*:/i.test(t)) {
       if (!/^https?:\/\//i.test(t) || !URL.canParse(t))
         throw new Error("That address doesn't look right. Use one that starts with https://");
@@ -375,7 +383,7 @@ export class CardWork {
       const { sessionId, agent } = await this.inTime(
         this.talk.start(agentId, project.folder, project.id),
       );
-      const me = this.projects.accountOf(project.id);
+      const me = this.accountIn(project.id, sessionId);
       this.boards.assign(project.id, card.id, agent, sessionId, me);
       const next = this.boards.move(project.id, card.id, "doing");
       this.pass(next, sessionId);
@@ -403,7 +411,10 @@ export class CardWork {
     try {
       await this.inTime(this.talk.open(card.sessionId, card.agent, project.folder));
       this.comment(project.id, card.id, said);
+      // From here on it works for whoever asked.
       const me = this.projects.accountOf(project.id);
+      this.boards.grant(project.id, card.sessionId, me);
+      this.boards.setRunFor(project.id, card.id, me);
       const next = this.boards.move(project.id, card.id, "doing");
       const findings = this.pass(next, card.sessionId);
       this.send(next, card.sessionId, [
@@ -447,11 +458,11 @@ export class CardWork {
       const { sessionId, agent } = await this.inTime(
         this.talk.start(agentId, project.folder, project.id),
       );
-      const me = this.projects.accountOf(project.id);
+      const me = this.accountIn(project.id, sessionId);
       const message = reviewMessage(this.boards.card(project.id, card.id), asked, me);
       this.boards.setReview(project.id, card.id, { agent, sessionId, account: me });
       const note = `Asked ${this.talk.agentName(agent)} for a review.`;
-      this.note(project.id, card.id, asked ? `${note}\n\n${asked}` : note);
+      this.note(project.id, card.id, asked ? `${note}\n\n${asked}` : note, me);
       const next = this.boards.move(project.id, card.id, "review");
       this.send(next, sessionId, [
         { type: "text", text: message },

@@ -17,7 +17,7 @@ import { FileText, Globe, Trash2, X } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { AccountName, AuthorName } from "./accounts";
+import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import {
@@ -119,6 +119,17 @@ function LinkDialog({
   );
 }
 
+/** Every account a card names. */
+const accountsOn = (card: ProjectCard): Account[] =>
+  [
+    card.author?.account,
+    ...(card.editors ?? []).map((e) => e.account),
+    card.runFor,
+    card.review?.account,
+    ...card.links.map((l) => l.account),
+    ...card.comments.map((c) => c.account),
+  ].filter((a) => a !== undefined);
+
 /** One card: the task, what it links to, what happened, and what you can do next. */
 export function ProjectCardDialog({
   project,
@@ -189,282 +200,296 @@ export function ProjectCardDialog({
   const canReply = !!card.sessionId && !activity && card.column !== "done";
 
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      fullWidth
-      maxWidth="sm"
-      fullScreen={phone}
-      aria-label={card.title}
-    >
-      <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
-        <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
-          <TextField
-            variant="standard"
-            multiline
-            fullWidth
-            value={title ?? card.title}
-            onChange={(e) => setTitle(e.target.value.replace(/\n/g, " "))}
-            onBlur={() => void saveTitle()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                (e.target as HTMLElement).blur();
-              }
-            }}
-            slotProps={{
-              input: { disableUnderline: title === null, sx: { fontSize: 20, fontWeight: 600 } },
-              htmlInput: { "aria-label": "Title", maxLength: 200 },
-            }}
-          />
-          <IconButton onClick={() => setDeleting(true)} aria-label="Delete card" title="Delete">
-            <Trash2 size={17} />
-          </IconButton>
-          <IconButton onClick={onClose} aria-label="Close" title="Close">
-            <X size={18} />
-          </IconButton>
-        </Box>
+    <AccountsShown.Provider value={accountsOn(card)}>
+      <Dialog
+        open
+        onClose={onClose}
+        fullWidth
+        maxWidth="sm"
+        fullScreen={phone}
+        aria-label={card.title}
+      >
+        <DialogContent sx={{ px: { xs: 2, sm: 3 } }}>
+          <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
+            <TextField
+              variant="standard"
+              multiline
+              fullWidth
+              value={title ?? card.title}
+              onChange={(e) => setTitle(e.target.value.replace(/\n/g, " "))}
+              onBlur={() => void saveTitle()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  (e.target as HTMLElement).blur();
+                }
+              }}
+              slotProps={{
+                input: { disableUnderline: title === null, sx: { fontSize: 20, fontWeight: 600 } },
+                htmlInput: { "aria-label": "Title", maxLength: 200 },
+              }}
+            />
+            <IconButton onClick={() => setDeleting(true)} aria-label="Delete card" title="Delete">
+              <Trash2 size={17} />
+            </IconButton>
+            <IconButton onClick={onClose} aria-label="Close" title="Close">
+              <X size={18} />
+            </IconButton>
+          </Box>
 
-        <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1.25, mt: 1 }}>
-          <Select
-            size="small"
-            value={card.column}
-            disabled={busy}
-            onChange={(e) => void onMove(e.target.value as ColumnId)}
-            inputProps={{ "aria-label": "Column" }}
-            sx={{ fontSize: 14 }}
-          >
-            {COLUMNS.map((c) => (
-              <MenuItem key={c.id} value={c.id}>
-                {c.name}
-              </MenuItem>
-            ))}
-          </Select>
-          {card.agent && (
-            <Typography sx={{ fontSize: 14 }}>
-              {agentPlace ?? agentName}
-              {card.runFor && (
-                <>
-                  {" for "}
-                  <AccountName account={card.runFor} />
-                </>
-              )}
-            </Typography>
-          )}
-          <ActivityLabel activity={activity} />
-          {card.sessionId && (
-            <Button size="small" onClick={() => open(card.sessionId!, card.agent)}>
-              {activity === "asking" && !reviewerAsking
-                ? "Open conversation to answer"
-                : "Open conversation"}
-            </Button>
-          )}
-          {card.review && (
-            <Button size="small" onClick={() => open(card.review!.sessionId, card.review!.agent)}>
-              {reviewerAsking ? "Open review to answer" : "Open review"}
-            </Button>
-          )}
-        </Box>
-        {(card.author || !!card.editors?.length) && (
-          <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
-            {card.author && (
-              <>
-                Added by <AuthorName author={card.author} />
-              </>
-            )}
-            {card.editors?.map((e, i) => (
-              <Fragment key={i}>
-                {i > 0 ? ", " : card.author ? " · changed by " : "Changed by "}
-                <AuthorName author={e} />
-              </Fragment>
-            ))}
-          </Typography>
-        )}
-        <Problem text={problem} />
-
-        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
-          {reviewing && (
-            <Button variant="contained" disabled={busy} onClick={() => void onMove("done")}>
-              Accept, move to Done
-            </Button>
-          )}
-          {!activity && card.column !== "done" && !reviewing && (
-            <Button
-              variant={card.sessionId ? "outlined" : "contained"}
-              disabled={busy || agents.length === 0}
-              onClick={(e) => (agents.length > 1 ? setChoosing(e.currentTarget) : give())}
+          <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1.25, mt: 1 }}>
+            <Select
+              size="small"
+              value={card.column}
+              disabled={busy}
+              onChange={(e) => void onMove(e.target.value as ColumnId)}
+              inputProps={{ "aria-label": "Column" }}
+              sx={{ fontSize: 14 }}
             >
-              {busy
-                ? "Starting…"
-                : card.sessionId
-                  ? "Start again with an agent"
-                  : "Give to an agent"}
-            </Button>
-          )}
-          {!activity && (card.column === "review" || card.column === "doing") && (
-            <Button
-              variant="outlined"
-              disabled={busy || agents.length === 0}
-              onClick={() => setAskingReview(true)}
-            >
-              {card.review ? "Ask for another review" : "Ask for a review"}
-            </Button>
-          )}
-          <Menu anchorEl={choosing} open={!!choosing} onClose={() => setChoosing(null)}>
-            {agents.map((a) => (
-              <MenuItem key={a.id} onClick={() => give(a.id)} sx={{ fontSize: 14 }}>
-                {a.name}
-              </MenuItem>
-            ))}
-          </Menu>
-        </Box>
-
-        <EditableText
-          title="Details"
-          text={card.description}
-          empty="No details. If you give this card to an agent, they’re its task."
-          onSave={(description) => updateCard(project.id, card.id, { description })}
-        />
-
-        <Section
-          title="Links"
-          action={
-            <Button size="small" onClick={() => setLinking(true)}>
-              Add link
-            </Button>
-          }
-        >
-          {card.links.map((l) => (
-            <Box key={l.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5 }}>
-              {l.kind === "doc" ? <FileText size={16} /> : <Globe size={16} />}
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                {l.kind === "doc" ? (
-                  <Link
-                    component="button"
-                    onClick={() => onOpenDoc(l.target)}
-                    sx={{ fontSize: 14.5, textAlign: "left" }}
-                  >
-                    {l.title ?? l.target}
-                  </Link>
-                ) : (
-                  <Link
-                    href={l.target}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    sx={{ fontSize: 14.5, overflowWrap: "anywhere" }}
-                  >
-                    {l.title ?? l.target}
-                  </Link>
+              {COLUMNS.map((c) => (
+                <MenuItem key={c.id} value={c.id}>
+                  {c.name}
+                </MenuItem>
+              ))}
+            </Select>
+            {card.agent && (
+              <Typography sx={{ fontSize: 14 }}>
+                {agentPlace ?? agentName}
+                {card.runFor && (
+                  <>
+                    {" for "}
+                    <AccountName account={card.runFor} />
+                  </>
                 )}
-                <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
-                  {linkSource(l)}
-                </Typography>
-              </Box>
-              <IconButton
-                size="small"
-                aria-label={`Remove link ${l.title ?? l.target}`}
-                title="Remove link"
-                onClick={() => void attempt(() => unlinkFromCard(project.id, card.id, l.id))}
-              >
-                <X size={14} />
-              </IconButton>
-            </Box>
-          ))}
-          {card.links.length === 0 && (
-            <Typography color="text.secondary" sx={{ fontSize: 14 }}>
-              Docs, Formstr Pages or web addresses that belong with this.
-            </Typography>
-          )}
-        </Section>
-
-        <Section title="Progress">
-          {card.comments.map((c) => (
-            <Box key={c.id} sx={{ py: 1, borderTop: 1, borderColor: "divider" }}>
-              <Markdown text={c.text} />
-              <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.25 }}>
-                {c.account ? (
-                  <AuthorName
-                    author={{ agent: c.by === "person" ? undefined : c.name, account: c.account }}
-                  />
-                ) : (
-                  c.name
-                )}{" "}
-                · {ago(c.at)}
               </Typography>
-            </Box>
-          ))}
-          <TextField
-            fullWidth
-            multiline
-            maxRows={8}
-            size="small"
-            inputRef={box}
-            placeholder={reviewing && canReply ? "What should change?" : "Write a comment…"}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            slotProps={{ htmlInput: { "aria-label": "Comment" } }}
-            sx={{ mt: 1 }}
-          />
-          <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
-            {canReply && (
-              <Button
-                size="small"
-                variant="outlined"
-                disabled={busy}
-                onClick={() => void say(replyToCard)}
-              >
-                {findings && !text.trim()
-                  ? `Send review to ${agentName}`
-                  : reviewing
-                    ? "Ask for changes"
-                    : `Send to ${agentName}`}
+            )}
+            <ActivityLabel activity={activity} />
+            {card.sessionId && (
+              <Button size="small" onClick={() => open(card.sessionId!, card.agent)}>
+                {activity === "asking" && !reviewerAsking
+                  ? "Open conversation to answer"
+                  : "Open conversation"}
               </Button>
             )}
-            <Button
-              size="small"
-              color="inherit"
-              disabled={busy || !text.trim()}
-              onClick={() => void say(commentOnCard)}
-            >
-              Just comment
-            </Button>
+            {card.review && (
+              <Button size="small" onClick={() => open(card.review!.sessionId, card.review!.agent)}>
+                {reviewerAsking ? "Open review to answer" : "Open review"}
+              </Button>
+            )}
           </Box>
-        </Section>
-      </DialogContent>
+          {(card.author || !!card.editors?.length) && (
+            <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
+              {card.author && (
+                <>
+                  Added by <AuthorName author={card.author} />
+                </>
+              )}
+              {card.editors?.map((e, i) => (
+                <Fragment key={i}>
+                  {i > 0 ? ", " : card.author ? " · changed by " : "Changed by "}
+                  <AuthorName author={e} />
+                </Fragment>
+              ))}
+            </Typography>
+          )}
+          {card.review?.account && (
+            <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.5 }}>
+              Review by {agents.find((a) => a.id === card.review?.agent)?.name ?? "an agent"}, asked
+              for by <AccountName account={card.review.account} />
+            </Typography>
+          )}
+          <Problem text={problem} />
 
-      {askingReview && (
-        <ReviewDialog projectId={project.id} card={card} onClose={() => setAskingReview(false)} />
-      )}
-      {linking && (
-        <LinkDialog
-          project={project}
-          onLink={(target, name) => linkToCard(project.id, card.id, target, name)}
-          onClose={() => setLinking(false)}
-        />
-      )}
-      <Dialog open={deleting} onClose={() => setDeleting(false)}>
-        <DialogContent>
-          <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Delete this card?</Typography>
-          <Typography sx={{ fontSize: 14, mb: 2 }}>
-            Its comments go with it. Docs and conversations stay.
-          </Typography>
-          <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
-            <Button color="inherit" onClick={() => setDeleting(false)}>
-              Keep it
-            </Button>
-            <Button
-              color="error"
-              variant="contained"
-              onClick={() => {
-                setDeleting(false);
-                void attempt(() => deleteCard(project.id, card.id)).then((ok) => ok && onClose());
-              }}
-            >
-              Delete
-            </Button>
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
+            {reviewing && (
+              <Button variant="contained" disabled={busy} onClick={() => void onMove("done")}>
+                Accept, move to Done
+              </Button>
+            )}
+            {!activity && card.column !== "done" && !reviewing && (
+              <Button
+                variant={card.sessionId ? "outlined" : "contained"}
+                disabled={busy || agents.length === 0}
+                onClick={(e) => (agents.length > 1 ? setChoosing(e.currentTarget) : give())}
+              >
+                {busy
+                  ? "Starting…"
+                  : card.sessionId
+                    ? "Start again with an agent"
+                    : "Give to an agent"}
+              </Button>
+            )}
+            {!activity && (card.column === "review" || card.column === "doing") && (
+              <Button
+                variant="outlined"
+                disabled={busy || agents.length === 0}
+                onClick={() => setAskingReview(true)}
+              >
+                {card.review ? "Ask for another review" : "Ask for a review"}
+              </Button>
+            )}
+            <Menu anchorEl={choosing} open={!!choosing} onClose={() => setChoosing(null)}>
+              {agents.map((a) => (
+                <MenuItem key={a.id} onClick={() => give(a.id)} sx={{ fontSize: 14 }}>
+                  {a.name}
+                </MenuItem>
+              ))}
+            </Menu>
           </Box>
+
+          <EditableText
+            title="Details"
+            text={card.description}
+            empty="No details. If you give this card to an agent, they’re its task."
+            onSave={(description) => updateCard(project.id, card.id, { description })}
+          />
+
+          <Section
+            title="Links"
+            action={
+              <Button size="small" onClick={() => setLinking(true)}>
+                Add link
+              </Button>
+            }
+          >
+            {card.links.map((l) => (
+              <Box key={l.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5 }}>
+                {l.kind === "doc" ? <FileText size={16} /> : <Globe size={16} />}
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  {l.kind === "doc" ? (
+                    <Link
+                      component="button"
+                      onClick={() => onOpenDoc(l.target)}
+                      sx={{ fontSize: 14.5, textAlign: "left" }}
+                    >
+                      {l.title ?? l.target}
+                    </Link>
+                  ) : (
+                    <Link
+                      href={l.target}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      sx={{ fontSize: 14.5, overflowWrap: "anywhere" }}
+                    >
+                      {l.title ?? l.target}
+                    </Link>
+                  )}
+                  <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+                    {linkSource(l)}
+                    {l.account && (
+                      <>
+                        {" · added by "}
+                        <AccountName account={l.account} />
+                      </>
+                    )}
+                  </Typography>
+                </Box>
+                <IconButton
+                  size="small"
+                  aria-label={`Remove link ${l.title ?? l.target}`}
+                  title="Remove link"
+                  onClick={() => void attempt(() => unlinkFromCard(project.id, card.id, l.id))}
+                >
+                  <X size={14} />
+                </IconButton>
+              </Box>
+            ))}
+            {card.links.length === 0 && (
+              <Typography color="text.secondary" sx={{ fontSize: 14 }}>
+                Docs, Formstr Pages or web addresses that belong with this.
+              </Typography>
+            )}
+          </Section>
+
+          <Section title="Progress">
+            {card.comments.map((c) => (
+              <Box key={c.id} sx={{ py: 1, borderTop: 1, borderColor: "divider" }}>
+                <Markdown text={c.text} />
+                <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.25 }}>
+                  {c.account ? (
+                    <AuthorName
+                      author={{ agent: c.by === "person" ? undefined : c.name, account: c.account }}
+                    />
+                  ) : (
+                    c.name
+                  )}{" "}
+                  · {ago(c.at)}
+                </Typography>
+              </Box>
+            ))}
+            <TextField
+              fullWidth
+              multiline
+              maxRows={8}
+              size="small"
+              inputRef={box}
+              placeholder={reviewing && canReply ? "What should change?" : "Write a comment…"}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              slotProps={{ htmlInput: { "aria-label": "Comment" } }}
+              sx={{ mt: 1 }}
+            />
+            <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
+              {canReply && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => void say(replyToCard)}
+                >
+                  {findings && !text.trim()
+                    ? `Send review to ${agentName}`
+                    : reviewing
+                      ? "Ask for changes"
+                      : `Send to ${agentName}`}
+                </Button>
+              )}
+              <Button
+                size="small"
+                color="inherit"
+                disabled={busy || !text.trim()}
+                onClick={() => void say(commentOnCard)}
+              >
+                Just comment
+              </Button>
+            </Box>
+          </Section>
         </DialogContent>
+
+        {askingReview && (
+          <ReviewDialog projectId={project.id} card={card} onClose={() => setAskingReview(false)} />
+        )}
+        {linking && (
+          <LinkDialog
+            project={project}
+            onLink={(target, name) => linkToCard(project.id, card.id, target, name)}
+            onClose={() => setLinking(false)}
+          />
+        )}
+        <Dialog open={deleting} onClose={() => setDeleting(false)}>
+          <DialogContent>
+            <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Delete this card?</Typography>
+            <Typography sx={{ fontSize: 14, mb: 2 }}>
+              Its comments go with it. Docs and conversations stay.
+            </Typography>
+            <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
+              <Button color="inherit" onClick={() => setDeleting(false)}>
+                Keep it
+              </Button>
+              <Button
+                color="error"
+                variant="contained"
+                onClick={() => {
+                  setDeleting(false);
+                  void attempt(() => deleteCard(project.id, card.id)).then((ok) => ok && onClose());
+                }}
+              >
+                Delete
+              </Button>
+            </Box>
+          </DialogContent>
+        </Dialog>
       </Dialog>
-    </Dialog>
+    </AccountsShown.Provider>
   );
 }

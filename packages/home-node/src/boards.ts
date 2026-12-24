@@ -56,6 +56,13 @@ export interface Card {
   author?: Author;
   /** Others who changed its title or description since. */
   editors?: Author[];
+  /**
+   * Whose words the title and the details are now. A person who saves one makes
+   * it theirs; an agent's change only adds it, so it can't pass on someone
+   * else's text as its person's. Unset if not known, like `author`.
+   */
+  titleBy?: Author[];
+  descriptionBy?: Author[];
   column: ColumnId;
   /** The agent it was given to, and the conversation it's working in. */
   agent?: string;
@@ -79,6 +86,8 @@ export interface Board {
 interface BoardFile extends Board {
   /** Conversations that have this board's tools. */
   sessions: string[];
+  /** Who each of them works for; null for nobody in particular. Not known for older ones. */
+  workFor?: Record<string, Account | null>;
 }
 
 const MAX = { title: 200, description: 20_000, comment: 8000, target: 2000 } as const;
@@ -106,6 +115,13 @@ const sameAuthor = (a: Author | undefined, b: Author) =>
 
 /** Nothing to record: a person, in a project without an account. */
 const known = (author: Author) => !!author.agent || !!author.account;
+
+/** Whose text it is once `author` has saved it. */
+function textBy(before: Author[] | undefined, author: Author): Author[] | undefined {
+  if (!author.agent) return author.account ? [author] : undefined;
+  const others = (before ?? []).filter((a) => !sameAuthor(a, author));
+  return [...others, author].slice(-MAX_EDITORS);
+}
 
 export class BoardStore {
   private readonly boards = new Map<string, BoardFile>();
@@ -138,11 +154,13 @@ export class BoardStore {
     const title = text(input.title, "title");
     if (!title) throw new Error("Give the card a title.");
     if (input.column !== undefined && !isColumn(input.column)) throw new Error("No such column.");
+    const description = text(input.description, "description");
     const card: Card = {
       id: randomUUID(),
       title,
-      description: text(input.description, "description"),
-      ...(known(author) ? { author } : {}),
+      description,
+      ...(known(author) ? { author, titleBy: [author] } : {}),
+      ...(known(author) && description ? { descriptionBy: [author] } : {}),
       column: (input.column as ColumnId | undefined) ?? "todo",
       links: [],
       comments: [],
@@ -168,11 +186,13 @@ export class BoardStore {
       change.description = text(input.description, "description");
     const card = this.card(projectId, cardId);
     const { editors = [] } = card;
-    const rewritten =
-      (change.title ?? card.title) !== card.title ||
-      (change.description ?? card.description) !== card.description;
+    const retitled = (change.title ?? card.title) !== card.title;
+    const rewritten = (change.description ?? card.description) !== card.description;
+    if (retitled) change.titleBy = textBy(card.titleBy, author);
+    if (rewritten)
+      change.descriptionBy = change.description ? textBy(card.descriptionBy, author) : undefined;
     if (
-      rewritten &&
+      (retitled || rewritten) &&
       known(author) &&
       !sameAuthor(card.author, author) &&
       !editors.some((e) => sameAuthor(e, author))
@@ -252,6 +272,11 @@ export class BoardStore {
     return this.patch(projectId, cardId, { agent, sessionId, runFor });
   }
 
+  /** The agent on a card now works for someone else. */
+  setRunFor(projectId: string, cardId: unknown, runFor?: Account): Card {
+    return this.patch(projectId, cardId, { runFor });
+  }
+
   /** Note who is reviewing a card. */
   setReview(projectId: string, cardId: unknown, review: CardReview): Card {
     const { reviewedIn = [] } = this.card(projectId, cardId);
@@ -269,14 +294,23 @@ export class BoardStore {
     });
   }
 
-  /** Let a conversation use this board's tools, now and when it's reopened. */
-  grant(projectId: string, sessionId: string): void {
+  /** Let a conversation use this board's tools, now and when it's reopened, working for an account. */
+  grant(projectId: string, sessionId: string, account?: Account): void {
     const board = this.load(projectId);
-    if (board.sessions.includes(sessionId)) return;
-    this.write(projectId, {
-      ...board,
-      sessions: [...board.sessions, sessionId].slice(-MAX_SESSIONS),
-    });
+    const sessions = board.sessions.includes(sessionId)
+      ? board.sessions
+      : [...board.sessions, sessionId].slice(-MAX_SESSIONS);
+    const workFor = Object.fromEntries(
+      Object.entries({ ...board.workFor, [sessionId]: account ?? null }).filter(([id]) =>
+        sessions.includes(id),
+      ),
+    );
+    this.write(projectId, { ...board, sessions, workFor });
+  }
+
+  /** Who a conversation works for; null for nobody in particular, undefined if not known. */
+  worksFor(projectId: string, sessionId: string): Account | null | undefined {
+    return this.load(projectId).workFor?.[sessionId];
   }
 
   /** The project whose board a conversation may use. */
@@ -295,7 +329,9 @@ export class BoardStore {
     const board = this.load(projectId);
     const uses = (c: Card) => c.sessionId === sessionId || !!c.reviewedIn?.includes(sessionId);
     if (!board.sessions.includes(sessionId) && !board.cards.some(uses)) return false;
+    const { [sessionId]: _gone, ...workFor } = board.workFor ?? {};
     this.write(projectId, {
+      workFor,
       sessions: board.sessions.filter((s) => s !== sessionId),
       cards: board.cards.map((c) => {
         if (!uses(c)) return c;

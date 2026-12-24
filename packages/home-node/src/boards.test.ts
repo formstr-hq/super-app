@@ -57,6 +57,19 @@ describe("BoardStore", () => {
     expect(b.card("p", "c").author).toBeUndefined();
   });
 
+  it("makes a text a person's when they save it, but not when their agent does", () => {
+    const b = new BoardStore(scratch());
+    const [alice, bob] = ["a", "b"].map((c) => ({ account: { pubkey: c.repeat(64) } }));
+    const agent = { ...alice, agent: "Claude" };
+    const { id } = b.add("p", { title: "Plan", description: "One" }, bob);
+    b.update("p", id, { description: "One, two" }, agent);
+    expect(b.card("p", id)).toMatchObject({ titleBy: [bob], descriptionBy: [bob, agent] });
+    b.update("p", id, { description: "Two" }, alice);
+    expect(b.card("p", id)).toMatchObject({ titleBy: [bob], descriptionBy: [alice] });
+    b.update("p", id, { title: "Mine" }); // a person, no account
+    expect(b.card("p", id).titleBy).toBeUndefined();
+  });
+
   it("doesn't write over a damaged board", () => {
     const dir = scratch();
     writeFileSync(join(dir, "p.json"), "{oops");

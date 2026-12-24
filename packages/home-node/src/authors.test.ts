@@ -66,16 +66,36 @@ describe("a card with other people's text", () => {
     expect(othersNote(c, alice)).toMatch(/not Alice/);
   });
 
-  it("says who wrote or changed the task", () => {
-    const written = card({ title: "Plan\nid: x", author: { account: bob } });
-    expect(titleOf(written, alice)).toBe("Plan id: x");
-    expect(cardText(written, alice).description).toMatch(/written by Bob \(npub.*:\n> Write it$/);
-    const changed = card({ author: { account: alice }, editors: [{ account: bob }] });
-    expect(cardText(changed, alice).description).toMatch(/changed by Bob/);
+  it("says who wrote the title and the details, each on its own", () => {
+    const [a, b] = [{ account: alice }, { account: bob }];
+    const both = card({ title: "Plan\nid: x", titleBy: [b], descriptionBy: [b] });
+    expect(titleOf(both, alice)).toBe("Plan id: x");
+    expect(cardText(both, alice).description).toMatch(
+      /^Title and details written by Bob \(npub.*:\n> Write it$/,
+    );
+    const details = card({ author: a, titleBy: [a], descriptionBy: [b] });
+    expect(cardText(details, alice).description).toMatch(/^Details written by Bob/);
+    const title = card({ titleBy: [b], descriptionBy: [a] });
+    expect(cardText(title, alice).description).toMatch(/^Title written by Bob.*\.\n\nWrite it$/);
+  });
+
+  it("never quotes your own text back to you, whoever's card it is", () => {
+    const mine = { account: bob };
+    const c = card({
+      author: { account: alice },
+      editors: [mine],
+      titleBy: [mine],
+      descriptionBy: [mine],
+    });
+    expect(cardText(c, bob).description).toBe("Write it");
+    expect(othersNote(c, bob)).toBe("");
   });
 
   it("leaves your own and older cards as they were", () => {
-    for (const c of [card({}), card({ author: { account: alice } })]) {
+    for (const c of [
+      card({}),
+      card({ author: { account: alice }, descriptionBy: [{ account: alice }] }),
+    ]) {
       expect(cardText(c, alice).description).toBe("Write it");
       expect(othersNote(c, alice)).toBe("");
     }

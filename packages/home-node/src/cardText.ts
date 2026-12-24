@@ -17,27 +17,32 @@ import type { Card, CardComment } from "./boards.js";
 export const byOf = (c: CardComment): Author =>
   c.by === "person" ? { account: c.account } : { agent: c.name, account: c.account };
 
-/** The other people whose words are in the card's title and details. */
-const othersIn = (card: Card, me?: Account): Author[] =>
-  [card.author, ...(card.editors ?? [])].filter((a): a is Author => isOther(a?.account, me));
+/** Is any of a text someone else's? */
+const byOthers = (by: Author[] | undefined, me?: Account): by is Author[] =>
+  !!by?.some((a) => isOther(a.account, me));
 
 export function titleOf(card: Card, me?: Account): string {
-  return othersIn(card, me).length ? oneLine(card.title) : card.title;
+  return byOthers(card.titleBy, me) ? oneLine(card.title) : card.title;
 }
 
 const indent = (text: string) => text.replace(/^/gm, "  ");
 
 export function cardText(card: Card, me?: Account) {
-  const others = othersIn(card, me);
-  const names = others.map((a) => authorName(a, me)).join(", ");
-  const wrote = others.length && isOther(card.author?.account, me) ? "written" : "changed";
+  const writers = (by: Author[]) => by.map((a) => authorName(a, me)).join(", ");
+  const title = byOthers(card.titleBy, me) && writers(card.titleBy);
+  const details =
+    !!card.description && byOthers(card.descriptionBy, me) && writers(card.descriptionBy);
   return {
     title: titleOf(card, me),
-    description: !others.length
-      ? card.description
-      : card.description
-        ? `Title and details ${wrote} by ${names}:\n${quote(card.description)}`
-        : `Title ${wrote} by ${names}.`,
+    /** The details, and who wrote them and the title if someone else did. */
+    description: [
+      title && title !== details && `Title written by ${title}.`,
+      details
+        ? `${title === details ? "Title and details" : "Details"} written by ${details}:\n${quote(card.description)}`
+        : card.description,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
     links: card.links
       .map((l) => {
         if (!isOther(l.account, me)) return `- ${l.title ? `${l.title}: ` : ""}${l.target}`;
@@ -60,7 +65,8 @@ export function cardText(card: Card, me?: Account) {
 /** What to make of other people's text, if the card has any. */
 export function othersNote(card: Card, me?: Account): string {
   const has =
-    othersIn(card, me).length > 0 ||
+    byOthers(card.titleBy, me) ||
+    byOthers(card.descriptionBy, me) ||
     [...card.links, ...card.comments].some((x) => isOther(x.account, me));
   if (!has) return "";
   const person = me ? accountName(me, me) : "the person you work for";
