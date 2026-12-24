@@ -771,6 +771,8 @@ export class AgentHub {
       switch (msg.method) {
         case "_karm/projects/list":
           return reply({ result: { projects: this.projectList() } });
+        case "_karm/projects/accounts":
+          return reply({ result: { accounts: store.accounts() } });
         case "_karm/projects/context":
           return reply({ result: store.readContext(params.id) });
         case "_karm/projects/save_context":

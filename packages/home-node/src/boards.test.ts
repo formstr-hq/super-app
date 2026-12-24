@@ -38,6 +38,38 @@ describe("BoardStore", () => {
     expect(() => b.get("../p")).toThrow();
   });
 
+  it("opens boards from before authors were recorded", () => {
+    const dir = scratch();
+    const comment = { id: "m", by: "person", name: "You", text: "Hi", at: "" };
+    const old = { id: "c", title: "Old", description: "", column: "todo", links: [] };
+    writeFileSync(
+      join(dir, "p.json"),
+      JSON.stringify({ cards: [{ ...old, comments: [comment] }], sessions: [] }),
+    );
+    const b = new BoardStore(dir);
+    expect(b.card("p", "c").comments).toEqual([comment]);
+    const account = { pubkey: "a".repeat(64), name: "Alice" };
+    b.update("p", "c", { title: "Old" }, { account }); // changes nothing
+    expect(b.card("p", "c").editors).toBeUndefined();
+    b.update("p", "c", { title: "New" }, { account });
+    b.update("p", "c", { title: "Newer" }, { account });
+    expect(new BoardStore(dir).card("p", "c")).toMatchObject({ editors: [{ account }] });
+    expect(b.card("p", "c").author).toBeUndefined();
+  });
+
+  it("makes a text a person's when they save it, but not when their agent does", () => {
+    const b = new BoardStore(scratch());
+    const [alice, bob] = ["a", "b"].map((c) => ({ account: { pubkey: c.repeat(64) } }));
+    const agent = { ...alice, agent: "Claude" };
+    const { id } = b.add("p", { title: "Plan", description: "One" }, bob);
+    b.update("p", id, { description: "One, two" }, agent);
+    expect(b.card("p", id)).toMatchObject({ titleBy: [bob], descriptionBy: [bob, agent] });
+    b.update("p", id, { description: "Two" }, alice);
+    expect(b.card("p", id)).toMatchObject({ titleBy: [bob], descriptionBy: [alice] });
+    b.update("p", id, { title: "Mine" }); // a person, no account
+    expect(b.card("p", id).titleBy).toBeUndefined();
+  });
+
   it("doesn't write over a damaged board", () => {
     const dir = scratch();
     writeFileSync(join(dir, "p.json"), "{oops");

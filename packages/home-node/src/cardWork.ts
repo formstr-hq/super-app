@@ -13,8 +13,10 @@
  *
  * The hub runs the conversations; this decides what they mean for the cards.
  */
+import { accountName, authorName, isOther, quote, type Account } from "./authors.js";
 import { isColumn, type BoardStore, type Card, type CardComment, type ColumnId } from "./boards.js";
 import type { AgentBoard } from "./boardTools.js";
+import { byOf, cardText, othersNote, titleOf } from "./cardText.js";
 import {
   createDoc,
   docInfo,
@@ -87,6 +89,8 @@ export class CardWork {
     const project = this.projects.find(params.projectId);
     const id = project.id;
     const cardId = params.cardId;
+    // Always the project's own account, whoever the device is signed in as.
+    const account = this.projects.accountOf(id);
     const changed = (card?: Card) => {
       this.talk.boardChanged(id);
       return card ? { card } : {};
@@ -95,15 +99,15 @@ export class CardWork {
       case "_karm/board/get":
         return this.boards.get(id);
       case "_karm/board/add":
-        return changed(this.boards.add(id, params));
+        return changed(this.boards.add(id, params, { account }));
       case "_karm/board/update":
-        return changed(this.boards.update(id, cardId, params));
+        return changed(this.boards.update(id, cardId, params, { account }));
       case "_karm/board/move":
         return changed(this.boards.move(id, cardId, params.column, params.index));
       case "_karm/board/comment":
-        return changed(this.boards.comment(id, cardId, "person", "You", params.text));
+        return changed(this.comment(id, cardId, params.text));
       case "_karm/board/link":
-        return changed(this.link(project, cardId, params.target, params.title));
+        return changed(this.link(project, cardId, params.target, params.title, account));
       case "_karm/board/unlink":
         return changed(this.boards.unlink(id, cardId, params.linkId));
       case "_karm/board/delete":
@@ -150,6 +154,8 @@ export class CardWork {
   agentBoard(projectId: string, agentId: string, sessionId?: string): AgentBoard {
     const project = this.projects.find(projectId);
     const name = this.talk.agentName(agentId);
+    const account = () => this.accountIn(projectId, sessionId);
+    const author = () => ({ agent: name, account: account() });
     const open = (id: unknown) => {
       const card = this.boards.card(projectId, id);
       if (card.column === "done")
@@ -163,21 +169,31 @@ export class CardWork {
     const reviewing = (id: unknown) =>
       !!sessionId && !!this.boards.card(projectId, id).reviewedIn?.includes(sessionId);
     return {
+      account,
       cards: () => this.boards.get(projectId).cards,
       card: (id) => this.boards.card(projectId, id),
-      add: (title, description) => changed(this.boards.add(projectId, { title, description })),
+      add: (title, description) =>
+        changed(this.boards.add(projectId, { title, description }, author())),
       update: (id, change) => {
         if (reviewing(id))
           throw new Error("You're reviewing this card. Comment on it instead of changing it.");
         return changed(
-          this.boards.update(projectId, open(id).id, change as Record<string, unknown>),
+          this.boards.update(projectId, open(id).id, change as Record<string, unknown>, author()),
         );
       },
       comment: (id, text) =>
         changed(
           reviewing(id)
-            ? this.boards.comment(projectId, id, "agent", `${name} (review)`, text, sessionId)
-            : this.boards.comment(projectId, id, "agent", name, text),
+            ? this.boards.comment(
+                projectId,
+                id,
+                "agent",
+                `${name} (review)`,
+                text,
+                account(),
+                sessionId,
+              )
+            : this.boards.comment(projectId, id, "agent", name, text, account()),
         ),
       move: (id, column) => {
         if (column === "done")
@@ -187,7 +203,8 @@ export class CardWork {
           throw new Error("You're reviewing this card. Comment on it; the person moves it.");
         return changed(this.boards.move(projectId, open(id).id, column));
       },
-      link: (id, target, title) => changed(this.link(project, open(id).id, target, title)),
+      link: (id, target, title) =>
+        changed(this.link(project, open(id).id, target, title, account())),
     };
   }
 
@@ -199,9 +216,18 @@ export class CardWork {
     );
   }
 
-  /** Let a conversation use the project's board from now on. */
+  /** Let a conversation use the project's board from now on, for the project's account. */
   grant(projectId: string, sessionId: string): void {
-    this.boards.grant(projectId, sessionId);
+    this.boards.grant(projectId, sessionId, this.projects.accountOf(projectId));
+  }
+
+  /**
+   * Who a conversation works for: the account it was started as, or last asked
+   * for changes as, even if the project has another one by now.
+   */
+  private accountIn(projectId: string, sessionId: string | undefined): Account | undefined {
+    const known = sessionId ? this.boards.worksFor(projectId, sessionId) : undefined;
+    return known === undefined ? this.projects.accountOf(projectId) : (known ?? undefined);
   }
 
   hasProject(projectId: unknown): projectId is string {
@@ -225,7 +251,8 @@ export class CardWork {
     if (reviewed) this.reviewEnded(projectId, reviewed, sessionId, end);
     const cards = all.filter((c) => c.sessionId === sessionId && c.column === "doing");
     for (const card of cards) {
-      const note = (text: string) => this.boards.comment(projectId, card.id, "karm", "Karm", text);
+      const me = this.accountIn(projectId, sessionId);
+      const note = (text: string) => this.note(projectId, card.id, text, me);
       const agent = this.talk.agentName(card.agent);
       if (end.error) note(`${agent} stopped: ${end.error.message}`.slice(0, 1000));
       else if (end.stopReason === "cancelled") note(`${agent} was stopped before it finished.`);
@@ -244,6 +271,7 @@ export class CardWork {
 
   private reviewEnded(projectId: string, card: Card, sessionId: string, end: TurnEnd): void {
     const agent = this.talk.agentName(card.review?.agent);
+    const me = this.accountIn(projectId, sessionId);
     const from = card.comments.findIndex((c) => c.id === this.before.get(sessionId));
     const reported = card.comments.slice(from + 1).some((c) => c.review === sessionId);
     const finished = !end.error && (!end.stopReason || end.stopReason === "end_turn");
@@ -251,7 +279,7 @@ export class CardWork {
     if (finished && !reported && answer) {
       // It couldn't comment (or didn't): what it said last is its review.
       const text = answer.length > MAX_ANSWER ? `${answer.slice(0, MAX_ANSWER)}…` : answer;
-      this.boards.comment(projectId, card.id, "agent", `${agent} (review)`, text, sessionId);
+      this.boards.comment(projectId, card.id, "agent", `${agent} (review)`, text, me, sessionId);
       return;
     }
     const text = end.error
@@ -261,7 +289,7 @@ export class CardWork {
         : end.stopReason && end.stopReason !== "end_turn"
           ? `${agent} stopped its review early. Open the review to see how far it got.`
           : !reported && `${agent} has finished its review. Open the review to read it.`;
-    if (text) this.boards.comment(projectId, card.id, "karm", "Karm", text);
+    if (text) this.note(projectId, card.id, text, me);
   }
 
   forgetConversation(sessionId: string): void {
@@ -275,6 +303,18 @@ export class CardWork {
 
   removeProject(projectId: string): void {
     this.boards.remove(projectId);
+  }
+
+  /** What the person says on a card, as the project's account. */
+  private comment(projectId: string, cardId: unknown, text: unknown): Card {
+    const account = this.projects.accountOf(projectId);
+    const name = account ? accountName(account, account) : "You";
+    return this.boards.comment(projectId, cardId, "person", name, text, account);
+  }
+
+  /** Karm saying what happened, in work for an account. */
+  private note(projectId: string, cardId: string, text: string, account?: Account): Card {
+    return this.boards.comment(projectId, cardId, "karm", "Karm", text, account);
   }
 
   private working(card: Card): boolean {
@@ -306,20 +346,32 @@ export class CardWork {
     return project.folder;
   }
 
-  private link(project: Project, cardId: unknown, target: unknown, title: unknown): Card {
+  private link(
+    project: Project,
+    cardId: unknown,
+    target: unknown,
+    title: unknown,
+    account?: Account,
+  ): Card {
     const t = typeof target === "string" ? target.trim() : "";
     if (!t) throw new Error("What should it link to?");
     const name = typeof title === "string" ? title : undefined;
     if (/^[a-z][a-z\d+.-]*:/i.test(t)) {
       if (!/^https?:\/\//i.test(t) || !URL.canParse(t))
         throw new Error("That address doesn't look right. Use one that starts with https://");
-      return this.boards.link(project.id, cardId, { kind: "web", target: t, title: name });
+      return this.boards.link(project.id, cardId, {
+        kind: "web",
+        target: t,
+        title: name,
+        account,
+      });
     }
     const doc = docInfo(this.folder(project), t);
     return this.boards.link(project.id, cardId, {
       kind: "doc",
       target: doc.path,
       title: name || doc.title,
+      account,
     });
   }
 
@@ -331,12 +383,13 @@ export class CardWork {
       const { sessionId, agent } = await this.inTime(
         this.talk.start(agentId, project.folder, project.id),
       );
-      this.boards.assign(project.id, card.id, agent, sessionId);
+      const me = this.accountIn(project.id, sessionId);
+      this.boards.assign(project.id, card.id, agent, sessionId, me);
       const next = this.boards.move(project.id, card.id, "doing");
       this.pass(next, sessionId);
       this.send(next, sessionId, [
-        { type: "text", text: cardMessage(next) },
-        { type: "text", text: cardBriefing(project, next) },
+        { type: "text", text: cardMessage(next, me) },
+        { type: "text", text: cardBriefing(project, next, me) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
@@ -357,13 +410,20 @@ export class CardWork {
     this.starting.add(card.id);
     try {
       await this.inTime(this.talk.open(card.sessionId, card.agent, project.folder));
-      this.boards.comment(project.id, card.id, "person", "You", said);
+      this.comment(project.id, card.id, said);
+      // From here on it works for whoever asked.
+      const me = this.projects.accountOf(project.id);
+      this.boards.grant(project.id, card.sessionId, me);
+      this.boards.setRunFor(project.id, card.id, me);
       const next = this.boards.move(project.id, card.id, "doing");
       const findings = this.pass(next, card.sessionId);
       this.send(next, card.sessionId, [
         { type: "text", text: said },
-        ...findings.map((c): Said => ({ type: "text", text: `From ${c.name}:\n\n${c.text}` })),
-        { type: "text", text: cardBriefing(project, next) },
+        ...findings.map((c): Said => {
+          const text = isOther(c.account, me) ? quote(c.text) : c.text;
+          return { type: "text", text: `From ${authorName(byOf(c), me)}:\n\n${text}` };
+        }),
+        { type: "text", text: cardBriefing(project, next, me) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
@@ -398,20 +458,15 @@ export class CardWork {
       const { sessionId, agent } = await this.inTime(
         this.talk.start(agentId, project.folder, project.id),
       );
-      const message = reviewMessage(this.boards.card(project.id, card.id), asked);
-      this.boards.setReview(project.id, card.id, { agent, sessionId });
+      const me = this.accountIn(project.id, sessionId);
+      const message = reviewMessage(this.boards.card(project.id, card.id), asked, me);
+      this.boards.setReview(project.id, card.id, { agent, sessionId, account: me });
       const note = `Asked ${this.talk.agentName(agent)} for a review.`;
-      this.boards.comment(
-        project.id,
-        card.id,
-        "karm",
-        "Karm",
-        asked ? `${note}\n\n${asked}` : note,
-      );
+      this.note(project.id, card.id, asked ? `${note}\n\n${asked}` : note, me);
       const next = this.boards.move(project.id, card.id, "review");
       this.send(next, sessionId, [
         { type: "text", text: message },
-        { type: "text", text: reviewBriefing(project, next) },
+        { type: "text", text: reviewBriefing(project, next, me) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
@@ -431,32 +486,27 @@ const MAX_INSTRUCTIONS = 4000;
 const MAX_ANSWER = 7900;
 
 /** What the reviewer is asked, with everything said about the work so far. */
-function reviewMessage(card: Card, instructions: string): string {
-  const said = card.comments.filter((c) => c.by !== "karm");
+function reviewMessage(card: Card, instructions: string, me?: Account): string {
+  const { description, links, comments } = cardText(card, me);
   return [
-    `Review the work on this card: ${card.title}`,
+    `Review the work on this card: ${titleOf(card, me)}`,
     instructions,
-    card.description && `What was asked for:\n${card.description}`,
-    linked(card),
-    said.length && `Comments:\n${said.map((c) => `- ${c.name}: ${c.text}`).join("\n")}`,
+    description && `What was asked for:\n${description}`,
+    links && `Linked:\n${links}`,
+    comments((c) => c.by !== "karm"),
   ]
     .filter(Boolean)
     .join("\n\n");
 }
 
-const linked = (card: Card) =>
-  card.links.length &&
-  `Linked:\n${card.links.map((l) => `- ${l.title ? `${l.title}: ` : ""}${l.target}`).join("\n")}`;
-
 /** The card as the person's first message: what they see in the conversation. */
-function cardMessage(card: Card): string {
-  const told = card.comments.filter((c) => c.by === "person" || c.review);
+function cardMessage(card: Card, me?: Account): string {
+  const { title, description, links, comments } = cardText(card, me);
   return [
-    card.title,
-    card.description,
-    linked(card),
-    told.length &&
-      `Comments:\n${told.map((c) => `- ${c.review ? `${c.name}: ` : ""}${c.text}`).join("\n")}`,
+    title,
+    description,
+    links && `Linked:\n${links}`,
+    comments((c) => c.by === "person" || !!c.review, true),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -482,34 +532,38 @@ const publishing = (p: Project) =>
     : "";
 
 /** What the agent also needs to know. The tag keeps it out of the chat. */
-function briefing(p: Project, card: Card, part: string): string {
+function briefing(p: Project, card: Card, me: Account | undefined, part: string): string {
   return [
     "<karm-project>",
     `This is a card on the board of the project "${p.name}". Card id: ${card.id}`,
+    me && `You work for ${accountName(me, me)}.`,
     p.goal && `What done looks like for the project: ${p.goal}`,
     p.status && `Where it stands: ${p.status}`,
     p.folder && p.context && `Before starting, read ${p.context} for context.`,
     part,
+    othersNote(card, me),
     "</karm-project>",
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-function cardBriefing(p: Project, card: Card): string {
+function cardBriefing(p: Project, card: Card, me?: Account): string {
   return briefing(
     p,
     card,
+    me,
     "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
       "comment on the card in a line or two and move it to review. Put longer findings in a " +
       `markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)}`,
   );
 }
 
-function reviewBriefing(p: Project, card: Card): string {
+function reviewBriefing(p: Project, card: Card, me?: Account): string {
   return briefing(
     p,
     card,
+    me,
     "Someone else did this work and you are reviewing it with fresh eyes. Find the work first: it may be " +
       "on another git branch, in another worktree or in a pull request, not only in this folder. Check " +
       "that it does what the card asks, and look for mistakes. Report problems, don't fix them: leave the " +

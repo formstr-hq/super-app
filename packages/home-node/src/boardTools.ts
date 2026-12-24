@@ -8,13 +8,17 @@
  */
 import { randomBytes } from "node:crypto";
 
+import type { Account } from "./authors.js";
 import type { Card } from "./boards.js";
+import { cardText, othersNote, titleOf } from "./cardText.js";
 
 export const MCP_NAME = "karm";
 export const MCP_PATH = "/mcp";
 
 /** The board of one project, as an agent in one conversation sees it. */
 export interface AgentBoard {
+  /** The account the agent works for, if the project has one. */
+  account(): Account | undefined;
   cards(): Card[];
   card(id: unknown): Card;
   add(title: unknown, description: unknown): Card;
@@ -36,19 +40,19 @@ interface Tool {
   run(board: AgentBoard, args: Record<string, unknown>): string;
 }
 
-const line = (c: Card) => `- [${c.column}] ${c.title} (id: ${c.id})`;
+const line = (c: Card, me?: Account) => `- [${c.column}] ${titleOf(c, me)} (id: ${c.id})`;
 
-function describe(c: Card): string {
+function describe(c: Card, me?: Account): string {
+  const { title, description, links, comments } = cardText(c, me);
   return [
-    `${c.title}\nid: ${c.id}\ncolumn: ${c.column}`,
-    c.description && `\n${c.description}`,
-    c.links.length &&
-      `\nLinks:\n${c.links.map((l) => `- ${l.title ? `${l.title}: ` : ""}${l.target}`).join("\n")}`,
-    c.comments.length &&
-      `\nComments:\n${c.comments.map((m) => `- ${m.by === "person" ? "The person" : m.name}: ${m.text}`).join("\n")}`,
+    `${title}\nid: ${c.id}\ncolumn: ${c.column}`,
+    description,
+    links && `Links:\n${links}`,
+    comments(() => true),
+    othersNote(c, me),
   ]
     .filter(Boolean)
-    .join("\n");
+    .join("\n\n");
 }
 
 const TOOLS: Tool[] = [
@@ -57,7 +61,11 @@ const TOOLS: Tool[] = [
     description: "List the cards on this project's board, with their columns and ids.",
     properties: {},
     readOnly: true,
-    run: (b) => b.cards().map(line).join("\n") || "The board is empty.",
+    run: (b) =>
+      b
+        .cards()
+        .map((c) => line(c, b.account()))
+        .join("\n") || "The board is empty.",
   },
   {
     name: "get_card",
@@ -65,14 +73,14 @@ const TOOLS: Tool[] = [
     properties: { card_id: CARD_ID },
     required: ["card_id"],
     readOnly: true,
-    run: (b, a) => describe(b.card(a.card_id)),
+    run: (b, a) => describe(b.card(a.card_id), b.account()),
   },
   {
     name: "add_card",
     description: "Add a card to To do. Use it for work that should be done later, not for notes.",
     properties: { title: str("Short title"), description: str("What needs doing (markdown)") },
     required: ["title"],
-    run: (b, a) => `Added.\n${line(b.add(a.title, a.description))}`,
+    run: (b, a) => `Added.\n${line(b.add(a.title, a.description), b.account())}`,
   },
   {
     name: "update_card",
@@ -80,7 +88,7 @@ const TOOLS: Tool[] = [
     properties: { card_id: CARD_ID, title: str("New title"), description: str("New description") },
     required: ["card_id"],
     run: (b, a) =>
-      `Changed.\n${line(b.update(a.card_id, { title: a.title, description: a.description }))}`,
+      `Changed.\n${line(b.update(a.card_id, { title: a.title, description: a.description }), b.account())}`,
   },
   {
     name: "comment_on_card",
@@ -102,7 +110,7 @@ const TOOLS: Tool[] = [
       column: { type: "string", enum: ["todo", "doing", "review"] },
     },
     required: ["card_id", "column"],
-    run: (b, a) => `Moved.\n${line(b.move(a.card_id, a.column))}`,
+    run: (b, a) => `Moved.\n${line(b.move(a.card_id, a.column), b.account())}`,
   },
   {
     name: "link_to_card",
