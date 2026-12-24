@@ -27,7 +27,7 @@ import {
   type ColumnId,
   type ProjectCard,
 } from "./boards";
-import { message, Problem } from "./projectParts";
+import { notSaved, Problem } from "./projectParts";
 
 /** The project's board in the shape Karm's Kanban screens draw. */
 const BOARD: KanbanBoard = {
@@ -131,7 +131,7 @@ function NewCardDialog({
       await addCard(projectId, { title, description, column });
       onClose();
     } catch (e) {
-      setProblem(message(e));
+      setProblem(notSaved(e));
       setSaving(false);
     }
   };

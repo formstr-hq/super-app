@@ -34,6 +34,13 @@ export class JsonRpcError extends Error {
   }
 }
 
+/** The connection ended before the answer came, so nobody knows whether it was done. */
+export class ConnectionLost extends Error {
+  constructor(message = "You're not connected to your computer right now.") {
+    super(message);
+  }
+}
+
 export class JsonRpcPeer {
   private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
   private readonly encoder = new TextEncoder();
@@ -53,6 +60,7 @@ export class JsonRpcPeer {
 
   /** Send a request and resolve with its result (or reject on error). */
   request<T = unknown>(method: string, params: RpcParams = {}): Promise<T> {
+    if (this.closed) return Promise.reject(new ConnectionLost());
     const id = this.nextId++;
     const promise = new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -69,7 +77,7 @@ export class JsonRpcPeer {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    for (const p of this.pending.values()) p.reject(new Error("peer closed"));
+    for (const p of this.pending.values()) p.reject(new ConnectionLost());
     this.pending.clear();
     try {
       await this.writer.close();
@@ -80,7 +88,11 @@ export class JsonRpcPeer {
 
   private async send(msg: unknown): Promise<void> {
     if (this.closed) return;
-    await this.writer.write(this.encoder.encode(JSON.stringify(msg) + "\n"));
+    try {
+      await this.writer.write(this.encoder.encode(JSON.stringify(msg) + "\n"));
+    } catch {
+      void this.close(); // the connection ended
+    }
   }
 
   private async readLoop(): Promise<void> {

@@ -12,6 +12,7 @@ import {
 import { ArrowLeft, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { useAgentStore } from "./agentStore";
 import {
   COLUMNS,
   createDoc,
@@ -23,7 +24,7 @@ import {
   type ProjectCard,
 } from "./boards";
 import { ago } from "./ConversationList";
-import { EditableText, message, Problem, Section } from "./projectParts";
+import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import type { Project } from "./projects";
 
 /** The project's docs, fetched again when the window comes back (files change outside Karm). */
@@ -112,7 +113,7 @@ export function ProjectDocs({
     try {
       onOpen((await createDoc(project.id, title ?? "")).path);
     } catch (e) {
-      setFailed(message(e));
+      setFailed(notSaved(e));
       setSaving(false);
     }
   };
@@ -201,7 +202,12 @@ export function ProjectDoc({
       (e) => setProblem(message(e)),
     );
   }, [project.id, path]);
-  useEffect(load, [load]);
+  // Also once connected, if there was no connection to open it with.
+  const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const opened = !!doc;
+  useEffect(() => {
+    if (!opened) load();
+  }, [load, connected, opened]);
   const linked = cards.filter((c) => c.links.some((l) => l.kind === "doc" && l.target === path));
   // About four characters to a token.
   const tokens = doc ? Math.max(1, Math.round(doc.text.length / 4000)) : 0;

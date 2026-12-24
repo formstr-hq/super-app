@@ -40,7 +40,7 @@ import {
 import { ago } from "./ConversationList";
 import { Markdown } from "./Markdown";
 import { ActivityLabel } from "./ProjectBoard";
-import { EditableText, message, Problem, Section } from "./projectParts";
+import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import type { Project } from "./projects";
 import { ReviewDialog } from "./ReviewDialog";
 
@@ -157,7 +157,7 @@ export function ProjectCardDialog({
       await what();
       return true;
     } catch (e) {
-      setProblem(message(e));
+      setProblem(notSaved(e));
       return false;
     } finally {
       setBusy(false);

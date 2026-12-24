@@ -39,6 +39,28 @@ export const RETRANSMIT_ATTEMPTS = 8;
 /** Delay before sending a standalone Ack when no Data is available to piggyback on. */
 export const DELAYED_ACK_MS = 200;
 
-/** Heartbeat interval and how many missed Pongs mark the session dead. */
+/** Opening a session: ask this often, and give up after this long without an answer. */
+export const SYN_RETRY_MS = 1_500;
+export const CONNECT_TIMEOUT_MS = 12_000;
+
+/**
+ * Heartbeat interval, and after how many unanswered Pings in a row the
+ * initiator gives up. Any frame from the peer counts as an answer.
+ */
 export const HEARTBEAT_MS = 15_000;
-export const MISSED_PONGS_DEAD = 2;
+export const MISSED_PINGS_DEAD = 2;
+
+/** `check()`: ask this often, and give up after this long without an answer. */
+export const CHECK_RETRY_MS = 1_500;
+export const CHECK_TIMEOUT_MS = 4_000;
+
+/**
+ * How long a session outlives a gap: the responder keeps one whose peer went
+ * silent, and the initiator one while none of its own relays can be reached.
+ */
+export const KEEP_SILENT_MS = 2 * 60_000;
+
+/** Hearing from a peer after this much silence, send again what it may have missed. */
+export const RESEND_AFTER_MS = 5_000;
+/** ...except what was sent this recently: it may be arriving right now. */
+export const IN_FLIGHT_MS = 1_000;
