@@ -29,8 +29,9 @@ export interface HomeNodeConfig {
    * Accounts on this computer, as public keys only (npubs or hex). An account
    * is added through the admin API with a request signed by that account and
    * confirmed on this computer; removing one happens on this computer too.
+   * An older single-string value is accepted; bad entries are skipped.
    */
-  owner?: string[];
+  owner?: string | string[];
   /**
    * The ACP harness to expose. OPTIONAL — if omitted, the daemon auto-detects
    * installed harnesses (opencode, Claude Code, Gemini) on PATH (zero-click).
@@ -150,6 +151,31 @@ export function decodePublicKey(value: string): string {
   return data as string;
 }
 
+/**
+ * The accounts list gives no access, so a bad entry (or an older single-string
+ * value) must never stop the home node from starting. Skip and log bad ones.
+ */
+function resolveOwners(value: HomeNodeConfig["owner"]): Set<string> {
+  const raw: unknown = value;
+  const entries: unknown[] =
+    typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+  const owners = new Set<string>();
+  for (const entry of entries) {
+    if (typeof entry !== "string") {
+      console.warn(`home-node: ignoring owner entry (not a public key): ${JSON.stringify(entry)}`);
+      continue;
+    }
+    try {
+      owners.add(decodePublicKey(entry));
+    } catch (e) {
+      console.warn(
+        `home-node: ignoring owner entry ${JSON.stringify(entry)}: ${(e as Error).message}`,
+      );
+    }
+  }
+  return owners;
+}
+
 export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig {
   if (!raw.nsec) throw new Error("config.nsec is required");
   if (!raw.relays?.length) throw new Error("config.relays must be non-empty");
@@ -222,7 +248,7 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
     secretKey: decodeNsec(raw.nsec),
     relays: raw.relays,
     whitelist: new Set((raw.whitelist ?? []).map(decodeNpub)),
-    owners: new Set((raw.owner ?? []).map(decodePublicKey)),
+    owners: resolveOwners(raw.owner),
     harness,
     exposed,
     harnessAuto,

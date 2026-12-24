@@ -136,8 +136,23 @@ describe("DevicesPage", () => {
       event: { id: "ev", pubkey: OTHER_HEX, sig: "sig" },
     });
     await waitFor(() =>
-      expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/confirm", { accept: true }),
+      expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/confirm", {
+        accept: true,
+        npub: OTHER_NPUB,
+      }),
     );
+  });
+
+  it("explains why Add account is unavailable when this account is already listed", async () => {
+    connectToOwnNode.mockResolvedValue(status({ owner: [OWNER_NPUB] }));
+    adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB] }));
+    render(<DevicesPage />);
+    expect(
+      await screen.findByText(
+        "This account is already on the list. Switch to the account you want to add.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add account" })).toBeDisabled();
   });
 
   it("shows a pending account request and can decline it", async () => {
@@ -152,7 +167,10 @@ describe("DevicesPage", () => {
     expect(screen.getByText(OTHER_NPUB)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Don't add" }));
     await waitFor(() =>
-      expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/confirm", { accept: false }),
+      expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/confirm", {
+        accept: false,
+        npub: OTHER_NPUB,
+      }),
     );
   });
 

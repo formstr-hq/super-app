@@ -1,7 +1,7 @@
 /**
  * The desktop app asks the signed-in account to sign a short-lived event before
- * it sets or changes the home node's owner. The home node verifies this event
- * before accepting the request.
+ * it asks the home node to add that account. The home node verifies this event
+ * before waiting for a yes on the computer.
  */
 import { signerManager } from "@formstr/core";
 import { nip19, type EventTemplate, type VerifiedEvent } from "nostr-tools";
@@ -11,7 +11,7 @@ export const OWNER_REQUEST_PATH = "/api/owner";
 export const OWNER_REQUEST_ACTION = "set-owner";
 
 /**
- * Build the owner request event for a node. Keep in sync with
+ * Build the add-account request event for a node. Keep in sync with
  * packages/home-node/src/owner.ts.
  */
 export function ownerRequestTemplate(

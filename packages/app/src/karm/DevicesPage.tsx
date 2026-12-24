@@ -86,6 +86,10 @@ function AccountRow({
 }) {
   const hex = npubToHex(npub);
   const name = useProfileName(hex);
+  const short = hex ? formatNpub(hex) : npub;
+  const hasProfileName = !!name && name !== short;
+  const isCurrent = !!hex && hex === currentPubkey;
+  const label = hasProfileName ? name : isCurrent ? "This account" : "Account";
   return (
     <Box
       sx={{
@@ -100,11 +104,11 @@ function AccountRow({
     >
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography>
-          {name}
-          {hex && hex === currentPubkey ? " (this account)" : ""}
+          {label}
+          {hasProfileName && isCurrent ? " (this account)" : ""}
         </Typography>
         <Typography variant="caption" color="text.secondary">
-          {formatNpub(hex ?? "")}
+          {short}
         </Typography>
       </Box>
       <Button size="small" color="inherit" disabled={busy} onClick={() => onRemove(npub)}>
@@ -243,8 +247,16 @@ export function DevicesPage() {
         return;
       }
       // We already confirmed on this computer in the dialog, so finish the add.
+      // Name the account so a newer request can't be confirmed by mistake.
       if (result.needsConfirmation) {
-        const confirmed = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept: true });
+        if (!result.pending?.npub) {
+          setOwnerError("The waiting account changed. Check the list and try again.");
+          return;
+        }
+        const confirmed = await adminApiRaw<OwnerResult>("/api/owner/confirm", {
+          accept: true,
+          npub: result.pending.npub,
+        });
         if (!confirmed.ok) {
           setOwnerError(confirmed.error ?? "Couldn't confirm the account.");
           return;
@@ -258,11 +270,11 @@ export function DevicesPage() {
     }
   };
 
-  const confirmPendingOwner = async (accept: boolean) => {
+  const confirmPendingOwner = async (accept: boolean, npub: string) => {
     setOwnerBusy(true);
     setOwnerError(null);
     try {
-      const result = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept });
+      const result = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept, npub });
       if (!result.ok) setOwnerError(result.error ?? "Couldn't confirm the account.");
       await refresh();
     } catch (e) {
@@ -328,15 +340,16 @@ export function DevicesPage() {
         ok={accounts.length > 0}
         title="Accounts on this computer"
         text={
-          accounts.length > 0
-            ? "Everyone on this list is fully trusted on this computer. The list gives no device access by itself."
-            : "Add the accounts you use here. You can remove them on this computer too."
+          alreadyAdded
+            ? "This account is already on the list. Switch to the account you want to add."
+            : accounts.length > 0
+              ? "Everyone on this list is fully trusted on this computer. The list gives no device access by itself."
+              : "Add the accounts you use here. You can remove them on this computer too."
         }
         action={
           status && (
             <Button
               disabled={ownerBusy || alreadyAdded}
-              title={alreadyAdded ? "Switch to the account you want to add" : undefined}
               onClick={() => {
                 setOwnerError(null);
                 if (!pubkey) openAuthModal("login");
@@ -661,7 +674,7 @@ export function DevicesPage() {
               does not give any device access by itself.
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
-              Karm will ask this account to sign the request, then you confirm it on this computer.
+              Karm will ask this account to sign the request before adding it here.
             </Typography>
             <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
               <Button
@@ -718,7 +731,7 @@ export function DevicesPage() {
                 color="inherit"
                 sx={{ flex: 1 }}
                 disabled={ownerBusy}
-                onClick={() => void confirmPendingOwner(false)}
+                onClick={() => void confirmPendingOwner(false, status.ownerPending!.npub)}
               >
                 Don&apos;t add
               </Button>
@@ -726,7 +739,7 @@ export function DevicesPage() {
                 variant="contained"
                 sx={{ flex: 1.4 }}
                 disabled={ownerBusy}
-                onClick={() => void confirmPendingOwner(true)}
+                onClick={() => void confirmPendingOwner(true, status.ownerPending!.npub)}
               >
                 Yes, add account
               </Button>

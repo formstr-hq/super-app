@@ -11,10 +11,10 @@ import {
   type Event,
   type EventTemplate,
 } from "nostr-tools";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startAdminServer, type AdminServer } from "./admin/server.js";
-import type { HomeNodeConfig, ResolvedConfig } from "./config.js";
+import { resolveConfig, type HomeNodeConfig, type ResolvedConfig } from "./config.js";
 import { Owner, ownerRequestTemplate, verifyOwnerRequest } from "./owner.js";
 import { HomeNodeState } from "./state.js";
 
@@ -107,12 +107,15 @@ describe("accounts on this computer", () => {
     expect(cfg.owners?.size).toBe(0);
     expect(owner.status()).toMatchObject({ owner: [], pending: { npub: alice.npub } });
 
-    owner.confirm(false);
+    owner.confirm(false, alice.npub);
     expect(cfg.owners?.size).toBe(0);
     expect(owner.status().pending).toBeNull();
 
     owner.request(sign(alice.sk, ownerRequestTemplate(nodePubkey)));
-    expect(owner.confirm(true)).toMatchObject({ owner: [alice.npub], pending: null });
+    expect(owner.confirm(true, alice.npub)).toMatchObject({
+      owner: [alice.npub],
+      pending: null,
+    });
     expect(cfg.owners?.has(alice.pubkey)).toBe(true);
     expect(raw.owner).toEqual([alice.npub]);
     expect(typeof raw.owner?.[0]).toBe("string");
@@ -167,7 +170,7 @@ describe("accounts on this computer", () => {
 
     for (const who of [alice, bob]) {
       owner.request(sign(who.sk, ownerRequestTemplate(nodePubkey)));
-      owner.confirm(true);
+      owner.confirm(true, who.npub);
     }
     expect(owner.status()).toMatchObject({ owner: [alice.npub, bob.npub], pending: null });
     expect(raw.owner).toEqual([alice.npub, bob.npub]);
@@ -189,9 +192,31 @@ describe("accounts on this computer", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).owner).toEqual([bob.npub]);
     expect(raw.whitelist).toEqual([deviceNpub]);
     expect(cfg.whitelist.has(deviceHex)).toBe(true);
+
+    // Removing one that isn't listed is refused.
+    expect(() => owner.remove(alice.npub)).toThrow(/isn't on this computer/i);
   });
 
-  it("accepts npubs and hex public keys in the config owner list", () => {
+  it("refuses a yes for an account other than the one waiting", () => {
+    const { cfg, owner, nodePubkey } = makeNode();
+    const bob = account();
+    const carol = account();
+
+    owner.request(sign(bob.sk, ownerRequestTemplate(nodePubkey)));
+    // A newer request replaces the waiting one, but the dialog still names Bob.
+    owner.request(sign(carol.sk, ownerRequestTemplate(nodePubkey)));
+
+    expect(() => owner.confirm(true, bob.npub)).toThrow(/different account/i);
+    expect(cfg.owners?.size).toBe(0);
+    expect(owner.status().pending?.npub).toBe(carol.npub);
+
+    expect(owner.confirm(true, carol.npub)).toMatchObject({
+      owner: [carol.npub],
+      pending: null,
+    });
+  });
+
+  it("accepts npubs and hex public keys in signed requests", () => {
     const { nodePubkey } = makeNode();
     const alice = account();
     const event = sign(alice.sk, ownerRequestTemplate(nodePubkey));
@@ -199,6 +224,27 @@ describe("accounts on this computer", () => {
     expect(() => verifyOwnerRequest(event, getPublicKey(generateSecretKey()))).toThrow(
       /different node|signature/i,
     );
+  });
+
+  it("accepts an older string owner and skips bad config entries without stopping", () => {
+    const { raw, path } = makeNode();
+    const alice = account();
+    const bob = account();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const single = resolveConfig({ ...raw, owner: alice.npub }, path);
+      expect(single.owners?.has(alice.pubkey)).toBe(true);
+
+      const mixed = resolveConfig(
+        { ...raw, owner: [bob.npub, "npub1mistyped", "", 42 as unknown as string] },
+        path,
+      );
+      expect(mixed.owners?.has(bob.pubkey)).toBe(true);
+      expect(mixed.owners?.size).toBe(1);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -276,26 +322,37 @@ describe("accounts admin API", () => {
       ).status,
     ).toBe(400);
 
-    // Confirmation itself is admin-token protected.
-    expect((await post("/api/owner/confirm", { accept: true }, false)).status).toBe(401);
+    // Confirmation itself is admin-token protected and must name the account.
+    expect(
+      (await post("/api/owner/confirm", { accept: true, npub: alice.npub }, false)).status,
+    ).toBe(401);
+    expect((await post("/api/owner/confirm", { accept: true })).status).toBe(400);
+    expect((await post("/api/owner/confirm", { accept: true, npub: bob.npub })).status).toBe(400);
     expect((await status()).owner).toEqual([]);
+    expect((await status()).ownerPending?.npub).toBe(alice.npub);
 
-    const confirmed = await post("/api/owner/confirm", { accept: true });
+    const confirmed = await post("/api/owner/confirm", { accept: true, npub: alice.npub });
     expect(confirmed.status).toBe(200);
     expect(await confirmed.json()).toMatchObject({ ok: true, owner: [alice.npub], pending: null });
     expect((await status()).owner).toEqual([alice.npub]);
 
-    // A second account can also be added after confirmation.
+    // A newer request replaces the waiting one; a stale yes for Bob must not add Carol.
+    const carol = account();
     await post("/api/owner", { event: sign(bob.sk, ownerRequestTemplate(nodePubkey)) });
-    await post("/api/owner/confirm", { accept: true });
-    expect((await status()).owner).toEqual([alice.npub, bob.npub]);
+    await post("/api/owner", { event: sign(carol.sk, ownerRequestTemplate(nodePubkey)) });
+    expect((await post("/api/owner/confirm", { accept: true, npub: bob.npub })).status).toBe(400);
+    expect((await status()).owner).toEqual([alice.npub]);
+    expect((await status()).ownerPending?.npub).toBe(carol.npub);
+    await post("/api/owner/confirm", { accept: true, npub: carol.npub });
+    expect((await status()).owner).toEqual([alice.npub, carol.npub]);
 
     // Removing needs the admin token and leaves paired devices alone.
     expect((await post("/api/owner/remove", { npub: alice.npub }, false)).status).toBe(401);
+    expect((await post("/api/owner/remove", { npub: bob.npub })).status).toBe(400);
     const removed = await post("/api/owner/remove", { npub: alice.npub });
     expect(removed.status).toBe(200);
-    expect(await removed.json()).toMatchObject({ ok: true, owner: [bob.npub], pending: null });
-    expect((await status()).owner).toEqual([bob.npub]);
+    expect(await removed.json()).toMatchObject({ ok: true, owner: [carol.npub], pending: null });
+    expect((await status()).owner).toEqual([carol.npub]);
     expect((await status()).devices.map((d) => d.npub)).toEqual([deviceNpub]);
     expect((await status()).whitelist).toEqual([deviceNpub]);
     expect(cfg.whitelist.has(nip19.decode(deviceNpub).data as string)).toBe(true);

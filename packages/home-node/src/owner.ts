@@ -11,7 +11,7 @@ import { nip19 } from "nostr-tools";
 import { verifyEvent } from "nostr-tools/pure";
 
 import { json, readJson } from "./admin/server.js";
-import { addOwner, removeOwner, type ResolvedConfig } from "./config.js";
+import { addOwner, decodePublicKey, removeOwner, type ResolvedConfig } from "./config.js";
 import type { HomeNodeState } from "./state.js";
 
 /** NIP-98 HTTP auth kind, used here for a signed admin request. */
@@ -171,10 +171,18 @@ export class Owner {
     };
   }
 
-  /** Confirm (or decline) the pending account on this computer. */
-  confirm(accept: boolean): { ok: true; owner: string[]; pending: null } {
+  /**
+   * Confirm (or decline) the pending account on this computer. The caller says
+   * which account they saw; refuse if the waiting request changed meanwhile.
+   */
+  confirm(accept: boolean, expected?: string): { ok: true; owner: string[]; pending: null } {
     const pending = this.pending;
     if (!pending) throw new Error("nothing to confirm");
+    if (expected !== undefined) {
+      const expectedHex = decodePublicKey(expected);
+      if (expectedHex !== pending.pubkey)
+        throw new Error("the waiting request is for a different account");
+    }
     this.pending = null;
     if (accept) addOwner(this.deps.cfg, pending.pubkey);
     this.deps.state.emit("change");
@@ -183,8 +191,10 @@ export class Owner {
 
   /** Remove an account on this computer. */
   remove(pubkey: string): { ok: true; owner: string[]; pending: PendingOwner | null } {
-    const hex = removeOwner(this.deps.cfg, pubkey);
-    if (this.pending?.pubkey === hex) this.pending = null;
+    const hex = decodePublicKey(pubkey);
+    if (!this.deps.cfg.owners?.has(hex)) throw new Error("that account isn't on this computer");
+    const removed = removeOwner(this.deps.cfg, hex);
+    if (this.pending?.pubkey === removed) this.pending = null;
     this.deps.state.emit("change");
     return { ok: true, owner: this.ownerNpubs(), pending: this.status().pending };
   }
@@ -215,7 +225,10 @@ export class Owner {
     if (req.method === "POST" && url.pathname === "/api/owner/confirm") {
       void readJson(req).then((body) => {
         try {
-          json(res, 200, this.confirm(body.accept === true));
+          const target = body.npub ?? body.pubkey ?? body.owner;
+          if (typeof target !== "string" || !target.trim())
+            throw new Error("which account are you confirming?");
+          json(res, 200, this.confirm(body.accept === true, target));
         } catch (e) {
           json(res, 400, { ok: false, error: (e as Error).message });
         }
