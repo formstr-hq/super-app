@@ -15,6 +15,7 @@ import {
   type ResolvedConfig,
 } from "../config.js";
 import { resolveAdminHosts, toUrl } from "../net.js";
+import type { Owner } from "../owner.js";
 import type { HomeNodeState } from "../state.js";
 
 import { DASHBOARD_HTML } from "./dashboard.js";
@@ -29,12 +30,18 @@ export interface AdminDeps {
   busy?: () => boolean;
   /** The board tools, for agents on this computer. They have tokens of their own. */
   mcp?: (token: string, msg: object) => object | null | undefined;
+  /** The accounts on this computer and any pending add waiting for a yes here. */
+  owner?: Owner;
   /** Extra routes (e.g. pairing), tried before the built-in ones. Return true if handled. */
   extraRoutes?: (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 }
 
 function buildStatus(deps: AdminDeps) {
   const { cfg, state, myPubkey, relayStatus } = deps;
+  const owner = deps.owner?.status() ?? {
+    owner: [...(cfg.owners ?? [])].map((hex) => nip19.npubEncode(hex)),
+    pending: null,
+  };
   return {
     node: {
       npub: nip19.npubEncode(myPubkey),
@@ -62,6 +69,8 @@ function buildStatus(deps: AdminDeps) {
       configPath: cfg.path,
     },
     relayStatus: relayStatus(),
+    owner: owner.owner,
+    ownerPending: owner.pending,
     busy: deps.busy?.() ?? false,
     whitelist: cfg.raw.whitelist,
     devices: cfg.raw.whitelist.map((npub) => ({ npub, ...cfg.raw.devices?.[npub] })),
@@ -230,6 +239,7 @@ export function startAdminServer(deps: AdminDeps): AdminServer {
       return;
     }
 
+    if (deps.owner?.routes(req, res, url)) return;
     if (deps.extraRoutes?.(req, res, url)) return;
 
     if (req.method === "GET" && url.pathname === "/api/status") {

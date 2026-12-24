@@ -17,6 +17,7 @@ import { extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
+import { Owner } from "./owner.js";
 import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
@@ -173,9 +174,9 @@ function main(): void {
     connectDevice(duplex, hub, state, name);
   });
 
+  const owner = new Owner({ cfg, nodePubkey: myPubkey, state });
   // Devices still holding a connection from before a restart open a new one now.
   void listener.announce([...cfg.whitelist].filter((pk) => pk !== myPubkey));
-
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
   const stopPairing = pairing.start();
   const admin = startAdminServer({
@@ -184,6 +185,7 @@ function main(): void {
     myPubkey,
     relayStatus: () => runtime.status(),
     busy: () => hub.live().some((s) => s.busy || s.waiting),
+    owner,
     mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
   });

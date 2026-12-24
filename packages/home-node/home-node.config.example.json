@@ -2,6 +2,7 @@
   "nsec": "nsec1yourhomenodesecretkeygoeshere...",
   "relays": ["wss://relay.formstr.app", "wss://relay.primal.net", "wss://relay.nostr.net"],
   "whitelist": ["npub1yourphone...", "npub1yourlaptop..."],
+  "owner": ["npub1yourownaccount..."],
   "cwd": "/home/you/projects/the-repo-you-want-the-agent-to-work-on",
   "privacy": "nip44",
   "admin": { "port": 4577, "host": "yggdrasil" }

@@ -8,14 +8,19 @@ import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
+import { formatNpub, npubToHex } from "../lib/npub";
+import { useProfileName } from "../lib/profileCache";
+import { useAuthStore } from "../stores";
 
 import {
   adminApi,
   adminApiRaw,
   connectToOwnNode,
   type NodeStatus,
+  type OwnerResult,
   type PairStatus,
 } from "./desktopNode";
+import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp, webPairLink } from "./platform";
 import { reachability } from "./relayStatus";
 
@@ -68,6 +73,51 @@ function Row({
   );
 }
 
+function AccountRow({
+  npub,
+  currentPubkey,
+  busy,
+  onRemove,
+}: {
+  npub: string;
+  currentPubkey: string | null;
+  busy: boolean;
+  onRemove: (npub: string) => void;
+}) {
+  const hex = npubToHex(npub);
+  const name = useProfileName(hex);
+  const short = hex ? formatNpub(hex) : npub;
+  const hasProfileName = !!name && name !== short;
+  const isCurrent = !!hex && hex === currentPubkey;
+  const label = hasProfileName ? name : isCurrent ? "This account" : "Account";
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        gap: 1.5,
+        alignItems: "center",
+        py: 1.25,
+        pl: 7,
+        borderBottom: 1,
+        borderColor: "divider",
+      }}
+    >
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography>
+          {label}
+          {hasProfileName && isCurrent ? " (this account)" : ""}
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          {short}
+        </Typography>
+      </Box>
+      <Button size="small" color="inherit" disabled={busy} onClick={() => onRemove(npub)}>
+        Remove
+      </Button>
+    </Box>
+  );
+}
+
 export function DevicesPage() {
   const [status, setStatus] = useState<NodeStatus | null>(null);
   const [pair, setPair] = useState<PairStatus | null>(null);
@@ -78,7 +128,25 @@ export function DevicesPage() {
   const [folder, setFolder] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [removeAccount, setRemoveAccount] = useState<string | null>(null);
+  const [ownerBusy, setOwnerBusy] = useState(false);
+  const [ownerError, setOwnerError] = useState<string | null>(null);
   const me = getTransportNpub();
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const profile = useAuthStore((s) => s.profile);
+  const openAuthModal = useAuthStore((s) => s.openAuthModal);
+  const accounts = status?.owner ?? [];
+  const accountHexes = new Set(
+    accounts.map((npub) => npubToHex(npub)).filter((hex): hex is string => !!hex),
+  );
+  const alreadyAdded = !!pubkey && accountHexes.has(pubkey);
+  const pendingHex = status?.ownerPending?.npub ? npubToHex(status.ownerPending.npub) : null;
+  const pendingOwnerName = useProfileName(pendingHex);
+  const removingHex = removeAccount ? npubToHex(removeAccount) : null;
+  const removingName = useProfileName(removingHex);
+  const accountName =
+    profile?.displayName || profile?.name || (pubkey ? formatNpub(pubkey) : "this account");
 
   const refresh = useCallback(async () => {
     try {
@@ -166,6 +234,72 @@ export function DevicesPage() {
     void refresh();
   };
 
+  /** Sign with the active account, then ask the node to add it on this computer. */
+  const addAccount = async () => {
+    if (!status || !pubkey) return;
+    setOwnerBusy(true);
+    setOwnerError(null);
+    try {
+      const event = await signOwnerRequest(status.node.npub);
+      const result = await adminApiRaw<OwnerResult>("/api/owner", { event });
+      if (!result.ok) {
+        setOwnerError(result.error ?? "Couldn't add the account.");
+        return;
+      }
+      // We already confirmed on this computer in the dialog, so finish the add.
+      // Name the account so a newer request can't be confirmed by mistake.
+      if (result.needsConfirmation) {
+        if (!result.pending?.npub) {
+          setOwnerError("The waiting account changed. Check the list and try again.");
+          return;
+        }
+        const confirmed = await adminApiRaw<OwnerResult>("/api/owner/confirm", {
+          accept: true,
+          npub: result.pending.npub,
+        });
+        if (!confirmed.ok) {
+          setOwnerError(confirmed.error ?? "Couldn't confirm the account.");
+          return;
+        }
+      }
+      await refresh();
+    } catch (e) {
+      setOwnerError(e instanceof Error ? e.message : "Couldn't add the account.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
+
+  const confirmPendingOwner = async (accept: boolean, npub: string) => {
+    setOwnerBusy(true);
+    setOwnerError(null);
+    try {
+      const result = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept, npub });
+      if (!result.ok) setOwnerError(result.error ?? "Couldn't confirm the account.");
+      await refresh();
+    } catch (e) {
+      setOwnerError(e instanceof Error ? e.message : "Couldn't confirm the account.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
+
+  const removeOwnerAccount = async () => {
+    if (!removeAccount) return;
+    setOwnerBusy(true);
+    setOwnerError(null);
+    try {
+      const result = await adminApiRaw<OwnerResult>("/api/owner/remove", { npub: removeAccount });
+      if (!result.ok) setOwnerError(result.error ?? "Couldn't remove the account.");
+      setRemoveAccount(null);
+      await refresh();
+    } catch (e) {
+      setOwnerError(e instanceof Error ? e.message : "Couldn't remove the account.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
+
   if (!isDesktopApp())
     return (
       <Box sx={{ maxWidth: 520, mx: "auto", py: 8, textAlign: "center" }}>
@@ -202,6 +336,60 @@ export function DevicesPage() {
         title="Karm is running"
         text={status ? `${status.node.name} is ready.` : "Starting…"}
       />
+      <Row
+        ok={accounts.length > 0}
+        title="Accounts on this computer"
+        text={
+          alreadyAdded
+            ? "This account is already on the list. Switch to the account you want to add."
+            : accounts.length > 0
+              ? "Everyone on this list is fully trusted on this computer. The list gives no device access by itself."
+              : "Add the accounts you use here. You can remove them on this computer too."
+        }
+        action={
+          status && (
+            <Button
+              disabled={ownerBusy || alreadyAdded}
+              onClick={() => {
+                setOwnerError(null);
+                if (!pubkey) openAuthModal("login");
+                else setAddDialogOpen(true);
+              }}
+            >
+              Add account
+            </Button>
+          )
+        }
+      />
+      {accounts.length === 0 ? (
+        <Typography
+          sx={{
+            pl: 7,
+            py: 1.25,
+            borderBottom: 1,
+            borderColor: "divider",
+            color: "text.secondary",
+            fontSize: 13.5,
+          }}
+        >
+          No accounts on this computer yet.
+        </Typography>
+      ) : (
+        accounts.map((npub) => (
+          <AccountRow
+            key={npub}
+            npub={npub}
+            currentPubkey={pubkey}
+            busy={ownerBusy}
+            onRemove={setRemoveAccount}
+          />
+        ))
+      )}
+      {ownerError && (
+        <Typography role="alert" sx={{ pl: 7, py: 1, color: "error.main", fontSize: 13.5 }}>
+          {ownerError}
+        </Typography>
+      )}
       <Row
         ok={!!agent}
         title={agent ? `Your agent: ${agent.name}` : "No agent found"}
@@ -467,6 +655,139 @@ export function DevicesPage() {
           )}
         </Box>
       ))}
+
+      <Dialog
+        open={addDialogOpen}
+        onClose={() => !ownerBusy && setAddDialogOpen(false)}
+        PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
+      >
+        {addDialogOpen && (
+          <>
+            <Typography variant="overline" color="text.secondary">
+              Add account
+            </Typography>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {accountName}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              Add {accountName} to this computer? Everyone on the list is fully trusted here. This
+              does not give any device access by itself.
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+              Karm will ask this account to sign the request before adding it here.
+            </Typography>
+            <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="inherit"
+                sx={{ flex: 1 }}
+                disabled={ownerBusy}
+                onClick={() => setAddDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                sx={{ flex: 1.4 }}
+                disabled={ownerBusy}
+                onClick={() => {
+                  setAddDialogOpen(false);
+                  void addAccount();
+                }}
+              >
+                Add account
+              </Button>
+            </Box>
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={!!status?.ownerPending}
+        PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
+      >
+        {status?.ownerPending && (
+          <>
+            <Typography variant="overline" color="text.secondary">
+              Confirm account
+            </Typography>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {pendingOwnerName}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              This account signed a request to be added to this computer. Only confirm if you made
+              this request on this computer.
+            </Typography>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: "block", mt: 1, wordBreak: "break-all" }}
+            >
+              {status.ownerPending.npub}
+            </Typography>
+            <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="inherit"
+                sx={{ flex: 1 }}
+                disabled={ownerBusy}
+                onClick={() => void confirmPendingOwner(false, status.ownerPending!.npub)}
+              >
+                Don&apos;t add
+              </Button>
+              <Button
+                variant="contained"
+                sx={{ flex: 1.4 }}
+                disabled={ownerBusy}
+                onClick={() => void confirmPendingOwner(true, status.ownerPending!.npub)}
+              >
+                Yes, add account
+              </Button>
+            </Box>
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={!!removeAccount}
+        onClose={() => !ownerBusy && setRemoveAccount(null)}
+        PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
+      >
+        {removeAccount && (
+          <>
+            <Typography variant="overline" color="text.secondary">
+              Remove account
+            </Typography>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {removingName}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              Remove {removingName} from this computer? It will no longer be listed here. Paired
+              devices are not affected.
+            </Typography>
+            <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="inherit"
+                sx={{ flex: 1 }}
+                disabled={ownerBusy}
+                onClick={() => setRemoveAccount(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                color="error"
+                sx={{ flex: 1.4 }}
+                disabled={ownerBusy}
+                onClick={() => void removeOwnerAccount()}
+              >
+                Remove
+              </Button>
+            </Box>
+          </>
+        )}
+      </Dialog>
 
       <Dialog open={!!pair?.pending} PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}>
         {pair?.pending && (

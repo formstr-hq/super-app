@@ -25,6 +25,7 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
      "nsec": "nsec1...", // this home node's identity
      "relays": ["wss://relay.formstr.app", "wss://relay.primal.net", "wss://relay.nostr.net"],
      "whitelist": ["npub1phone...", "npub1laptop..."], // your edge devices
+     "owner": ["npub1yourownaccount..."], // public keys of accounts on this computer
      "cwd": "/home/you/projects/your-repo", // where the agent works
      "privacy": "nip44",
      "admin": { "port": 4577, "host": "yggdrasil" }
@@ -35,6 +36,12 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
      the super-app). Keep it secret.
    - `whitelist`: the npub of **each** edge device that may connect. Nothing else
      can open a session.
+   - `owner` (optional): accounts on this computer, public keys only (npubs or
+     hex). Manage them from the desktop app's Devices screen. Adding any
+     account, including the first, takes a request signed by that account and a
+     yes on the computer; removing one happens on the computer too. The list
+     never changes the device allowlist, so paired devices keep working, and
+     being on the list gives no access by itself.
    - **`harness` is optional.** If omitted, the daemon **auto-detects** installed
      ACP agents on `PATH` (opencode → `opencode acp`, Claude Code →
      `claude-code-acp`, Gemini → `gemini --experimental-acp`) and exposes them
