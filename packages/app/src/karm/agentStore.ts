@@ -7,7 +7,12 @@
  * started on the computer can be opened on the phone (and both see it live).
  * The conversation on screen is remembered per device, and reopened after a
  * dropped connection; the agent keeps working on the computer meanwhile.
+ *
+ * What you send is kept in the outbox until the computer has it. Reconnecting
+ * is quick while Karm is on screen, and immediate when it comes back on screen
+ * or the network changes (comeback.ts); in the background it doesn't try.
  */
+import type { NostrDuplex } from "@formstr/nostr-transport";
 import { create } from "zustand";
 
 import {
@@ -20,16 +25,30 @@ import {
   type PermissionOption,
   type SessionSummary,
 } from "../ai/acp/acpClient";
-import { connectHomeNode } from "../ai/acp/homeNode";
+import { connectHomeNode, getTransportRuntime, homeNodeRelays } from "../ai/acp/homeNode";
+import { ConnectionLost, JsonRpcError } from "../ai/acp/jsonrpc";
 import { uuid } from "../lib/uuid";
 
+import { hasNetwork, onScreen, watchComebacks } from "./comeback";
 import { savedHomeNode } from "./homeNodeLink";
+import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
+import { diagnose, troubleText, type Trouble } from "./trouble";
 
 export type AgentStatus = "unpaired" | "idle" | "connecting" | "ready" | "working" | "offline";
 
 export type AgentItem =
-  | { kind: "user"; id: string; text: string; from?: string }
+  | {
+      kind: "user";
+      id: string;
+      text: string;
+      from?: string;
+      /**
+       * Not on the computer yet: on its way, waiting for a connection, or not
+       * sent before you say so (it's old, or its conversation is gone).
+       */
+      unsent?: "sending" | "waiting" | "ask";
+    }
   | { kind: "agent"; id: string; text: string }
   | { kind: "thought"; id: string; text: string }
   | { kind: "tool"; id: string; title: string; status: string; detail?: string }
@@ -63,6 +82,8 @@ interface AgentState {
   status: AgentStatus;
   /** Why we're offline, in plain words. */
   problem: string | null;
+  /** What's wrong with the connection. Can be set for a moment while it's still "ready". */
+  trouble: Trouble | null;
   items: AgentItem[];
   usage: ContextUsage | null;
   /** The conversation on screen. */
@@ -92,7 +113,11 @@ interface AgentState {
   /** The project this new conversation is about, until your first message tells the agent. */
   about: AboutProject | null;
   connect(): Promise<void>;
-  send(text: string): Promise<void>;
+  /** Check the connection, or try again, right now. */
+  retryNow(): void;
+  send(text: string): void;
+  /** Your answer about a message that waits for one (`unsent: "ask"`). */
+  sendWaiting(id: string, yes: boolean): void;
   answer(id: string, optionId: string | null): void;
   stop(): void;
   /** A new conversation, in the computer's work folder or `cwd`, with an agent (else the default). */
@@ -108,17 +133,37 @@ interface AgentState {
 }
 
 let client: AcpClient | null = null;
+/** The connection itself; there before `client`, which has a conversation open. */
+let tunnel: NostrDuplex | null = null;
 let connecting: Promise<void> | null = null;
+/** Goes up when this device is pointed at another computer: older attempts are dropped. */
+let generation = 0;
 /** Resolvers for permission requests waiting on the person. */
 const waiting = new Map<string, (optionId: string | null) => void>();
 /** The bubble being streamed (agent text, thinking, or a replayed user message). */
 let streaming: { kind: "agent" | "thought" | "user"; id: string } | null = null;
-/** The message the agent is working on, until it answers. */
-let inFlight: string | null = null;
-let inFlightAbout: AboutProject | null = null;
+/** Messages already sent over the current connection. */
+let onTheWay = new Set<string>();
 /** Automatic reconnection after a dropped connection. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
+let readyAt = 0;
+/** Stops watching whether the computer's relays can be reached. */
+let stopWatchingRelays: (() => void) | undefined;
+let troubleTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Waits before each attempt; the last one repeats. */
+const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+/** A connection that lasted this long wasn't part of the trouble: reconnect at once. */
+const STEADY_MS = 30_000;
+/** Relays gone for this long are worth mentioning. */
+const NOTICE_MS = 3_000;
+/** Not confirmed after this long: say the message is waiting. */
+const SLOW_MS = 3_000;
+/** After a network change the computer may need a moment too (the same router). */
+const CHECK_NETWORK_MS = 15_000;
+/** An unsent message older than this may not be what you want any more. */
+const ASK_AFTER_MS = 10 * 60_000;
 /** Each open/new bumps this; a slow answer to an older one is ignored. */
 let openSeq = 0;
 /** Reopened once already after its agent stopped (don't loop on a crashing agent). */
@@ -126,7 +171,7 @@ let reopened = false;
 
 /** Ask the home node something about Karm itself, e.g. "projects/save". */
 export function karmRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  if (!client) return Promise.reject(new Error("Not connected to your computer right now."));
+  if (!client || useAgentStore.getState().trouble) return Promise.reject(new ConnectionLost());
   return client.karm<T>(method, params);
 }
 
@@ -203,19 +248,162 @@ export const useAgentStore = create<AgentState>((set, get) => {
   /** Forget unanswered questions without answering them (other devices still can). */
   const dropWaiting = () => waiting.clear();
 
-  const lost = (why: string) => {
+  const relays = () => homeNodeRelays(savedHomeNode()?.relays);
+  const reachable = () => getTransportRuntime().reachable(relays());
+
+  /** No connection: say why, and try again soon if anyone is looking. */
+  const lost = (why?: string) => {
     client = null;
+    tunnel = null;
     streaming = null;
     dropWaiting();
-    set({ status: "offline", problem: why, loading: false });
-    // Keep trying in the background: the computer may be restarting Karm, or
-    // the network coming back. 2s, 5s, 10s, then every 30s.
+    clearTimeout(troubleTimer);
+    const trouble = why ? null : diagnose(relays(), getTransportRuntime().status(), hasNetwork());
+    set((s) => ({
+      status: "offline",
+      trouble,
+      problem: why ?? troubleText(trouble!, savedHomeNode()?.name ?? "your computer"),
+      loading: false,
+      items: s.items.map((it) =>
+        it.kind === "user" && it.unsent === "sending" ? { ...it, unsent: "waiting" as const } : it,
+      ),
+    }));
     clearTimeout(retryTimer);
-    const delay = [2000, 5000, 10000][retries] ?? 30000;
-    retries++;
+    let delay = RETRY_MS[Math.min(retries, RETRY_MS.length - 1)];
+    if (readyAt && Date.now() - readyAt >= STEADY_MS) delay = retries = 0;
+    else retries++;
+    readyAt = 0;
+    // Out of sight: coming back retries at once (retryNow).
+    if (!onScreen()) return;
     retryTimer = setTimeout(() => {
       if (!client && get().status === "offline") void get().connect();
     }, delay);
+  };
+
+  /**
+   * Follow whether the computer's relays can be reached. A short gap doesn't
+   * end the connection, but it's said; when a relay is back, don't wait.
+   */
+  const watchRelays = () => {
+    stopWatchingRelays?.();
+    const notice = () => {
+      clearTimeout(troubleTimer);
+      troubleTimer = setTimeout(() => {
+        if (reachable() || (!tunnel && !connecting)) return;
+        const trouble = diagnose(relays(), getTransportRuntime().status(), hasNetwork());
+        set((s) => ({
+          trouble,
+          items: s.items.map((it) =>
+            it.kind === "user" && it.unsent === "sending"
+              ? { ...it, unsent: "waiting" as const }
+              : it,
+          ),
+        }));
+      }, NOTICE_MS);
+    };
+    stopWatchingRelays = getTransportRuntime().onReachable(relays(), (up) => {
+      if (!up) return notice();
+      clearTimeout(troubleTimer);
+      if (tunnel || connecting) set({ trouble: null });
+      else if (get().status === "offline" && onScreen()) void get().connect();
+    });
+    if (!reachable()) notice();
+  };
+
+  // ── messages the computer doesn't have yet ─────────────────────────────
+
+  const unsentHere = () => unsentFor(savedHomeNode()?.npub ?? "");
+
+  /** The computer has it. */
+  const arrived = (id: string) => {
+    removeUnsent(id);
+    patch(id, { unsent: undefined } as Partial<AgentItem>);
+  };
+
+  /** Show a conversation's unsent messages after everything else. */
+  const showUnsent = (sessionId: string | null) => {
+    for (const m of unsentHere())
+      if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id))
+        push({ kind: "user", id: m.id, text: m.text, unsent: m.ask ? "ask" : "waiting" });
+  };
+
+  const deliver = async (c: AcpClient, m: Unsent) => {
+    onTheWay.add(m.id);
+    changeUnsent(m.id, { tried: true });
+    streaming = null;
+    set({ status: "working" });
+    // An older computer doesn't confirm: all we can do is assume.
+    patch(m.id, { unsent: c.messageIds ? "sending" : undefined } as Partial<AgentItem>);
+    const slow = setTimeout(() => {
+      const it = get().items.find((x) => x.id === m.id);
+      if (it?.kind === "user" && it.unsent === "sending")
+        patch(m.id, { unsent: "waiting" } as Partial<AgentItem>);
+    }, SLOW_MS);
+    try {
+      const stop = await c.prompt(m.text, m.about?.intro, c.messageIds ? m.id : undefined);
+      arrived(m.id);
+      if (client !== c) return;
+      if (stop === "max_tokens" || stop === "max_turn_requests")
+        push({
+          kind: "note",
+          id: uuid(),
+          text: "The agent stopped early: it ran out of room. Try a new conversation.",
+        });
+      set({ status: "ready" });
+    } catch (e) {
+      // Still in the outbox: it goes out again once we're connected.
+      if (e instanceof ConnectionLost) return;
+      arrived(m.id);
+      if (client !== c) return;
+      set({ about: m.about ?? null, status: "ready" });
+      push({ kind: "note", id: uuid(), text: "That didn't go through. Try again.", retry: m.text });
+    } finally {
+      clearTimeout(slow);
+      if (client === c) {
+        streaming = null;
+        void get().refreshSessions();
+      }
+    }
+  };
+
+  /** Send what's waiting for the conversation on screen, in order. */
+  const flush = () => {
+    const c = client;
+    if (!c?.currentSession || get().loading || get().starting) return;
+    for (const m of unsentHere()) {
+      if (m.sessionId !== c.currentSession || m.ask || onTheWay.has(m.id)) continue;
+      if (m.tried && !c.messageIds) {
+        // This computer can't recognise a repeat: look, and ask if it isn't there.
+        const there = get().items.some(
+          (it) => it.kind === "user" && it.id !== m.id && it.text === m.text,
+        );
+        removeUnsent(m.id);
+        set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+        if (there) continue;
+        set({ about: m.about ?? null });
+        push({
+          kind: "note",
+          id: uuid(),
+          text: "Your last message didn't reach the computer.",
+          retry: m.text,
+        });
+      } else if (Date.now() - m.at > ASK_AFTER_MS) {
+        changeUnsent(m.id, { ask: true });
+        patch(m.id, { unsent: "ask" } as Partial<AgentItem>);
+      } else void deliver(c, m);
+    }
+  };
+
+  /** Drop what the computer already has from the outbox. Returns those messages. */
+  const findArrived = async (c: AcpClient): Promise<Unsent[]> => {
+    const mine = unsentHere();
+    if (!mine.length || !c.messageIds) return [];
+    const { ids } = await c.karm<{ ids: string[] }>("messages/accepted", {
+      ids: mine.map((m) => m.id),
+    });
+    const there = mine.filter((m) => ids.includes(m.id));
+    for (const m of there) removeUnsent(m.id);
+    return there;
   };
 
   /** Show a conversation: clear the screen, then the agent replays it. */
@@ -240,6 +428,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
     const agentId = agent ?? c.agents.find((a) => a.default)?.id ?? null;
     saveSession(opened.sessionId, cwd, agentId);
     reopened = false;
+    // Written while no conversation was open: they start this one if it's new.
+    for (const m of unsentHere())
+      if (m.sessionId === null)
+        changeUnsent(m.id, { sessionId: opened.sessionId, ask: m.ask || !!sessionId });
     set({
       sessionId: opened.sessionId,
       cwd: cwd ?? null,
@@ -247,11 +439,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
       options: opened.configOptions,
       loading: false,
     });
+    showUnsent(opened.sessionId);
   };
 
   return {
     status: savedHomeNode() ? "idle" : "unpaired",
     problem: null,
+    trouble: null,
     items: [],
     usage: null,
     sessionId: null,
@@ -276,18 +470,31 @@ export const useAgentStore = create<AgentState>((set, get) => {
         set({ status: "unpaired" });
         return Promise.resolve();
       }
-      set({ status: "connecting", problem: null });
-      connecting = (async () => {
+      // The last problem stays until this works, rather than blinking.
+      set({ status: "connecting" });
+      clearTimeout(retryTimer);
+      if (!get().items.length) showUnsent(savedSession()?.id ?? null);
+      const mine = generation;
+      const attempt = (async () => {
+        let duplex: NostrDuplex | undefined;
         try {
-          const duplex = await connectHomeNode({ npub: node.npub, relays: node.relays });
+          duplex = await connectHomeNode({ npub: node.npub, relays: node.relays });
+          if (mine !== generation) return void duplex.close();
+          tunnel = duplex;
+          onTheWay = new Set();
+          set({ trouble: null });
           // A change on another device can land together with our first list,
           // which is then already out of date.
           let projectsTold = false;
           const c = new AcpClient(duplex, {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
-            onUserChunk(text, from) {
+            onAccepted: arrived,
+            onUserChunk(text, from, messageId) {
               if (isBookkeeping(text)) return;
+              // Ours, sent just before the connection dropped.
+              if (messageId && get().items.some((it) => it.id === messageId))
+                return arrived(messageId);
               stream("user", text, from);
             },
             onToolCall(tc) {
@@ -394,8 +601,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             (res) => {
               if (!projectsTold) set({ projects: res?.projects ?? null });
             },
-            () => set({ projects: null }),
+            // Not on a dropped connection: that would close what you're editing.
+            (e) => e instanceof JsonRpcError && set({ projects: null }),
           );
+          const there = await findArrived(c);
           // Reopen the conversation this device was on; else start a new one.
           // "." = the work folder the computer is set to (it decides, not the phone).
           const saved = c.capabilities.loadSession ? savedSession() : null;
@@ -403,86 +612,91 @@ export const useAgentStore = create<AgentState>((set, get) => {
             await open(c, saved?.id ?? null, saved?.cwd, saved?.agent);
           } catch (e) {
             if (!saved) throw e;
-            await open(c, null); // it was deleted, or the agent changed
+            if (e instanceof ConnectionLost) throw e;
+            // It was deleted, or the agent changed. What was written for it
+            // isn't sent to another conversation without asking.
+            for (const m of unsentHere())
+              if (m.sessionId === saved.id) changeUnsent(m.id, { sessionId: null, ask: true });
+            await open(c, null);
           }
+          if (mine !== generation) return void c.close();
+          // An agent that hasn't written a message down yet doesn't replay it.
+          for (const m of there)
+            if (
+              m.sessionId === get().sessionId &&
+              !get().items.some((it) => it.kind === "user" && it.text === m.text)
+            )
+              push({ kind: "user", id: m.id, text: m.text });
           client = c;
-          retries = 0;
+          readyAt = Date.now();
           set({ status: "ready", problem: null });
-          // A message lost in a drop: if it isn't in the conversation now, offer it again.
-          if (inFlight !== null) {
-            const sent = inFlight;
-            const about = inFlightAbout;
-            inFlight = null;
-            inFlightAbout = null;
-            const arrived = get().items.some((it) => it.kind === "user" && it.text === sent);
-            if (!arrived) {
-              set({ about });
-              push({
-                kind: "note",
-                id: uuid(),
-                text: "Your last message didn't reach the computer.",
-                retry: sent,
-              });
-            }
-          }
+          flush();
           void get().refreshSessions();
           // When the tunnel drops, say so instead of hanging.
-          duplex.closed?.then(
-            () =>
-              client === c &&
-              lost(
-                `Lost the connection to ${node.name}. Your agent keeps working there; reconnecting…`,
-              ),
-          );
+          void duplex.closed.then(() => client === c && lost());
         } catch (e) {
+          if (mine !== generation) return;
+          tunnel = null; // not `lost` twice
+          void duplex?.close().catch(() => {});
           const msg = (e as Error)?.message ?? "";
-          lost(
-            /auth|log ?in|sign ?in|credential|api key/i.test(msg)
-              ? `Claude isn't signed in on ${node.name}. On that computer, open a terminal, run \`claude\`, and sign in. Then try again.`
-              : `Can't reach ${node.name}. Is it on, with Karm running?`,
-          );
+          // An answer from the computer: the connection itself is fine.
+          if (!(e instanceof JsonRpcError)) lost();
+          else
+            lost(
+              /auth|log ?in|sign ?in|credential|api key/i.test(msg)
+                ? `Claude isn't signed in on ${node.name}. On that computer, open a terminal, run \`claude\`, and sign in. Then try again.`
+                : `Connected to ${node.name}, but its agent couldn't start: ${msg}`,
+            );
         } finally {
-          connecting = null;
+          if (mine === generation) connecting = null;
         }
       })();
-      return connecting;
+      connecting = attempt;
+      watchRelays();
+      return attempt;
     },
 
-    async send(text) {
+    retryNow() {
+      retries = 0;
+      getTransportRuntime().wake();
+      if (tunnel) tunnel.check();
+      else void get().connect();
+    },
+
+    send(text) {
       const t = text.trim();
-      if (!t) return;
+      const node = savedHomeNode();
+      if (!t || !node) return;
+      const message: Unsent = {
+        id: uuid(),
+        node: node.npub,
+        // The conversation being opened, if we're not connected or still opening it.
+        sessionId: client ? client.currentSession : (get().sessionId ?? savedSession()?.id ?? null),
+        text: t,
+        about: get().about,
+        at: Date.now(),
+      };
+      addUnsent(message);
       streaming = null;
-      push({ kind: "user", id: uuid(), text: t });
-      if (!client) await get().connect();
-      if (!client) return;
-      streaming = null;
-      const about = get().about;
-      set({ status: "working", about: null });
-      inFlight = t;
-      inFlightAbout = about;
-      const c = client;
-      try {
-        const stop = await c.prompt(t, about?.intro);
-        inFlight = null;
-        inFlightAbout = null;
-        if (stop === "max_tokens" || stop === "max_turn_requests")
-          push({
-            kind: "note",
-            id: uuid(),
-            text: "The agent stopped early: it ran out of room. Try a new conversation.",
-          });
-        if (client === c) set({ status: "ready" });
-      } catch {
-        if (client === c) {
-          inFlight = null;
-          inFlightAbout = null;
-          set({ about });
-          push({ kind: "note", id: uuid(), text: "That didn't go through. Try again.", retry: t });
-          set({ status: "ready" });
-        }
-      } finally {
-        streaming = null;
-        void get().refreshSessions();
+      push({
+        kind: "user",
+        id: message.id,
+        text: t,
+        unsent: client && !get().trouble ? "sending" : "waiting",
+      });
+      set({ about: null });
+      if (client) flush();
+      else if (!connecting) get().retryNow();
+    },
+
+    sendWaiting(id, yes) {
+      if (yes) {
+        changeUnsent(id, { ask: false, at: Date.now() });
+        patch(id, { unsent: "waiting" } as Partial<AgentItem>);
+        flush();
+      } else {
+        removeUnsent(id);
+        set((s) => ({ items: s.items.filter((it) => it.id !== id) }));
       }
     },
 
@@ -509,7 +723,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
         await open(client, null, cwd, agent, about?.id);
         if (about && seq === openSeq) set({ about });
       } catch (e) {
-        set({ loading: false });
+        set((s) => ({
+          loading: false,
+          items: s.items.map((it) =>
+            it.kind === "user" && it.unsent === "sending"
+              ? { ...it, unsent: "waiting" as const }
+              : it,
+          ),
+        }));
         push({
           kind: "note",
           id: uuid(),
@@ -520,6 +741,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         if (get().starting?.name === name) set({ starting: null });
       }
       set({ status: "ready" });
+      flush();
       void get().refreshSessions();
     },
 
@@ -532,6 +754,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       try {
         await open(client, sessionId, cwd, agent);
         set({ status: "ready" });
+        flush();
       } catch {
         set({ loading: false });
         push({ kind: "note", id: uuid(), text: "Couldn't open that conversation." });
@@ -572,10 +795,20 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
     disconnect() {
       const c = client;
+      const t = tunnel;
+      generation++;
       client = null;
+      tunnel = null;
+      connecting = null;
+      clearTimeout(retryTimer);
+      clearTimeout(troubleTimer);
+      stopWatchingRelays?.();
       void c?.close();
+      void t?.close();
       saveSession(null);
       set({
+        problem: null,
+        trouble: null,
         status: savedHomeNode() ? "idle" : "unpaired",
         items: [],
         usage: null,
@@ -588,3 +821,23 @@ export const useAgentStore = create<AgentState>((set, get) => {
     },
   };
 });
+
+/**
+ * Reconnect the moment it makes sense: Karm is on screen again, or the network
+ * changed. Call once when the app starts. Returns a function that stops it.
+ */
+export function watchConnection(): () => void {
+  const inUse = () => !["unpaired", "idle"].includes(useAgentStore.getState().status);
+  return watchComebacks({
+    opened: () => inUse() && useAgentStore.getState().retryNow(),
+    networkChanged() {
+      if (!inUse()) return;
+      if (!tunnel) {
+        if (onScreen()) useAgentStore.getState().retryNow();
+        return;
+      }
+      getTransportRuntime().wake();
+      tunnel.check(CHECK_NETWORK_MS);
+    },
+  });
+}

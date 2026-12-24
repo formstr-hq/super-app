@@ -400,6 +400,28 @@ Step 1 of the connection plan: the computer used to stop listening on a relay af
   paired (they share relay.formstr.app) until step 3.
 - Pairing recovers from a lost answer: each resend is a new event.
 
+### The phone reconnects at once (branch `feat/karm-instant-reconnect`, 24 Dec)
+
+Step 2 of the connection plan. Android stops a background app's sockets, so the promise is fast recovery on
+opening Karm, not a permanent connection. Session rules are in `transport/DESIGN.md` §6.
+
+- **When to try** (`app/src/karm/comeback.ts`, `watchConnection` in `agentStore.ts`): opening Karm or a network change
+  checks the connection and retries at once. Otherwise after 1, 2, 4, 8, then every 15 s, and never while Karm is out
+  of sight. Gaps under 2 minutes keep the session, so nothing reloads.
+- **Outbox** (`app/src/karm/outbox.ts`, localStorage): a message stays there until the computer confirms it, and shows
+  "Waiting to send" meanwhile. It's sent with an id (`_meta.karm.messageId`); the hub gives each id to the agent once
+  and answers `_karm/accepted`. Ids are kept in `accepted-messages.json` beside the config, so a restart doesn't
+  forget them; never the text.
+- **Asks before sending** a message older than 10 minutes, or one whose conversation is gone.
+- **An older home node** has no ids (`_meta.karm.messageIds` missing from `initialize`): a message that may have arrived
+  gets "Send again", as before.
+- **What's wrong** (`app/src/karm/trouble.ts`): device offline, no relay, wrong clock, or the computer isn't answering.
+  A removed device can't be told apart from a computer that's off, so the text says both.
+- **Edits** to cards and docs stay in their box when saving fails. Saving a doc again with the same text succeeds even
+  if the first try did arrive.
+- **Tests**: `app/test/` runs the app's store against a real relay, transport and hub with a pretend agent.
+- **Known limit**: with the relays fine but the computer suddenly gone, an open conversation takes up to 45 s to say so.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses

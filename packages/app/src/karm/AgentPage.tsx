@@ -15,6 +15,7 @@ import {
   ArrowUp,
   Check,
   ChevronRight,
+  Clock,
   MessagesSquare,
   MonitorSmartphone,
   SquarePen,
@@ -37,6 +38,7 @@ import { ConnectPrompt, KarmTabs } from "./KarmScreen";
 import { Markdown } from "./Markdown";
 import { OptionPicker } from "./OptionPicker";
 import { isDesktopApp } from "./platform";
+import { troubleLabel } from "./trouble";
 
 /** When the context is this full, suggest a new conversation. */
 const FULL_AT = 0.6;
@@ -67,21 +69,24 @@ function useRoute(): string | null {
 
 function StatusChip({ onClick }: { onClick: () => void }) {
   const status = useAgentStore((s) => s.status);
+  const trouble = useAgentStore((s) => s.trouble);
   const busy = useBusy();
   const route = useRoute();
   const node = savedHomeNode();
   const name = node?.name ?? "your computer";
-  const color =
-    status === "ready" || status === "working"
+  const color = trouble
+    ? "#a3a3a0"
+    : status === "ready" || status === "working"
       ? "#0f9f6e"
       : status === "connecting"
         ? "#c27803"
         : "#a3a3a0";
-  const label =
-    status === "connecting"
+  const label = trouble
+    ? troubleLabel(trouble, name)
+    : status === "connecting"
       ? `Connecting to ${name}…`
       : status === "offline"
-        ? `${node?.name ?? "Your computer"} unreachable · retrying`
+        ? "The agent couldn't start · retrying"
         : status === "idle"
           ? "Not connected yet"
           : `${busy ? "Working on" : "On"} ${name}${route ? ` · ${route}` : ""}`;
@@ -139,6 +144,8 @@ function ContextMeter() {
 
 function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission" }> }) {
   const answer = useAgentStore((s) => s.answer);
+  // Without a connection an answer goes nowhere; it's asked again after.
+  const offline = useAgentStore((s) => s.status === "offline" || s.status === "connecting");
   const once = item.options.find((o) => o.kind === "allow_once");
   const always = item.options.find((o) => o.kind === "allow_always");
   const reject =
@@ -188,6 +195,7 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
             <Button
               variant="contained"
               color="success"
+              disabled={offline}
               sx={{ flex: 1 }}
               onClick={() => answer(item.id, once.optionId)}
             >
@@ -197,6 +205,7 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
           {always && (
             <Button
               variant="outlined"
+              disabled={offline}
               sx={{ flex: 1 }}
               onClick={() => answer(item.id, always.optionId)}
             >
@@ -206,11 +215,46 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
           <Button
             variant="outlined"
             color="inherit"
+            disabled={offline}
             onClick={() => answer(item.id, reject?.optionId ?? null)}
           >
             Deny
           </Button>
         </Box>
+      )}
+    </Box>
+  );
+}
+
+/** Under a message that isn't on the computer yet. */
+function Unsent({ id, state }: { id: string; state: "sending" | "waiting" | "ask" }) {
+  const sendWaiting = useAgentStore((s) => s.sendWaiting);
+  if (state === "sending") return null; // usually over before you'd read it
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 0.5,
+        mt: 0.25,
+        fontSize: 12,
+        color: "text.secondary",
+      }}
+    >
+      {state === "waiting" ? (
+        <>
+          <Clock size={12} /> Waiting to send
+        </>
+      ) : (
+        <>
+          Not sent. Send it here now?
+          <Button size="small" onClick={() => sendWaiting(id, true)}>
+            Send
+          </Button>
+          <Button size="small" color="inherit" onClick={() => sendWaiting(id, false)}>
+            Discard
+          </Button>
+        </>
       )}
     </Box>
   );
@@ -228,7 +272,7 @@ function SendAgain({ text }: { text: string }) {
       disabled={status !== "ready"}
       onClick={() => {
         setSent(true);
-        void send(text);
+        send(text);
       }}
       sx={{ display: "block", mx: "auto" }}
     >
@@ -338,6 +382,7 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
               from {item.from}
             </Typography>
           )}
+          {item.unsent && <Unsent id={item.id} state={item.unsent} />}
         </Box>
       );
     case "agent":
@@ -508,7 +553,7 @@ export function AgentPage() {
   const agentId = useAgentStore((s) => s.agent);
   const agentPlace = useAgentPlace(agentId);
   const fresh = useNewConversation();
-  const { connect, send, stop } = useAgentStore.getState();
+  const { connect, retryNow, send, stop } = useAgentStore.getState();
   const busy = useBusy();
   const [text, setText] = useState("");
   const [listOpen, setListOpen] = useState(false);
@@ -563,7 +608,7 @@ export function AgentPage() {
     if (!t.trim()) return;
     setText("");
     pinned.current = true;
-    void send(t);
+    send(t);
   };
 
   if (status === "unpaired") return <ConnectPrompt />;
@@ -575,6 +620,7 @@ export function AgentPage() {
     busy &&
     !loading &&
     last?.kind !== "thought" && // shows its own dots
+    !(last?.kind === "user" && (last.unsent === "waiting" || last.unsent === "ask")) &&
     !(last?.kind === "permission" && !last.answer);
   const ready = status === "ready" || status === "working";
   const asking = items.some((it) => it.kind === "permission" && !it.answer);
@@ -667,7 +713,7 @@ export function AgentPage() {
           </Box>
         )}
         <Starting />
-        {!loading && !starting && items.length === 0 && status !== "offline" && (
+        {!loading && !starting && items.length === 0 && !problem && (
           <Box sx={{ px: 3, py: 4, textAlign: "center" }}>
             <Box sx={{ mb: 1.5 }}>
               <KarmMark />
@@ -682,7 +728,7 @@ export function AgentPage() {
                 <Chip
                   key={s}
                   label={s}
-                  onClick={() => void send(s)}
+                  onClick={() => send(s)}
                   sx={{ m: 0.5 }}
                   variant="outlined"
                 />
@@ -699,7 +745,7 @@ export function AgentPage() {
             />
           </Box>
         )}
-        {status === "offline" && (
+        {problem && (status === "offline" || status === "connecting") && (
           <Box
             sx={{
               mx: 2,
@@ -714,8 +760,8 @@ export function AgentPage() {
           >
             <Typography sx={{ fontSize: 14 }}>{problem}</Typography>
             <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
-              <Button size="small" onClick={() => void connect()}>
-                Try again
+              <Button size="small" disabled={status === "connecting"} onClick={retryNow}>
+                {status === "connecting" ? "Trying…" : "Try again"}
               </Button>
               <Button size="small" color="inherit" onClick={() => setDetailsOpen(true)}>
                 Details
@@ -780,7 +826,7 @@ export function AgentPage() {
           ) : (
             <IconButton
               onClick={submit}
-              disabled={!text.trim() || status === "connecting"}
+              disabled={!text.trim()}
               sx={{
                 bgcolor: "text.primary",
                 color: "background.paper",

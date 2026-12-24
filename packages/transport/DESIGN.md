@@ -120,7 +120,8 @@ Nostr gives signed pub/sub but not ordering, delivery, or de-dup. `Session`
 rebuilds a reliable ordered stream on top. TCP-ish but **frame-indexed**, not
 byte-indexed (frames are our retransmit unit).
 
-- **Handshake (2-way)**: initiator → `Syn` (seq=0, session id, params in
+- **Handshake (2-way)**: the initiator sends `Syn` every 1.5 s and gives up after
+  12 s. Initiator → `Syn` (seq=0, session id, params in
   payload); responder checks allowlist → `SynAck` (echoes session id, its ISN).
   First `Data` frame's `ack` confirms the reverse direction (no separate 3rd
   ACK needed).
@@ -137,9 +138,26 @@ byte-indexed (frames are our retransmit unit).
 - **Flow control**: bounded send window of **32 unacked frames**; the
   `WritableStream` applies backpressure when full, so a slow reader can't be
   flooded.
-- **Liveness**: `Ping` every **15 s** idle; **2** missed `Pong`s (~45 s) →
-  dead.
+- **Liveness**: `Ping` every **15 s**. **Any frame** from the peer counts as life,
+  not only a `Pong`. The initiator gives up after **2** unanswered pings in a row
+  (~45 s); the responder keeps a silent peer's session for **2 minutes**, because
+  phones go quiet and come back.
+- **Our own gaps don't count**: while none of our relays can be reached
+  (`TransportRuntime.reachable`) nothing is sent and those clocks stop, for up to 2
+  minutes. When a relay is back, everything unconfirmed goes out again at once.
+- **After a silence** of 5 s or more, the first frame heard makes a side send its
+  unconfirmed frames again, rather than wait out a backed-off retransmit.
+- **`check()`**: ping now, and end the session without an answer in 4 s (counted
+  only while a relay can be reached). For when the device woke up. If the peer was
+  last heard over 2 minutes ago, it ends at once.
+- **Unknown session**: `Data` or `Ping` from an allowed peer for a session the
+  responder doesn't have is answered with `Fin` (at most once a second per session),
+  so the peer reconnects at once. Never in answer to an `Ack` or `Fin`.
+- **`announce()`**: a responder that just started sends its peers a `Ping` with an
+  all-zero session id. A peer with a session checks it, and learns that it's gone.
+  Older peers ignore it.
 - **Teardown**: `Fin` exchange, then `closed` resolves. Either side may initiate.
+  Giving up also sends one. `Listener.close()` waits up to 1.5 s for them to leave.
 - **Multiplexing**: keyed by `(senderPubkey, sessionId)`, so one peer can hold
   several concurrent sessions.
 
@@ -201,7 +219,9 @@ filters afterwards.
   answer in 10 s: new socket. Subscriptions the relay never confirmed are sent again.
 - **`wake()`**: check every link now (4 s to answer) and skip any wait. The home
   node calls it when a 5 s timer arrives over 15 s late (it slept) or its network
-  addresses change (`home-node/src/wake.ts`).
+  addresses change (`home-node/src/wake.ts`), the app when it's opened or its
+  network changes (`app/src/karm/comeback.ts`). Until a link has answered, it
+  doesn't count as `reachable()`.
 - **Sending**: an event waits up to 10 s for its relay to come back, and is sent
   again if the socket dropped before the relay answered.
 - **`rate-limited`**: that relay gets nothing for 5 s, doubling up to 60 s.
@@ -234,6 +254,9 @@ event id they've seen, so repeating the same event could never recover a lost an
 | RTO initial / max   | 3 s / 30 s     |
 | retransmit attempts | 8              |
 | delayed-ack timer   | 200 ms         |
+| Syn interval / limit | 1.5 s / 12 s  |
 | heartbeat interval  | 15 s           |
-| missed pongs → dead | 2 (~45 s)      |
+| unanswered pings → dead (initiator) | 2 (~45 s) |
+| silent peer kept / own gap allowed | 2 min |
+| `check()` limit     | 4 s            |
 ```

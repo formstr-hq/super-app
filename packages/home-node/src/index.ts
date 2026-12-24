@@ -7,6 +7,7 @@ import { listen } from "@formstr/nostr-transport";
 import type { NostrDuplex } from "@formstr/nostr-transport";
 import { getPublicKey, nip19 } from "nostr-tools";
 
+import { AcceptedMessages } from "./acceptedMessages.js";
 import { startAdminServer } from "./admin/server.js";
 import { trackAgents } from "./agents.js";
 import { BoardStore } from "./boards.js";
@@ -151,6 +152,9 @@ function main(): void {
     agents: agentSpecs,
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
+    accepted: new AcceptedMessages(join(dirname(cfg.path), "accepted-messages.json"), (line) =>
+      console.error(line),
+    ),
     // What you last picked for each agent (the older dashboard "model" setting
     // counts as opencode's).
     defaults: (id) => ({
@@ -168,6 +172,9 @@ function main(): void {
     const name = cfg.raw.devices?.[npub]?.name ?? "A device";
     connectDevice(duplex, hub, state, name);
   });
+
+  // Devices still holding a connection from before a restart open a new one now.
+  void listener.announce([...cfg.whitelist].filter((pk) => pk !== myPubkey));
 
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
   const stopPairing = pairing.start();

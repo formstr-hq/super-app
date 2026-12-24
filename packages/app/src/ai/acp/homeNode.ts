@@ -29,6 +29,8 @@ export function getTransportRuntime(): RelayLinks {
       ),
     onDelivery: recordDelivery,
     onStatus: (url, status) => recordConnected(url, status.connected),
+    // Someone is looking at the screen: be quick to doubt a socket, and to retry.
+    timing: { retry: [1_000, 2_000, 4_000, 8_000], wakeAnswer: 2_000 },
   });
   return transportRuntime;
 }
@@ -63,6 +65,15 @@ export interface HomeNodeConfig {
   privacy?: PrivacyMode;
 }
 
+/** The relays this device can reach the home node on. */
+export function homeNodeRelays(relays?: string[]): string[] {
+  // Cap fan-out: each frame is published to every relay, so fewer relays = fewer
+  // events. Prefer the user's configured home-node relays; else a small default.
+  return usableRelays(
+    relays?.length ? relays : [...new Set(Object.values(MODULE_DEFAULT_RELAYS).flat())].slice(0, 4),
+  );
+}
+
 /**
  * Open a raw duplex byte stream to the configured home node, reusing the app's
  * active signer and Nostr runtime. The returned {@link NostrDuplex} is the
@@ -78,13 +89,7 @@ export async function connectHomeNode(config: HomeNodeConfig): Promise<NostrDupl
   // signer to death. This key is what the home node whitelists.
   const { signer } = getTransportIdentity();
   const runtime = getTransportRuntime();
-  // Cap fan-out: each frame is published to every relay, so fewer relays = fewer
-  // events. Prefer the user's configured home-node relays; else a small default.
-  const relays = usableRelays(
-    config.relays?.length
-      ? config.relays
-      : [...new Set(Object.values(MODULE_DEFAULT_RELAYS).flat())].slice(0, 4),
-  );
+  const relays = homeNodeRelays(config.relays);
 
   return connect({ runtime, signer, relays, privacy: config.privacy }, { to: homePubkey });
 }

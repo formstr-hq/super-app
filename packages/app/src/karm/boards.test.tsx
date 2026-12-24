@@ -1,11 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ConnectionLost } from "../ai/acp/jsonrpc";
 
 import * as store from "./agentStore";
 import { withCardMoved, type ColumnId, type ProjectCard } from "./boards";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
+import { ProjectDoc } from "./ProjectDocs";
 import type { Project } from "./projects";
 
 const card = (id: string, column: ColumnId, more: Partial<ProjectCard> = {}): ProjectCard => ({
@@ -139,5 +142,80 @@ describe("reviews on a card", () => {
         text: "Fix what the review found.",
       }),
     );
+  });
+});
+
+describe("editing without a connection", () => {
+  const project: Project = { id: "p", name: "P", conversations: [], createdAt: "", updatedAt: "" };
+  const request = vi.spyOn(store, "karmRequest");
+  beforeEach(() => {
+    request.mockReset();
+    store.useAgentStore.setState({ live: [], agents: [], status: "ready" });
+  });
+  const type = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+  it("a card's details and comment stay in their boxes, and can be saved after", async () => {
+    request.mockRejectedValue(new ConnectionLost());
+    render(
+      <MemoryRouter>
+        <ProjectCardDialog
+          project={project}
+          card={card("one", "todo")}
+          onMove={vi.fn()}
+          onOpenDoc={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    press("Edit Details");
+    type("Details", "half an hour of typing");
+    press("Save");
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Not saved\..*Try again\.$/);
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Details").value).toBe(
+      "half an hour of typing",
+    );
+    type("Comment", "and a comment");
+    press("Just comment");
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(2));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("and a comment");
+
+    request.mockResolvedValue({});
+    press("Save");
+    await waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith("board/update", {
+        projectId: "p",
+        cardId: "one",
+        description: "half an hour of typing",
+      }),
+    );
+  });
+
+  it("a doc keeps its text, also when the connection comes and goes meanwhile", async () => {
+    const doc = { path: "a.md", title: "A", changedAt: "", text: "before", version: "1" };
+    request.mockResolvedValue(doc);
+    render(
+      <ProjectDoc project={project} path="a.md" cards={[]} onOpenCard={vi.fn()} onBack={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Edit A" }));
+    type("A", "after");
+    request.mockRejectedValue(new ConnectionLost());
+    press("Save");
+    await screen.findByRole("alert");
+    act(() => store.useAgentStore.setState({ status: "offline" }));
+    act(() => store.useAgentStore.setState({ status: "ready" }));
+    expect(screen.getByLabelText<HTMLTextAreaElement>("A").value).toBe("after");
+    request.mockResolvedValue({ ...doc, text: "after", version: "2" });
+    press("Save");
+    await waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith("docs/save", {
+        projectId: "p",
+        path: "a.md",
+        text: "after",
+        version: "1",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByLabelText("A")).toBeNull());
   });
 });
