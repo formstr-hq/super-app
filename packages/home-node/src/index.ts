@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
 import { listen } from "@formstr/nostr-transport";
@@ -17,12 +17,14 @@ import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
 import { Owner } from "./owner.js";
+import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
 import { trashClaudeTranscript } from "./transcripts.js";
+import { watchWake } from "./wake.js";
 
 /**
  * A relay refusing a connection or dropping one must never take the home node
@@ -71,8 +73,12 @@ function main(): void {
     (cmd) => cfg.exposed.some((h) => cmd.includes(h.command)) || cmd.includes("karm-claude"),
   );
   const signer = new LocalSigner(cfg.secretKey);
-  const { runtime, relayStatus } = createNodeRuntime();
   const myPubkey = getPublicKey(cfg.secretKey);
+  const runtime = createNodeRuntime({ signer, myPubkey, privacy: cfg.privacy });
+  const stopWatching = watchWake((why) => {
+    console.log(why === "sleep" ? "woke up: checking relays" : "network changed: checking relays");
+    runtime.wake();
+  });
   const state = new HomeNodeState();
 
   // Our own relay first: devices that can reach this machine use it, the rest
@@ -142,6 +148,7 @@ function main(): void {
     projects,
     boards: new BoardStore(join(dirname(cfg.path), "boards")),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
+    pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
@@ -170,7 +177,8 @@ function main(): void {
     cfg,
     state,
     myPubkey,
-    relayStatus,
+    relayStatus: () => runtime.status(),
+    busy: () => hub.live().some((s) => s.busy || s.waiting),
     owner,
     mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
@@ -183,6 +191,7 @@ function main(): void {
     console.log("\nshutting down…");
     admin.close();
     stopPairing();
+    stopWatching();
     localRelay?.close();
     hub.stop();
     void listener.close().finally(() => process.exit(0));
@@ -198,4 +207,5 @@ function main(): void {
   }
 }
 
-main();
+if (process.argv[2] === PAGES_COMMAND) void runPagesTools(process.argv[3]);
+else main();

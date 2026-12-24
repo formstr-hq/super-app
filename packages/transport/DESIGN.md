@@ -27,8 +27,8 @@ same code runs in Node/Deno/RN.
 The core depends on only two `@formstr/core` interfaces, both already
 environment-agnostic:
 
-- `NostrRuntimeContract` — `subscribe / publish / fetchOne / querySync`. All
-  network I/O. Browser passes its relay-pool runtime; Node passes its own.
+- `TransportRuntime` — `subscribe / publish`, the part of `NostrRuntimeContract`
+  the transport uses. All network I/O. Both sides pass a `RelayLinks` (§11).
 - `NostrSigner` — `getPublicKey / signEvent / nip44Encrypt / nip44Decrypt`.
   Identity + crypto. Works with Local/NIP-07/NIP-46 signers unchanged.
 
@@ -108,10 +108,11 @@ wrap  (kind 21059): ephemeral one-time key, [["p", peerPubkey]]
 
 ## 5. Subscription filters
 
-- nip44: `{ kinds:[opts.kind], "#p":[myPubkey], since: connectTime }` — `since`
-  is safe because timestamps are real.
-- nip59: `{ kinds:[21059], "#p":[myPubkey] }` — **no `since`** (or `since = now -
-2 days`) because of the ±2-day jitter. De-dup (§6) absorbs any redelivery.
+- nip44: `{ kinds:[opts.kind], "#p":[myPubkey] }`
+- nip59: `{ kinds:[21059], "#p":[myPubkey] }`
+
+**Never a `since`**, not even after a reconnect: a peer whose clock is behind
+would be filtered out. The kinds are ephemeral, so there is no history to skip.
 
 ## 6. Reliability layer (`Session`)
 
@@ -183,6 +184,41 @@ listener.onConnection((duplex) => pipeToAcpHarness(duplex));
 
 `opts: { runtime, signer, relays, privacy?, kind? }` — all injected, nothing
 platform-specific.
+
+## 11. Relay links (`relayLinks.ts`)
+
+`RelayLinks` holds one socket per relay, shared by all subscriptions. It exists
+because nostr-tools' `SimplePool` stops listening after a dropped socket; its
+`enableReconnect` gives up if the first connection fails and adds `since` to the
+filters afterwards.
+
+- **Reconnect always**: after 1, 2, 4, 8, 15, then every 30 s (±20%), whether the
+  first connection failed, the socket errored, or it closed. The waits start over
+  after 60 s connected. A socket that hasn't opened in 10 s is abandoned.
+- **Every subscription is sent again on every open**, exactly as given. After
+  `CLOSED` it's asked for again with the same waits.
+- **Silence**: after 25 s without a message, a `REQ` that matches nothing. No
+  answer in 10 s: new socket. Subscriptions the relay never confirmed are sent again.
+- **`wake()`**: check every link now (4 s to answer) and skip any wait. The home
+  node calls it when a 5 s timer arrives over 15 s late (it slept) or its network
+  addresses change (`home-node/src/wake.ts`).
+- **Sending**: an event waits up to 10 s for its relay to come back, and is sent
+  again if the socket dropped before the relay answered.
+- **`rate-limited`**: that relay gets nothing for 5 s, doubling up to 60 s.
+- **Self-test**: the home node sends itself a message through each relay after
+  connecting and every 5 minutes. `listening` is true only if it came back on the
+  current connection. It costs one small event per relay per 5 minutes, and shows
+  the relay that the computer is on.
+- **Relays aren't trusted**: events must match the filter and carry a valid
+  signature; copies from other relays are dropped after that check.
+- **Clock**: relays refuse events with a wrong time. `clockProblem` holds the
+  relay's words. Measured 24 Dec 2026 for ephemeral events: relay.formstr.app takes
+  1 h behind to 15 min ahead; relay.primal.net and offchain.pub refuse 60 s
+  behind; relay.nostr.net took 60 s behind but not 10 min. All took 10 min ahead.
+- With no subscriptions and nothing to send, a link closes after a minute.
+
+Pair requests are signed again for every resend: relays and `RelayLinks` drop an
+event id they've seen, so repeating the same event could never recover a lost answer.
 
 ```
 

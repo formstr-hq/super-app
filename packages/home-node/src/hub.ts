@@ -24,7 +24,7 @@
  *   them get `_karm/session_ended` and can reopen (which restarts it).
  *
  * - Conversations about a project get that project's board as tools (an MCP
- *   server on this computer), and a card given to an agent becomes a
+ *   server on this computer), and Formstr Pages if it keeps its docs there. A card given to an agent becomes a
  *   conversation the hub starts itself (cardWork.ts).
  *
  * Request ids are rewritten on the way through, because several devices
@@ -34,6 +34,7 @@
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
 import { CardWork, type Said, type Started } from "./cardWork.js";
+import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import type { Project, ProjectStore } from "./projects.js";
 
 export type RpcId = string | number;
@@ -102,8 +103,17 @@ interface Pending {
   list?: ListJob;
   /** A request the hub made itself: called with the answer. */
   done?: (msg: RpcMessage) => void;
-  /** The board tools given to the conversation being started or opened. */
+  /** The project tools given to the conversation being started or opened. */
+  tools?: ProjectTools;
+}
+
+/** The MCP servers a conversation about a project gets. */
+interface ProjectTools {
+  servers: object[];
+  /** Opens its board; none if the agent can't use it. */
   token?: string;
+  /** It has the Pages tools. */
+  pages: boolean;
 }
 
 /** What a board tools token opens. */
@@ -138,6 +148,8 @@ interface Live {
   busy: boolean;
   /** Messages the agent hasn't finished answering. */
   prompts: number;
+  /** What the agent has said since its last tool call: at the end of its turn, its answer. */
+  answer: string;
   cwd?: string;
   /** While a device is loading this conversation, its replay goes only to it. */
   replayTo: Client | null;
@@ -176,6 +188,8 @@ export interface HubOptions {
   boards?: BoardStore;
   /** Where agents on this computer reach the board tools (see `mcp`). */
   mcpUrl?: string;
+  /** The Pages tools, for projects that keep their docs on Formstr Pages. */
+  pages?(): StdioServer;
   log?: (line: string) => void;
 }
 
@@ -201,6 +215,8 @@ export class AgentHub {
   /** Board tools tokens, and the one each conversation has. */
   private readonly grants = new Map<string, Grant>();
   private readonly tokens = new Map<string, string>();
+  /** Conversations with the Pages tools we gave them. */
+  private readonly withPages = new Set<string>();
   private readonly cards: CardWork | null;
   private seq = 0;
 
@@ -224,7 +240,8 @@ export class AgentHub {
   mcp(token: string, msg: object): object | null | undefined {
     const grant = this.grants.get(token);
     if (!grant || !this.cards?.hasProject(grant.projectId)) return undefined;
-    return answerMcp(this.cards.agentBoard(grant.projectId, grant.agent), msg);
+    const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
+    return answerMcp(this.cards.agentBoard(grant.projectId, grant.agent, sessionId), msg);
   }
 
   /** The default agent's pid (for the dashboard). */
@@ -438,14 +455,14 @@ export class AgentHub {
     if (method === "session/new" || method === "session/resume") this.view(client, null);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const forward = (params: any, token?: string) => {
+    const forward = (params: any, tools?: ProjectTools) => {
       const id = this.nextId("d");
-      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, token });
+      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, tools });
       run.link.send({ jsonrpc: "2.0", id, method, params });
     };
     const projectId = this.projectFor(method, params);
     if (!projectId) return forward(params);
-    // About a project: it gets the board, if the agent can use it.
+    // About a project: it gets the project's tools.
     void run.ready.then((init) => {
       if (this.running.get(agentId) !== run)
         return client.device.send({
@@ -453,8 +470,8 @@ export class AgentHub {
           id: msg.id,
           error: { code: -32000, message: `${run.spec.name} stopped` },
         });
-      const { servers, token } = this.boardTools(init, projectId, agentId, params.sessionId);
-      forward({ ...params, mcpServers: [...(params.mcpServers ?? []), ...servers] }, token);
+      const tools = this.projectTools(init, projectId, agentId, params.sessionId);
+      forward({ ...params, mcpServers: [...(params.mcpServers ?? []), ...tools.servers] }, tools);
     });
   }
 
@@ -471,6 +488,36 @@ export class AgentHub {
     if (method === "session/load" || method === "session/resume")
       return this.cards.projectOf(String(params?.sessionId ?? ""));
     return undefined;
+  }
+
+  /** Everything a conversation about a project gets. */
+  private projectTools(
+    init: RpcMessage,
+    projectId: string,
+    agent: string,
+    sessionId?: string,
+  ): ProjectTools {
+    const { servers, token } = this.boardTools(init, projectId, agent, sessionId);
+    const pages = this.pagesTools(projectId);
+    if (sessionId) this.notePages(sessionId, !!pages);
+    return { servers: pages ? [...servers, pages] : servers, token, pages: !!pages };
+  }
+
+  /** The Pages tools, if the project keeps its docs there. Every agent can start one of these. */
+  private pagesTools(projectId: string): StdioServer | undefined {
+    if (this.opts.projects?.find(projectId).docs !== "pages") return undefined;
+    try {
+      return this.opts.pages?.();
+    } catch (e) {
+      // The conversation still works; docs stay in the folder.
+      this.opts.log?.(`no Pages tools: ${(e as Error).message}`);
+      return undefined;
+    }
+  }
+
+  private notePages(sessionId: string, has: boolean): void {
+    if (has) this.withPages.add(sessionId);
+    else this.withPages.delete(sessionId);
   }
 
   /** The board as an MCP server, for agents that can use one over HTTP. */
@@ -500,8 +547,9 @@ export class AgentHub {
   }
 
   /** A conversation about a project has started. */
-  private belongsTo(projectId: string, sessionId: string, token?: string): void {
-    if (token) this.tokens.set(sessionId, token);
+  private belongsTo(projectId: string, sessionId: string, tools?: ProjectTools): void {
+    if (tools?.token) this.tokens.set(sessionId, tools.token);
+    this.notePages(sessionId, !!tools?.pages);
     try {
       this.cards?.grant(projectId, sessionId);
     } catch (e) {
@@ -527,16 +575,16 @@ export class AgentHub {
   ): Promise<Started> {
     const { id, init } = await this.readyAgent(agentId);
     const cwd = folder ?? this.opts.workFolder();
-    const { servers, token } = this.boardTools(init, projectId, id);
-    const answer = await this.ask(id, "session/new", { cwd, mcpServers: servers });
+    const tools = this.projectTools(init, projectId, id);
+    const answer = await this.ask(id, "session/new", { cwd, mcpServers: tools.servers });
     const sessionId = answer.result?.sessionId as string | undefined;
     if (!sessionId) {
-      if (token) this.grants.delete(token);
+      if (tools.token) this.grants.delete(tools.token);
       throw new Error(answer.error?.message ?? "The agent couldn't start.");
     }
     await this.applyDefaults(id, answer.result);
     this.session(sessionId, id).cwd = cwd;
-    this.belongsTo(projectId, sessionId, token);
+    this.belongsTo(projectId, sessionId, tools);
     return { sessionId, agent: id };
   }
 
@@ -547,7 +595,7 @@ export class AgentHub {
     const cwd = folder ?? this.opts.workFolder();
     const projectId = this.cards?.projectOf(sessionId);
     const { servers } = projectId
-      ? this.boardTools(init, projectId, id, sessionId)
+      ? this.projectTools(init, projectId, id, sessionId)
       : { servers: [] };
     const answer = await this.ask(id, "session/load", { sessionId, cwd, mcpServers: servers });
     if (answer.error) throw new Error(`Couldn't open its conversation: ${answer.error.message}`);
@@ -570,6 +618,7 @@ export class AgentHub {
   private promptStarted(sessionId: string, prompt: Array<{ type: string }>, from?: Client): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    if (!s.prompts) s.answer = "";
     s.prompts++;
     s.busy = true;
     for (const block of prompt)
@@ -599,6 +648,7 @@ export class AgentHub {
       this.cards?.turnEnded(sessionId, {
         error: answer.error,
         stopReason: answer.result?.stopReason,
+        answer: s.answer,
       });
     this.announce();
   }
@@ -665,6 +715,7 @@ export class AgentHub {
     const token = this.tokens.get(sessionId);
     if (token) this.grants.delete(token);
     this.tokens.delete(sessionId);
+    this.withPages.delete(sessionId);
     this.cards?.forgetConversation(sessionId);
     if (this.opts.projects?.forgetConversation(sessionId)) this.announceProjects();
     this.announce();
@@ -870,6 +921,7 @@ export class AgentHub {
         if (this.clients.has(s.replayTo.device.id)) s.replayTo.device.send(msg);
         return;
       }
+      if (s) noteAnswer(s, msg.params.update);
       this.broadcast(sid, msg);
     }
   }
@@ -961,7 +1013,7 @@ export class AgentHub {
         }
         if (ok && msg.result?.sessionId) {
           const projectId = this.projectFor("session/new", p.params);
-          if (projectId) this.belongsTo(projectId, msg.result.sessionId, p.token);
+          if (projectId) this.belongsTo(projectId, msg.result.sessionId, p.tools);
         }
         break;
       case "session/load":
@@ -1014,8 +1066,13 @@ export class AgentHub {
 
   private askPermission(agentId: string, msg: RpcMessage): void {
     const sessionId = String(msg.params?.sessionId ?? "");
-    // The board tools we gave it ourselves don't need a question each time.
-    if (this.tokens.has(sessionId) && isBoardTool(msg.params?.toolCall)) {
+    // The tools we gave it ourselves don't need a question each time: the board,
+    // and publishing and reading pages.
+    const call = msg.params?.toolCall;
+    if (
+      (this.tokens.has(sessionId) && isBoardTool(call)) ||
+      (this.withPages.has(sessionId) && isAllowedPagesTool(call))
+    ) {
       const allow = (msg.params.options as Array<{ kind: string; optionId: string }>)?.find(
         (o) => o.kind === "allow_once",
       );
@@ -1059,7 +1116,7 @@ export class AgentHub {
   private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, agent, busy: false, prompts: 0, replayTo: null };
+      s = { id, agent, busy: false, prompts: 0, answer: "", replayTo: null };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);
@@ -1144,4 +1201,14 @@ export class AgentHub {
       out = { ...out, _meta: { ...out._meta, karm: { agent: this.knownOwner.get(sid) } } };
     return out;
   }
+}
+
+/** Keep what the agent said last (see Live.answer). */
+function noteAnswer(
+  s: Live,
+  update: { sessionUpdate?: string; content?: { type?: string; text?: string } } | undefined,
+): void {
+  if (update?.sessionUpdate === "tool_call") s.answer = "";
+  else if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text")
+    s.answer += update.content.text ?? "";
 }

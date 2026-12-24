@@ -52,6 +52,7 @@ function makeNode() {
     nsec: nip19.nsecEncode(nodeSk),
     relays: ["wss://relay.example"],
     whitelist: [deviceNpub],
+    owner: [],
     devices: {
       [deviceNpub]: { name: "Phone", platform: "android", addedAt: "2026-12-23T00:00:00.000Z" },
     },
@@ -63,7 +64,7 @@ function makeNode() {
     secretKey: nodeSk,
     relays: raw.relays,
     whitelist: new Set([deviceHex]),
-    owner: null,
+    owners: new Set(),
     harness: { command: "true" },
     exposed: [],
     harnessAuto: false,
@@ -79,52 +80,69 @@ function makeNode() {
   return { dir, path, raw, cfg, state, owner, nodePubkey, deviceHex, deviceNpub };
 }
 
-describe("home node owner", () => {
-  it("sets the first owner from a request signed by the account, public key only", () => {
-    const { cfg, owner, nodePubkey, raw, path, deviceHex, deviceNpub } = makeNode();
-    const accountSk = generateSecretKey();
-    const accountPubkey = getPublicKey(accountSk);
-    const accountNpub = nip19.npubEncode(accountPubkey);
+function account() {
+  const sk = generateSecretKey();
+  const pubkey = getPublicKey(sk);
+  return { sk, pubkey, npub: nip19.npubEncode(pubkey) };
+}
+
+describe("accounts on this computer", () => {
+  it("adds the first account only after a signed request and a yes on the computer", () => {
+    const { cfg, owner, nodePubkey, raw, path, deviceNpub } = makeNode();
+    const alice = account();
 
     expect(() => owner.request({})).toThrow(/signed request/i);
-    expect(cfg.owner).toBeNull();
+    expect(cfg.owners?.size).toBe(0);
 
-    const event = sign(accountSk, ownerRequestTemplate(nodePubkey));
+    const event = sign(alice.sk, ownerRequestTemplate(nodePubkey));
     const result = owner.request(event);
-    expect(result).toMatchObject({ ok: true, owner: accountNpub, changed: true });
-    expect(cfg.owner).toBe(accountPubkey);
-    expect(raw.owner).toBe(accountNpub);
-    expect(typeof raw.owner).toBe("string");
+    expect(result).toMatchObject({
+      ok: true,
+      owner: [],
+      changed: false,
+      needsConfirmation: true,
+      pending: { npub: alice.npub },
+    });
+    // Still not added until confirmed on the computer.
+    expect(cfg.owners?.size).toBe(0);
+    expect(owner.status()).toMatchObject({ owner: [], pending: { npub: alice.npub } });
+
+    owner.confirm(false);
+    expect(cfg.owners?.size).toBe(0);
+    expect(owner.status().pending).toBeNull();
+
+    owner.request(sign(alice.sk, ownerRequestTemplate(nodePubkey)));
+    expect(owner.confirm(true)).toMatchObject({ owner: [alice.npub], pending: null });
+    expect(cfg.owners?.has(alice.pubkey)).toBe(true);
+    expect(raw.owner).toEqual([alice.npub]);
+    expect(typeof raw.owner?.[0]).toBe("string");
 
     const saved = JSON.parse(readFileSync(path, "utf8")) as HomeNodeConfig;
-    expect(saved.owner).toBe(accountNpub);
+    expect(saved.owner).toEqual([alice.npub]);
     // Paired devices and their names are untouched.
     expect(saved.whitelist).toEqual([deviceNpub]);
     expect(saved.devices?.[deviceNpub]?.name).toBe("Phone");
-    expect(cfg.whitelist.has(deviceHex)).toBe(true);
+    expect(cfg.whitelist.has(nip19.decode(deviceNpub).data as string)).toBe(true);
   });
 
   it("rejects a tampered signature or a request for another node", () => {
     const { owner, nodePubkey, cfg } = makeNode();
-    const accountSk = generateSecretKey();
-    const event = sign(accountSk, ownerRequestTemplate(nodePubkey));
+    const alice = account();
+    const event = sign(alice.sk, ownerRequestTemplate(nodePubkey));
     const bad = { ...event, sig: (event.sig[0] === "0" ? "1" : "0") + event.sig.slice(1) };
     expect(() => owner.request(bad)).toThrow(/signature/i);
-    expect(cfg.owner).toBeNull();
+    expect(cfg.owners?.size).toBe(0);
 
-    const wrongNode = sign(
-      generateSecretKey(),
-      ownerRequestTemplate(getPublicKey(generateSecretKey())),
-    );
+    const wrongNode = sign(account().sk, ownerRequestTemplate(getPublicKey(generateSecretKey())));
     expect(() => owner.request(wrongNode)).toThrow(/different node|signature/i);
-    expect(cfg.owner).toBeNull();
+    expect(cfg.owners?.size).toBe(0);
   });
 
   it("rejects stale requests and requests for another action", () => {
     const { owner, nodePubkey, cfg } = makeNode();
-    const accountSk = generateSecretKey();
+    const alice = account();
     const stale = sign(
-      accountSk,
+      alice.sk,
       ownerRequestTemplate(nodePubkey, Math.floor(Date.now() / 1000) - 60 * 60),
     );
     expect(() => owner.request(stale)).toThrow(/expired/i);
@@ -138,57 +156,53 @@ describe("home node owner", () => {
         ["p", nodePubkey],
       ],
     };
-    expect(() => owner.request(sign(accountSk, wrongAction))).toThrow(/different node or action/i);
-    expect(cfg.owner).toBeNull();
+    expect(() => owner.request(sign(alice.sk, wrongAction))).toThrow(/different node or action/i);
+    expect(cfg.owners?.size).toBe(0);
   });
 
-  it("keeps one owner: a change waits for confirmation on the computer", () => {
+  it("handles several accounts, ignores duplicates, and removes one on the computer", () => {
     const { cfg, owner, nodePubkey, raw, path, deviceHex, deviceNpub } = makeNode();
-    const aSk = generateSecretKey();
-    const aNpub = nip19.npubEncode(getPublicKey(aSk));
-    const bSk = generateSecretKey();
-    const bPubkey = getPublicKey(bSk);
-    const bNpub = nip19.npubEncode(bPubkey);
+    const alice = account();
+    const bob = account();
 
-    owner.request(sign(aSk, ownerRequestTemplate(nodePubkey)));
-    expect(cfg.owner).toBe(nip19.decode(aNpub).data);
+    for (const who of [alice, bob]) {
+      owner.request(sign(who.sk, ownerRequestTemplate(nodePubkey)));
+      owner.confirm(true);
+    }
+    expect(owner.status()).toMatchObject({ owner: [alice.npub, bob.npub], pending: null });
+    expect(raw.owner).toEqual([alice.npub, bob.npub]);
 
-    const requested = owner.request(sign(bSk, ownerRequestTemplate(nodePubkey)));
-    expect(requested).toMatchObject({
+    // Asking again for an account that's already there does nothing.
+    expect(owner.request(sign(alice.sk, ownerRequestTemplate(nodePubkey)))).toMatchObject({
       ok: true,
-      owner: aNpub,
+      owner: [alice.npub, bob.npub],
       changed: false,
-      needsConfirmation: true,
+      needsConfirmation: false,
+      pending: null,
     });
-    expect(requested.pending?.npub).toBe(bNpub);
-    expect(cfg.owner).toBe(nip19.decode(aNpub).data);
-    expect(owner.status()).toMatchObject({ owner: aNpub, pending: { npub: bNpub } });
+    expect(raw.owner).toEqual([alice.npub, bob.npub]);
 
-    expect(owner.confirm(false)).toMatchObject({ owner: aNpub, pending: null });
-    expect(owner.status().pending).toBeNull();
-    expect(cfg.owner).toBe(nip19.decode(aNpub).data);
-
-    owner.request(sign(bSk, ownerRequestTemplate(nodePubkey)));
-    expect(owner.confirm(true)).toMatchObject({ owner: bNpub, pending: null });
-    expect(cfg.owner).toBe(bPubkey);
-    expect(JSON.parse(readFileSync(path, "utf8")).owner).toBe(bNpub);
+    // Removing happens on the computer without touching paired devices.
+    expect(owner.remove(alice.npub)).toMatchObject({ owner: [bob.npub], pending: null });
+    expect(cfg.owners?.has(alice.pubkey)).toBe(false);
+    expect(cfg.owners?.has(bob.pubkey)).toBe(true);
+    expect(JSON.parse(readFileSync(path, "utf8")).owner).toEqual([bob.npub]);
     expect(raw.whitelist).toEqual([deviceNpub]);
     expect(cfg.whitelist.has(deviceHex)).toBe(true);
   });
 
-  it("accepts a manually configured npub or hex public key", () => {
+  it("accepts npubs and hex public keys in the config owner list", () => {
     const { nodePubkey } = makeNode();
-    const accountSk = generateSecretKey();
-    const accountPubkey = getPublicKey(accountSk);
-    const event = sign(accountSk, ownerRequestTemplate(nodePubkey));
-    expect(verifyOwnerRequest(event, nodePubkey)).toEqual({ pubkey: accountPubkey });
+    const alice = account();
+    const event = sign(alice.sk, ownerRequestTemplate(nodePubkey));
+    expect(verifyOwnerRequest(event, nodePubkey)).toEqual({ pubkey: alice.pubkey });
     expect(() => verifyOwnerRequest(event, getPublicKey(generateSecretKey()))).toThrow(
       /different node|signature/i,
     );
   });
 });
 
-describe("owner admin API", () => {
+describe("accounts admin API", () => {
   async function setup() {
     const node = makeNode();
     const port = await freePort();
@@ -216,7 +230,7 @@ describe("owner admin API", () => {
       });
     const status = async () =>
       (await (await fetch(base + "/api/status", { headers })).json()) as {
-        owner: string | null;
+        owner: string[];
         ownerPending: { npub: string } | null;
         whitelist: string[];
         devices: Array<{ npub: string }>;
@@ -224,67 +238,66 @@ describe("owner admin API", () => {
     return { ...node, base, headers, post, status };
   }
 
-  it("refuses unsigned and wrongly signed requests, then sets and changes with a signature", async () => {
+  it("refuses unsigned/wrongly signed adds, confirms adds on the computer, and removes locally", async () => {
     const { cfg, nodePubkey, deviceNpub, post, status } = await setup();
-    const aSk = generateSecretKey();
-    const aNpub = nip19.npubEncode(getPublicKey(aSk));
-    const bSk = generateSecretKey();
-    const bNpub = nip19.npubEncode(getPublicKey(bSk));
+    const alice = account();
+    const bob = account();
 
-    // Unsigned (just a claimed npub) cannot set it.
-    expect((await post("/api/owner", { npub: aNpub })).status).toBe(400);
-    expect(cfg.owner).toBeNull();
+    // Unsigned (just a claimed npub) cannot add an account.
+    expect((await post("/api/owner", { npub: alice.npub })).status).toBe(400);
+    expect(cfg.owners?.size).toBe(0);
 
-    // A tampered event cannot set it either.
-    const validA = sign(aSk, ownerRequestTemplate(nodePubkey));
+    // A tampered event cannot add one either.
+    const validA = sign(alice.sk, ownerRequestTemplate(nodePubkey));
     const tampered = { ...validA, sig: (validA.sig[0] === "0" ? "1" : "0") + validA.sig.slice(1) };
-    expect((await post("/api/owner", { event: tampered, npub: aNpub })).status).toBe(400);
-    expect(cfg.owner).toBeNull();
+    expect((await post("/api/owner", { event: tampered, npub: alice.npub })).status).toBe(400);
+    expect(cfg.owners?.size).toBe(0);
 
-    // A valid signature from A sets the first owner.
-    const set = await post("/api/owner", { event: validA });
-    expect(set.status).toBe(200);
-    expect(await set.json()).toMatchObject({ ok: true, owner: aNpub, changed: true });
-    expect(await status()).toMatchObject({ owner: aNpub, ownerPending: null });
-    // Existing paired devices are still listed and allowed.
-    const afterSet = await status();
-    expect(afterSet.devices.map((d) => d.npub)).toEqual([deviceNpub]);
-    expect(afterSet.whitelist).toEqual([deviceNpub]);
+    // A valid signature from A only makes a pending request, even for the first account.
+    const requested = await post("/api/owner", { event: validA });
+    expect(requested.status).toBe(200);
+    expect(await requested.json()).toMatchObject({
+      ok: true,
+      owner: [],
+      changed: false,
+      needsConfirmation: true,
+      pending: { npub: alice.npub },
+    });
+    expect((await status()).owner).toEqual([]);
+    expect((await status()).ownerPending?.npub).toBe(alice.npub);
 
     // A signed request claiming a different account is rejected.
     expect(
       (
         await post("/api/owner", {
-          event: sign(bSk, ownerRequestTemplate(nodePubkey)),
-          npub: aNpub,
+          event: sign(bob.sk, ownerRequestTemplate(nodePubkey)),
+          npub: alice.npub,
         })
       ).status,
     ).toBe(400);
 
-    // B's signed request waits for confirmation on the computer.
-    const pendingRes = await post("/api/owner", {
-      event: sign(bSk, ownerRequestTemplate(nodePubkey)),
-    });
-    expect(pendingRes.status).toBe(200);
-    expect(await pendingRes.json()).toMatchObject({
-      ok: true,
-      owner: aNpub,
-      needsConfirmation: true,
-      pending: { npub: bNpub },
-    });
-    expect((await status()).owner).toBe(aNpub);
-    expect((await status()).ownerPending?.npub).toBe(bNpub);
-    expect(cfg.owner).toBe(nip19.decode(aNpub).data);
-
     // Confirmation itself is admin-token protected.
     expect((await post("/api/owner/confirm", { accept: true }, false)).status).toBe(401);
-    expect(cfg.owner).toBe(nip19.decode(aNpub).data);
+    expect((await status()).owner).toEqual([]);
 
     const confirmed = await post("/api/owner/confirm", { accept: true });
     expect(confirmed.status).toBe(200);
-    expect(await confirmed.json()).toMatchObject({ ok: true, owner: bNpub, pending: null });
-    expect((await status()).owner).toBe(bNpub);
-    expect((await status()).ownerPending).toBeNull();
+    expect(await confirmed.json()).toMatchObject({ ok: true, owner: [alice.npub], pending: null });
+    expect((await status()).owner).toEqual([alice.npub]);
+
+    // A second account can also be added after confirmation.
+    await post("/api/owner", { event: sign(bob.sk, ownerRequestTemplate(nodePubkey)) });
+    await post("/api/owner/confirm", { accept: true });
+    expect((await status()).owner).toEqual([alice.npub, bob.npub]);
+
+    // Removing needs the admin token and leaves paired devices alone.
+    expect((await post("/api/owner/remove", { npub: alice.npub }, false)).status).toBe(401);
+    const removed = await post("/api/owner/remove", { npub: alice.npub });
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toMatchObject({ ok: true, owner: [bob.npub], pending: null });
+    expect((await status()).owner).toEqual([bob.npub]);
+    expect((await status()).devices.map((d) => d.npub)).toEqual([deviceNpub]);
     expect((await status()).whitelist).toEqual([deviceNpub]);
+    expect(cfg.whitelist.has(nip19.decode(deviceNpub).data as string)).toBe(true);
   });
 });

@@ -1,8 +1,9 @@
 /**
- * The account that owns this home node. The config stores its public key only;
- * setting it goes through the admin API with a Nostr event signed by that
- * account. The first owner can be set directly. Changing an existing owner
- * first becomes a pending request that must be confirmed on the computer.
+ * Accounts on this computer. The config stores their public keys only.
+ *
+ * Adding an account takes a Nostr event signed by that account and a yes on
+ * this computer. Removing one happens on this computer too. The list gives no
+ * access by itself: paired devices keep working as before.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -10,7 +11,7 @@ import { nip19 } from "nostr-tools";
 import { verifyEvent } from "nostr-tools/pure";
 
 import { json, readJson } from "./admin/server.js";
-import { updateOwner, type ResolvedConfig } from "./config.js";
+import { addOwner, removeOwner, type ResolvedConfig } from "./config.js";
 import type { HomeNodeState } from "./state.js";
 
 /** NIP-98 HTTP auth kind, used here for a signed admin request. */
@@ -28,8 +29,8 @@ export interface OwnerRequestTemplate {
 }
 
 /**
- * The event an account signs to set itself as this node's owner. `p` binds the
- * event to this node, `u`/`method`/`action` bind it to this operation, and the
+ * The event an account signs to be added to this computer. `p` binds the event
+ * to this node, `u`/`method`/`action` bind it to this operation, and the
  * timestamp stops an old signature from being reused.
  */
 export function ownerRequestTemplate(
@@ -103,11 +104,12 @@ interface PendingOwnerState extends PendingOwner {
 
 export interface OwnerRequestResult {
   ok: true;
-  owner: string | null;
+  /** Accounts on this computer, as npubs. */
+  owner: string[];
   pending: PendingOwner | null;
-  /** True when the owner changed right away (first owner, or same account). */
+  /** True when a change was applied right away. Adding always needs confirmation. */
   changed: boolean;
-  /** True when the change is waiting for confirmation on this computer. */
+  /** True when adding the account is waiting for confirmation on this computer. */
   needsConfirmation: boolean;
 }
 
@@ -122,14 +124,13 @@ export class Owner {
 
   constructor(private readonly deps: OwnerDeps) {}
 
-  private npubOf(hex: string | null | undefined): string | null {
-    return hex ? nip19.npubEncode(hex) : null;
+  private ownerNpubs(): string[] {
+    return [...(this.deps.cfg.owners ?? [])].map((hex) => nip19.npubEncode(hex));
   }
 
-  status(): { owner: string | null; pending: PendingOwner | null } {
-    const owner = this.deps.cfg.owner ?? null;
+  status(): { owner: string[]; pending: PendingOwner | null } {
     return {
-      owner: this.npubOf(owner),
+      owner: this.ownerNpubs(),
       pending: this.pending
         ? { npub: this.pending.npub, requestedAt: this.pending.requestedAt }
         : null,
@@ -137,8 +138,8 @@ export class Owner {
   }
 
   /**
-   * Apply a signed owner request. The first owner is set at once; a different
-   * account only becomes pending until the computer confirms it.
+   * A signed request from an account asking to be added to this computer. It
+   * stays pending until the person confirms it on the computer.
    */
   request(event: unknown, claims: unknown[] = []): OwnerRequestResult {
     const { pubkey } = verifyOwnerRequest(event, this.deps.nodePubkey);
@@ -149,23 +150,10 @@ export class Owner {
         throw new Error("the signed request is for a different account");
     }
 
-    const current = this.deps.cfg.owner ?? null;
-    if (!current) {
-      updateOwner(this.deps.cfg, pubkey);
-      this.pending = null;
-      this.deps.state.emit("change");
+    if (this.deps.cfg.owners?.has(pubkey)) {
       return {
         ok: true,
-        owner: npub,
-        pending: null,
-        changed: true,
-        needsConfirmation: false,
-      };
-    }
-    if (current === pubkey) {
-      return {
-        ok: true,
-        owner: npub,
+        owner: this.ownerNpubs(),
         pending: this.status().pending,
         changed: false,
         needsConfirmation: false,
@@ -176,24 +164,35 @@ export class Owner {
     this.deps.state.emit("change");
     return {
       ok: true,
-      owner: this.npubOf(current),
+      owner: this.ownerNpubs(),
       pending: { npub, requestedAt: this.pending.requestedAt },
       changed: false,
       needsConfirmation: true,
     };
   }
 
-  /** Confirm (or decline) the pending owner change on this computer. */
-  confirm(accept: boolean): { ok: true; owner: string | null; pending: null } {
+  /** Confirm (or decline) the pending account on this computer. */
+  confirm(accept: boolean): { ok: true; owner: string[]; pending: null } {
     const pending = this.pending;
     if (!pending) throw new Error("nothing to confirm");
     this.pending = null;
-    if (accept) updateOwner(this.deps.cfg, pending.pubkey);
+    if (accept) addOwner(this.deps.cfg, pending.pubkey);
     this.deps.state.emit("change");
-    return { ok: true, owner: this.npubOf(this.deps.cfg.owner ?? null), pending: null };
+    return { ok: true, owner: this.ownerNpubs(), pending: null };
   }
 
-  /** Admin API routes: POST /api/owner, POST /api/owner/confirm, GET /api/owner. */
+  /** Remove an account on this computer. */
+  remove(pubkey: string): { ok: true; owner: string[]; pending: PendingOwner | null } {
+    const hex = removeOwner(this.deps.cfg, pubkey);
+    if (this.pending?.pubkey === hex) this.pending = null;
+    this.deps.state.emit("change");
+    return { ok: true, owner: this.ownerNpubs(), pending: this.status().pending };
+  }
+
+  /**
+   * Admin API routes: GET /api/owner, POST /api/owner (signed add request),
+   * POST /api/owner/confirm, POST /api/owner/remove.
+   */
   routes = (req: IncomingMessage, res: ServerResponse, url: URL): boolean => {
     if (req.method === "GET" && url.pathname === "/api/owner") {
       json(res, 200, this.status());
@@ -217,6 +216,18 @@ export class Owner {
       void readJson(req).then((body) => {
         try {
           json(res, 200, this.confirm(body.accept === true));
+        } catch (e) {
+          json(res, 400, { ok: false, error: (e as Error).message });
+        }
+      });
+      return true;
+    }
+    if (req.method === "POST" && url.pathname === "/api/owner/remove") {
+      void readJson(req).then((body) => {
+        try {
+          const target = body.npub ?? body.pubkey ?? body.owner;
+          if (typeof target !== "string") throw new Error("which account should be removed?");
+          json(res, 200, this.remove(target));
         } catch (e) {
           json(res, 400, { ok: false, error: (e as Error).message });
         }

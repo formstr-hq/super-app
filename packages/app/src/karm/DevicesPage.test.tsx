@@ -1,8 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import { DevicesPage } from "./DevicesPage";
 
 const OWNER_HEX = getPublicKey(generateSecretKey());
 const OWNER_NPUB = nip19.npubEncode(OWNER_HEX);
@@ -38,7 +36,10 @@ vi.mock("../stores", () => ({
   ) => selector({ pubkey: auth.pubkey, profile: auth.profile, openAuthModal }),
 }));
 
-const status = (extra: Record<string, unknown> = {}) => ({
+import { DevicesPage } from "./DevicesPage";
+
+const link = { lastError: null, limitedUntil: null, clockProblem: null };
+const relayStatus = (busy = false) => ({
   node: {
     npub: "npub1node",
     name: "My computer",
@@ -46,10 +47,20 @@ const status = (extra: Record<string, unknown> = {}) => ({
     localRelay: "ws://127.0.0.1:4578",
     exposed: [],
   },
-  owner: OWNER_NPUB,
-  ownerPending: null,
+  owner: [] as string[],
+  ownerPending: null as { npub: string; requestedAt: number } | null,
+  busy,
   devices: [{ npub: DEVICE_NPUB, name: "This computer", platform: "desktop" }],
   sessions: [],
+  relayStatus: {
+    "wss://a.example": { ...link, connected: true, listening: true, lastHeardAt: Date.now() },
+    "wss://b.example": { ...link, connected: true, listening: false, lastHeardAt: null },
+  },
+});
+
+const status = (extra: Record<string, unknown> = {}) => ({
+  ...relayStatus(),
+  owner: [OWNER_NPUB],
   ...extra,
 });
 
@@ -63,26 +74,39 @@ beforeEach(() => {
   auth.profile = { displayName: "Alice" };
 });
 
-describe("DevicesPage owner", () => {
-  it("shows the owner account on the computer", async () => {
-    connectToOwnNode.mockResolvedValue(status());
+describe("DevicesPage", () => {
+  it("says listening only for relays that delivered the computer's test message", async () => {
+    connectToOwnNode.mockResolvedValue(relayStatus());
+    adminApi.mockResolvedValue(relayStatus());
     render(<DevicesPage />);
-    expect(await screen.findByText("Owner: Alice")).toBeInTheDocument();
-    expect(screen.getByText("This account owns this computer.")).toBeInTheDocument();
-    expect(adminApiRaw).not.toHaveBeenCalled();
+    expect(await screen.findByText("Reachable away from home")).toBeTruthy();
+    expect(screen.getByText("Listening on a.example.")).toBeTruthy();
+    fireEvent.click(screen.getByText("Details"));
+    expect(screen.getByText("Listening, checked just now")).toBeTruthy();
+    expect(screen.getByText("Connected, checking that messages arrive…")).toBeTruthy();
   });
 
-  it("asks to sign in when there is no account, then sets an owner after confirmation", async () => {
+  it("shows the accounts on this computer", async () => {
+    connectToOwnNode.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
+    adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
+    render(<DevicesPage />);
+    expect(await screen.findByText("Accounts on this computer")).toBeInTheDocument();
+    expect(screen.getByText("Alice (this account)")).toBeInTheDocument();
+    expect(screen.getByText("Bob")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(2);
+  });
+
+  it("asks to sign in when there is no account", async () => {
     auth.pubkey = "";
     auth.profile = null;
-    connectToOwnNode.mockResolvedValue(status({ owner: null }));
+    connectToOwnNode.mockResolvedValue(status({ owner: [] }));
+    adminApi.mockResolvedValue(status({ owner: [] }));
     render(<DevicesPage />);
-    const signIn = await screen.findByRole("button", { name: "Sign in" });
-    fireEvent.click(signIn);
+    fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
     expect(openAuthModal).toHaveBeenCalledWith("login");
   });
 
-  it("signs a change request and confirms it on the computer", async () => {
+  it("signs an add request and confirms it on the computer", async () => {
     auth.pubkey = OTHER_HEX;
     auth.profile = { displayName: "Bob" };
     connectToOwnNode.mockResolvedValue(status());
@@ -91,19 +115,21 @@ describe("DevicesPage owner", () => {
       if (path === "/api/owner")
         return {
           ok: true,
-          owner: OWNER_NPUB,
+          owner: [OWNER_NPUB],
           pending: { npub: OTHER_NPUB, requestedAt: 1 },
           needsConfirmation: true,
         };
-      if (path === "/api/owner/confirm") return { ok: true, owner: OTHER_NPUB, pending: null };
+      if (path === "/api/owner/confirm")
+        return { ok: true, owner: [OWNER_NPUB, OTHER_NPUB], pending: null };
       return { ok: false };
     });
-    adminApi.mockResolvedValue(status({ owner: OTHER_NPUB }));
+    adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
 
     render(<DevicesPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Change owner" }));
-    expect(screen.getByText("Bob")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Change owner" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Bob")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add account" }));
 
     await waitFor(() => expect(signOwnerRequest).toHaveBeenCalledWith("npub1node"));
     expect(adminApiRaw).toHaveBeenCalledWith("/api/owner", {
@@ -114,21 +140,35 @@ describe("DevicesPage owner", () => {
     );
   });
 
-  it("shows a pending owner change and can decline it", async () => {
-    auth.pubkey = OTHER_HEX;
-    auth.profile = { displayName: "Bob" };
+  it("shows a pending account request and can decline it", async () => {
     connectToOwnNode.mockResolvedValue(
-      status({ ownerPending: { npub: OTHER_NPUB, requestedAt: 1 } }),
+      status({ owner: [OWNER_NPUB], ownerPending: { npub: OTHER_NPUB, requestedAt: 1 } }),
     );
-    adminApiRaw.mockResolvedValue({ ok: true, owner: OWNER_NPUB, pending: null });
     adminApi.mockResolvedValue(status());
+    adminApiRaw.mockResolvedValue({ ok: true, owner: [OWNER_NPUB], pending: null });
 
     render(<DevicesPage />);
-    expect(await screen.findByText("Confirm new owner")).toBeInTheDocument();
+    expect(await screen.findByText("Confirm account")).toBeInTheDocument();
     expect(screen.getByText(OTHER_NPUB)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Keep current owner" }));
+    fireEvent.click(screen.getByRole("button", { name: "Don't add" }));
     await waitFor(() =>
       expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/confirm", { accept: false }),
+    );
+  });
+
+  it("removes an account after confirming on the computer", async () => {
+    connectToOwnNode.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
+    adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB] }));
+    adminApiRaw.mockResolvedValue({ ok: true, owner: [OWNER_NPUB], pending: null });
+
+    render(<DevicesPage />);
+    const removes = await screen.findAllByRole("button", { name: "Remove" });
+    fireEvent.click(removes[1]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Remove account")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/remove", { npub: OTHER_NPUB }),
     );
   });
 });

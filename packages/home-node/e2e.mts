@@ -9,7 +9,7 @@ import WebSocket from "ws";
 useWebSocketImplementation(WebSocket);
 const homeHex = nip19.decode(process.argv[2]).data as string;
 const N = Number(process.argv[3] ?? 3);
-const relays = process.env.E2E_RELAYS?.split(",") ?? ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.primal.net"];
+const relays = process.env.E2E_RELAYS?.split(",") ?? ["wss://relay.formstr.app", "wss://relay.primal.net", "wss://relay.nostr.net"];
 
 /** The slice of an ACP JSON-RPC message this script reads. */
 type RpcMsg = {

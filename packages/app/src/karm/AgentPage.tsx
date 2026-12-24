@@ -16,7 +16,7 @@ import {
   Check,
   ChevronRight,
   MessagesSquare,
-  Smartphone,
+  MonitorSmartphone,
   SquarePen,
   Square,
   Terminal,
@@ -26,7 +26,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { AddToProject, projectNames } from "./AddToProject";
-import { useAgentName, useNewConversation } from "./AgentMenu";
+import { useAgentPlace, useNewConversation } from "./AgentMenu";
 import { useAgentStore, type AgentItem } from "./agentStore";
 import { ConnectionDetails } from "./ConnectionDetails";
 import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
@@ -506,7 +506,7 @@ export function AgentPage() {
   const about = useAgentStore((s) => s.about);
   const projects = useAgentStore((s) => s.projects);
   const agentId = useAgentStore((s) => s.agent);
-  const agentName = useAgentName(agentId);
+  const agentPlace = useAgentPlace(agentId);
   const fresh = useNewConversation();
   const { connect, send, stop } = useAgentStore.getState();
   const busy = useBusy();
@@ -602,7 +602,7 @@ export function AgentPage() {
           <Typography noWrap sx={{ fontWeight: 600, fontSize: 16 }}>
             {title}
           </Typography>
-          {(folder || agentName || inProjects.length > 0) && (
+          {(folder || agentPlace || inProjects.length > 0) && (
             <Typography
               noWrap
               title={folder ?? undefined}
@@ -610,7 +610,7 @@ export function AgentPage() {
             >
               {[
                 folder && folderName(folder),
-                agentName,
+                agentPlace,
                 inProjects.length > 0 && `in ${inProjects.join(", ")}`,
               ]
                 .filter(Boolean)
@@ -630,9 +630,9 @@ export function AgentPage() {
           />
         )}
         {isDesktopApp() && (
-          <Tooltip title="Connect your phone">
-            <IconButton onClick={() => navigate("/devices")} aria-label="Connect your phone">
-              <Smartphone size={18} />
+          <Tooltip title="Connect a device">
+            <IconButton onClick={() => navigate("/devices")} aria-label="Connect a device">
+              <MonitorSmartphone size={18} />
             </IconButton>
           </Tooltip>
         )}

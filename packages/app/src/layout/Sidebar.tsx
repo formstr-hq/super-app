@@ -16,7 +16,7 @@ import {
   HardDrive,
   SquareKanban,
   LogIn,
-  Smartphone,
+  MonitorSmartphone,
   Sparkles,
   FolderKanban,
 } from "lucide-react";
@@ -42,7 +42,7 @@ const NAV_ITEMS = [
 /** In the desktop app, also the page for connecting phones and other devices. */
 const navItems = () =>
   isDesktopApp()
-    ? [...NAV_ITEMS, { label: "Devices", path: "/devices", icon: Smartphone } as const]
+    ? [...NAV_ITEMS, { label: "Devices", path: "/devices", icon: MonitorSmartphone } as const]
     : NAV_ITEMS;
 
 interface SidebarProps {

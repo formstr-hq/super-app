@@ -28,6 +28,16 @@ export interface CardComment {
   name: string;
   text: string;
   at: string;
+  /** Written while reviewing the card, in this conversation. */
+  review?: string;
+  /** A review comment that the agent doing the work has been given. */
+  sent?: boolean;
+}
+
+/** The latest review of a card: another agent looking at the work, in a conversation of its own. */
+export interface CardReview {
+  agent: string;
+  sessionId: string;
 }
 
 export interface Card {
@@ -38,6 +48,9 @@ export interface Card {
   /** The agent it was given to, and the conversation it's working in. */
   agent?: string;
   sessionId?: string;
+  review?: CardReview;
+  /** Every conversation that has reviewed it: what they write on it are findings. */
+  reviewedIn?: string[];
   links: CardLink[];
   comments: CardComment[];
   createdAt: string;
@@ -58,6 +71,7 @@ const MAX = { title: 200, description: 20_000, comment: 8000, target: 2000 } as 
 const MAX_CARDS = 1000;
 const MAX_COMMENTS = 200;
 const MAX_LINKS = 50;
+const MAX_REVIEWS = 50;
 const MAX_SESSIONS = 500;
 
 const now = () => new Date().toISOString();
@@ -149,14 +163,15 @@ export class BoardStore {
     by: CardComment["by"],
     name: string,
     body: unknown,
+    review?: string,
   ): Card {
     const said = text(body, "comment");
     if (!said) throw new Error("Write something first.");
     const card = this.card(projectId, cardId);
+    const comment: CardComment = { id: randomUUID(), by, name, text: said, at: now() };
+    if (review) comment.review = review;
     return this.patch(projectId, cardId, {
-      comments: [...card.comments, { id: randomUUID(), by, name, text: said, at: now() }].slice(
-        -MAX_COMMENTS,
-      ),
+      comments: [...card.comments, comment].slice(-MAX_COMMENTS),
     });
   }
 
@@ -187,6 +202,23 @@ export class BoardStore {
     return this.patch(projectId, cardId, { agent, sessionId });
   }
 
+  /** Note who is reviewing a card. */
+  setReview(projectId: string, cardId: unknown, review: CardReview): Card {
+    const { reviewedIn = [] } = this.card(projectId, cardId);
+    return this.patch(projectId, cardId, {
+      review,
+      reviewedIn: [...reviewedIn, review.sessionId].slice(-MAX_REVIEWS),
+    });
+  }
+
+  /** The agent doing the work has been given these review comments. */
+  markSent(projectId: string, cardId: unknown, commentIds: string[]): Card {
+    const { comments } = this.card(projectId, cardId);
+    return this.patch(projectId, cardId, {
+      comments: comments.map((c) => (commentIds.includes(c.id) ? { ...c, sent: true } : c)),
+    });
+  }
+
   /** Let a conversation use this board's tools, now and when it's reopened. */
   grant(projectId: string, sessionId: string): void {
     const board = this.load(projectId);
@@ -211,13 +243,16 @@ export class BoardStore {
   /** A conversation was deleted: its cards stay, without it. True if anything changed. */
   forgetConversation(projectId: string, sessionId: string): boolean {
     const board = this.load(projectId);
-    if (!board.sessions.includes(sessionId) && !board.cards.some((c) => c.sessionId === sessionId))
-      return false;
+    const uses = (c: Card) => c.sessionId === sessionId || !!c.reviewedIn?.includes(sessionId);
+    if (!board.sessions.includes(sessionId) && !board.cards.some(uses)) return false;
     this.write(projectId, {
       sessions: board.sessions.filter((s) => s !== sessionId),
       cards: board.cards.map((c) => {
-        if (c.sessionId !== sessionId) return c;
-        const { sessionId: _gone, ...rest } = c;
+        if (!uses(c)) return c;
+        const rest = { ...c };
+        if (rest.sessionId === sessionId) delete rest.sessionId;
+        if (rest.review?.sessionId === sessionId) delete rest.review;
+        rest.reviewedIn = rest.reviewedIn?.filter((s) => s !== sessionId);
         return rest;
       }),
     });

@@ -1,71 +1,36 @@
-import { NostrRuntime, MODULE_DEFAULT_RELAYS } from "@formstr/core";
-import type { NostrRuntimeContract } from "@formstr/core";
-import { connect, type NostrDuplex, type PrivacyMode } from "@formstr/nostr-transport";
+import { MODULE_DEFAULT_RELAYS } from "@formstr/core";
+import {
+  RelayLinks,
+  connect,
+  isClockRefusal,
+  type NostrDuplex,
+  type PrivacyMode,
+} from "@formstr/nostr-transport";
 import { nip19 } from "nostr-tools";
 
-import { recordConnections, recordDelivery, recordSend } from "../../karm/connectionStats";
+import { recordConnected, recordDelivery, recordSend } from "../../karm/connectionStats";
 
 import { getTransportIdentity } from "./transportIdentity";
 
 /**
- * A dedicated SimplePool runtime for the transport — NOT the app's runtime.
- * The app runs on a local-relay runtime (batched publishes, warmup-gated subs)
- * which breaks the transport's real-time ephemeral handshake. This mirrors the
- * plain-SimplePool setup that works headless.
+ * The transport's own relay connections, NOT the app's runtime. The app runs on
+ * a local-relay runtime (batched publishes, warmup-gated subs), which breaks the
+ * transport's real-time ephemeral handshake. What each relay does is recorded
+ * for the connection details view.
  */
-let transportRuntime: NostrRuntimeContract | null = null;
-export function getTransportRuntime(): NostrRuntimeContract {
-  if (!transportRuntime) transportRuntime = instrument(new NostrRuntime());
-  return transportRuntime;
-}
-
-/**
- * Record what each relay does for the connection details view: how fast it
- * accepts what we send, and which one delivers each message first.
- */
-function instrument(rt: NostrRuntime): NostrRuntime {
-  const pool = rt.pool as unknown as {
-    trackRelays: boolean;
-    seenOn: Map<string, Set<{ url: string }>>;
-    publish(relays: string[], event: unknown): Promise<string>[];
-    listConnectionStatus(): Map<string, boolean>;
-  };
-  pool.trackRelays = true;
-
-  const subscribe = rt.subscribe.bind(rt);
-  rt.subscribe = (relays, filters, options) =>
-    subscribe(relays, filters, {
-      ...options,
-      onEvent: (event) => {
-        // The relays that delivered this event, in arrival order.
-        const seen = pool.seenOn.get(event.id);
-        const first = seen?.values().next().value;
-        if (first) recordDelivery(first.url);
-        pool.seenOn.delete(event.id);
-        if (pool.seenOn.size > 2000) pool.seenOn.clear();
-        options?.onEvent?.(event);
-      },
-    });
-
-  rt.publish = async (relays, event, timeoutMs = 10000) => {
-    const started = performance.now();
-    const attempts = pool.publish(relays, event).map((p, i) =>
-      Promise.race([
-        p,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), timeoutMs)),
-      ]).then(
-        () => recordSend(relays[i], performance.now() - started),
-        (e: unknown) => recordSend(relays[i], 0, String((e as Error)?.message ?? e)),
+let transportRuntime: RelayLinks | null = null;
+export function getTransportRuntime(): RelayLinks {
+  transportRuntime ??= new RelayLinks({
+    onSend: (url, ms, error) =>
+      recordSend(
+        url,
+        ms,
+        error && isClockRefusal(error) ? `this device's clock is wrong (${error})` : error,
       ),
-    );
-    await Promise.allSettled(attempts);
-    try {
-      recordConnections(pool.listConnectionStatus(), relays);
-    } catch {
-      /* older pools */
-    }
-  };
-  return rt;
+    onDelivery: recordDelivery,
+    onStatus: (url, status) => recordConnected(url, status.connected),
+  });
+  return transportRuntime;
 }
 
 /**

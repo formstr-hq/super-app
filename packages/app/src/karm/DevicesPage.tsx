@@ -1,9 +1,9 @@
 /**
- * On the computer: connect a phone (QR code + three-picture check) and manage
+ * On the computer: connect a device (QR code + three-picture check) and manage
  * the devices that can use this computer's agent.
  */
 import { Box, Button, Dialog, TextField, Typography } from "@mui/material";
-import { Check, Copy, Laptop, Smartphone } from "lucide-react";
+import { Check, Copy, Laptop, MonitorSmartphone, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 
@@ -22,6 +22,7 @@ import {
 } from "./desktopNode";
 import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp, webPairLink } from "./platform";
+import { reachability } from "./relayStatus";
 
 function Row({
   ok,
@@ -72,6 +73,47 @@ function Row({
   );
 }
 
+function AccountRow({
+  npub,
+  currentPubkey,
+  busy,
+  onRemove,
+}: {
+  npub: string;
+  currentPubkey: string | null;
+  busy: boolean;
+  onRemove: (npub: string) => void;
+}) {
+  const hex = npubToHex(npub);
+  const name = useProfileName(hex);
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        gap: 1.5,
+        alignItems: "center",
+        py: 1.25,
+        pl: 7,
+        borderBottom: 1,
+        borderColor: "divider",
+      }}
+    >
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography>
+          {name}
+          {hex && hex === currentPubkey ? " (this account)" : ""}
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          {formatNpub(hex ?? "")}
+        </Typography>
+      </Box>
+      <Button size="small" color="inherit" disabled={busy} onClick={() => onRemove(npub)}>
+        Remove
+      </Button>
+    </Box>
+  );
+}
+
 export function DevicesPage() {
   const [status, setStatus] = useState<NodeStatus | null>(null);
   const [pair, setPair] = useState<PairStatus | null>(null);
@@ -82,17 +124,23 @@ export function DevicesPage() {
   const [folder, setFolder] = useState<string | null>(null);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [ownerDialog, setOwnerDialog] = useState<"set" | "change" | null>(null);
+  const [addDialogOpen, setAddDialogOpen] = useState(false);
+  const [removeAccount, setRemoveAccount] = useState<string | null>(null);
   const [ownerBusy, setOwnerBusy] = useState(false);
   const [ownerError, setOwnerError] = useState<string | null>(null);
   const me = getTransportNpub();
   const pubkey = useAuthStore((s) => s.pubkey);
   const profile = useAuthStore((s) => s.profile);
   const openAuthModal = useAuthStore((s) => s.openAuthModal);
-  const ownerHex = status?.owner ? npubToHex(status.owner) : null;
-  const ownerName = useProfileName(ownerHex);
+  const accounts = status?.owner ?? [];
+  const accountHexes = new Set(
+    accounts.map((npub) => npubToHex(npub)).filter((hex): hex is string => !!hex),
+  );
+  const alreadyAdded = !!pubkey && accountHexes.has(pubkey);
   const pendingHex = status?.ownerPending?.npub ? npubToHex(status.ownerPending.npub) : null;
   const pendingOwnerName = useProfileName(pendingHex);
+  const removingHex = removeAccount ? npubToHex(removeAccount) : null;
+  const removingName = useProfileName(removingHex);
   const accountName =
     profile?.displayName || profile?.name || (pubkey ? formatNpub(pubkey) : "this account");
 
@@ -111,7 +159,20 @@ export function DevicesPage() {
     );
   }, []);
 
-  // While a code is showing, watch for a phone asking to connect.
+  // Relays come and go: keep "listening" true while the page is open.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      adminApi<NodeStatus>("/api/status").then(setStatus, () => {});
+    }, 5000);
+    return () => clearInterval(t);
+  }, []);
+  const reach = reachability(status?.relayStatus, now);
+  const [showRelays, setShowRelays] = useState(false);
+
+  // While a code is showing, watch for a device asking to connect.
   useEffect(() => {
     if (!pair?.offer) return;
     const t = setInterval(() => {
@@ -169,8 +230,8 @@ export function DevicesPage() {
     void refresh();
   };
 
-  /** Sign with the active account, then ask the node to record it as owner. */
-  const requestOwner = async () => {
+  /** Sign with the active account, then ask the node to add it on this computer. */
+  const addAccount = async () => {
     if (!status || !pubkey) return;
     setOwnerBusy(true);
     setOwnerError(null);
@@ -178,20 +239,20 @@ export function DevicesPage() {
       const event = await signOwnerRequest(status.node.npub);
       const result = await adminApiRaw<OwnerResult>("/api/owner", { event });
       if (!result.ok) {
-        setOwnerError(result.error ?? "Couldn't set the owner.");
+        setOwnerError(result.error ?? "Couldn't add the account.");
         return;
       }
-      // A change was already confirmed in the dialog on this computer.
+      // We already confirmed on this computer in the dialog, so finish the add.
       if (result.needsConfirmation) {
         const confirmed = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept: true });
         if (!confirmed.ok) {
-          setOwnerError(confirmed.error ?? "Couldn't confirm the owner change.");
+          setOwnerError(confirmed.error ?? "Couldn't confirm the account.");
           return;
         }
       }
       await refresh();
     } catch (e) {
-      setOwnerError(e instanceof Error ? e.message : "Couldn't set the owner.");
+      setOwnerError(e instanceof Error ? e.message : "Couldn't add the account.");
     } finally {
       setOwnerBusy(false);
     }
@@ -202,10 +263,26 @@ export function DevicesPage() {
     setOwnerError(null);
     try {
       const result = await adminApiRaw<OwnerResult>("/api/owner/confirm", { accept });
-      if (!result.ok) setOwnerError(result.error ?? "Couldn't confirm the owner change.");
+      if (!result.ok) setOwnerError(result.error ?? "Couldn't confirm the account.");
       await refresh();
     } catch (e) {
-      setOwnerError(e instanceof Error ? e.message : "Couldn't confirm the owner change.");
+      setOwnerError(e instanceof Error ? e.message : "Couldn't confirm the account.");
+    } finally {
+      setOwnerBusy(false);
+    }
+  };
+
+  const removeOwnerAccount = async () => {
+    if (!removeAccount) return;
+    setOwnerBusy(true);
+    setOwnerError(null);
+    try {
+      const result = await adminApiRaw<OwnerResult>("/api/owner/remove", { npub: removeAccount });
+      if (!result.ok) setOwnerError(result.error ?? "Couldn't remove the account.");
+      setRemoveAccount(null);
+      await refresh();
+    } catch (e) {
+      setOwnerError(e instanceof Error ? e.message : "Couldn't remove the account.");
     } finally {
       setOwnerBusy(false);
     }
@@ -248,34 +325,53 @@ export function DevicesPage() {
         text={status ? `${status.node.name} is ready.` : "Starting…"}
       />
       <Row
-        ok={!!status?.owner}
-        title={status?.owner ? `Owner: ${ownerName}` : "No owner yet"}
+        ok={accounts.length > 0}
+        title="Accounts on this computer"
         text={
-          status?.owner
-            ? ownerHex && ownerHex === pubkey
-              ? "This account owns this computer."
-              : `Owned by ${formatNpub(ownerHex ?? "")}. Sign in as this account to manage it.`
-            : "Sign in and set the account that owns this computer."
+          accounts.length > 0
+            ? "Everyone on this list is fully trusted on this computer. The list gives no device access by itself."
+            : "Add the accounts you use here. You can remove them on this computer too."
         }
         action={
-          status &&
-          (pubkey ? (
-            ownerHex !== pubkey && (
-              <Button
-                disabled={ownerBusy}
-                onClick={() => {
-                  setOwnerError(null);
-                  setOwnerDialog(status.owner ? "change" : "set");
-                }}
-              >
-                {status.owner ? "Change owner" : "Set owner"}
-              </Button>
-            )
-          ) : (
-            <Button onClick={() => openAuthModal("login")}>Sign in</Button>
-          ))
+          status && (
+            <Button
+              disabled={ownerBusy || alreadyAdded}
+              title={alreadyAdded ? "Switch to the account you want to add" : undefined}
+              onClick={() => {
+                setOwnerError(null);
+                if (!pubkey) openAuthModal("login");
+                else setAddDialogOpen(true);
+              }}
+            >
+              Add account
+            </Button>
+          )
         }
       />
+      {accounts.length === 0 ? (
+        <Typography
+          sx={{
+            pl: 7,
+            py: 1.25,
+            borderBottom: 1,
+            borderColor: "divider",
+            color: "text.secondary",
+            fontSize: 13.5,
+          }}
+        >
+          No accounts on this computer yet.
+        </Typography>
+      ) : (
+        accounts.map((npub) => (
+          <AccountRow
+            key={npub}
+            npub={npub}
+            currentPubkey={pubkey}
+            busy={ownerBusy}
+            onRemove={setRemoveAccount}
+          />
+        ))
+      )}
       {ownerError && (
         <Typography role="alert" sx={{ pl: 7, py: 1, color: "error.main", fontSize: 13.5 }}>
           {ownerError}
@@ -371,19 +467,41 @@ export function DevicesPage() {
           <Button onClick={() => setFolder(null)}>Cancel</Button>
         </Box>
       )}
+      {reach && (
+        <Row
+          ok={reach.ok}
+          title={reach.title}
+          text={reach.text}
+          action={
+            <Button onClick={() => setShowRelays((v) => !v)}>
+              {showRelays ? "Done" : "Details"}
+            </Button>
+          }
+        />
+      )}
+      {reach && showRelays && (
+        <Box sx={{ py: 1, pl: 7, borderBottom: 1, borderColor: "divider" }}>
+          {reach.relays.map((r) => (
+            <Box key={r.host} sx={{ py: 0.75 }}>
+              <Typography sx={{ fontSize: 14.5 }}>{r.host}</Typography>
+              <Typography sx={{ fontSize: 12, color: "text.secondary" }}>{r.note}</Typography>
+            </Box>
+          ))}
+        </Box>
+      )}
       <Row
         ok={(status?.devices.length ?? 0) > 1}
-        title="Your phone"
-        text="Work from your phone, anywhere. Takes about 20 seconds."
+        title="Your other devices"
+        text="Use Karm from your phone, tablet or another computer. Takes about 20 seconds."
         action={
           !pair?.offer && (
             <Button
               variant="contained"
-              startIcon={<Smartphone size={16} />}
+              startIcon={<MonitorSmartphone size={16} />}
               onClick={() => void showCode()}
               disabled={!status}
             >
-              {(status?.devices.length ?? 0) > 1 ? "Connect another phone" : "Connect your phone"}
+              Connect a device
             </Button>
           )
         }
@@ -411,10 +529,11 @@ export function DevicesPage() {
           />
           <Box>
             <Typography sx={{ fontWeight: 600, mb: 0.5 }}>
-              On your phone, open Karm and tap “Connect to my computer”
+              Scan this with a phone or tablet
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Then point it at this code. Works on any network.
+              Use its camera or the Karm app. On another computer, copy the link and open it in a
+              browser. Works on any network.
             </Typography>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 2 }}>
               <Box
@@ -428,7 +547,7 @@ export function DevicesPage() {
                 }}
               />
               <Typography variant="body2">
-                Waiting for your phone… (code works for {minutesLeft} more min)
+                Waiting for your device… (code works for {minutesLeft} more min)
               </Typography>
             </Box>
             <Button
@@ -442,7 +561,7 @@ export function DevicesPage() {
                 );
               }}
             >
-              {copied ? "Copied" : "Can't scan? Copy the link"}
+              {copied ? "Copied" : "Copy the link"}
             </Button>
             {copyFailed && (
               <Box
@@ -525,26 +644,24 @@ export function DevicesPage() {
       ))}
 
       <Dialog
-        open={!!ownerDialog}
-        onClose={() => !ownerBusy && setOwnerDialog(null)}
+        open={addDialogOpen}
+        onClose={() => !ownerBusy && setAddDialogOpen(false)}
         PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
       >
-        {ownerDialog && (
+        {addDialogOpen && (
           <>
             <Typography variant="overline" color="text.secondary">
-              {ownerDialog === "change" ? "Change owner" : "Set owner"}
+              Add account
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
               {accountName}
             </Typography>
             <Typography color="text.secondary" sx={{ mt: 1 }}>
-              {ownerDialog === "change"
-                ? `Make ${accountName} the owner of this computer instead of ${ownerName}? `
-                : `Make ${accountName} the owner of this computer? `}
-              Only the owner will be able to approve owner-only actions later.
+              Add {accountName} to this computer? Everyone on the list is fully trusted here. This
+              does not give any device access by itself.
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
-              Karm will ask this account to sign the request.
+              Karm will ask this account to sign the request, then you confirm it on this computer.
             </Typography>
             <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
               <Button
@@ -552,7 +669,7 @@ export function DevicesPage() {
                 color="inherit"
                 sx={{ flex: 1 }}
                 disabled={ownerBusy}
-                onClick={() => setOwnerDialog(null)}
+                onClick={() => setAddDialogOpen(false)}
               >
                 Cancel
               </Button>
@@ -561,11 +678,11 @@ export function DevicesPage() {
                 sx={{ flex: 1.4 }}
                 disabled={ownerBusy}
                 onClick={() => {
-                  setOwnerDialog(null);
-                  void requestOwner();
+                  setAddDialogOpen(false);
+                  void addAccount();
                 }}
               >
-                {ownerDialog === "change" ? "Change owner" : "Set owner"}
+                Add account
               </Button>
             </Box>
           </>
@@ -579,15 +696,14 @@ export function DevicesPage() {
         {status?.ownerPending && (
           <>
             <Typography variant="overline" color="text.secondary">
-              Confirm new owner
+              Confirm account
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
               {pendingOwnerName}
             </Typography>
             <Typography color="text.secondary" sx={{ mt: 1 }}>
-              This account signed a request to own this computer
-              {ownerName ? ` instead of ${ownerName}` : ""}. Only confirm if you made this change on
-              this computer.
+              This account signed a request to be added to this computer. Only confirm if you made
+              this request on this computer.
             </Typography>
             <Typography
               variant="caption"
@@ -604,7 +720,7 @@ export function DevicesPage() {
                 disabled={ownerBusy}
                 onClick={() => void confirmPendingOwner(false)}
               >
-                Keep current owner
+                Don&apos;t add
               </Button>
               <Button
                 variant="contained"
@@ -612,7 +728,48 @@ export function DevicesPage() {
                 disabled={ownerBusy}
                 onClick={() => void confirmPendingOwner(true)}
               >
-                Yes, change owner
+                Yes, add account
+              </Button>
+            </Box>
+          </>
+        )}
+      </Dialog>
+
+      <Dialog
+        open={!!removeAccount}
+        onClose={() => !ownerBusy && setRemoveAccount(null)}
+        PaperProps={{ sx: { borderRadius: 3, p: 3, maxWidth: 440 } }}
+      >
+        {removeAccount && (
+          <>
+            <Typography variant="overline" color="text.secondary">
+              Remove account
+            </Typography>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              {removingName}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 1 }}>
+              Remove {removingName} from this computer? It will no longer be listed here. Paired
+              devices are not affected.
+            </Typography>
+            <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
+              <Button
+                variant="outlined"
+                color="inherit"
+                sx={{ flex: 1 }}
+                disabled={ownerBusy}
+                onClick={() => setRemoveAccount(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                color="error"
+                sx={{ flex: 1.4 }}
+                disabled={ownerBusy}
+                onClick={() => void removeOwnerAccount()}
+              >
+                Remove
               </Button>
             </Box>
           </>
@@ -623,13 +780,13 @@ export function DevicesPage() {
         {pair?.pending && (
           <>
             <Typography variant="overline" color="text.secondary">
-              A phone wants to connect
+              A device wants to connect
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
               {pair.pending.name}
             </Typography>
             <Typography color="text.secondary">
-              Check that your phone shows the same three pictures.
+              Check that it shows the same three pictures.
             </Typography>
             <Box sx={{ display: "flex", gap: 1.25, justifyContent: "center", my: 2.5 }}>
               {pair.pending.pictures.map((p) => (
@@ -657,7 +814,7 @@ export function DevicesPage() {
                 sx={{ flex: 1 }}
                 onClick={() => void confirm(false)}
               >
-                Not my phone
+                Not my device
               </Button>
               <Button variant="contained" sx={{ flex: 1.4 }} onClick={() => void confirm(true)}>
                 Yes, connect it

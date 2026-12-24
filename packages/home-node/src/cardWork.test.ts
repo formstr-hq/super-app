@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { BoardStore, type Card } from "./boards";
+import { CardWork, type Conversations } from "./cardWork";
 import { AgentHub, type AgentLink, type RpcMessage } from "./hub";
 import { ProjectStore } from "./projects";
 
@@ -42,6 +43,7 @@ function setup(http = true) {
     projects,
     boards: new BoardStore(join(dir, "boards")),
     mcpUrl: "http://127.0.0.1:1/mcp",
+    pages: () => ({ name: "karm-pages", command: "karm", args: [], env: [] }),
   });
   const inbox: RpcMessage[] = [];
   const conn = hub.attach({
@@ -208,6 +210,201 @@ describe("cards worked on by agents", () => {
     expect(t.sent("session/new")[1].params.mcpServers ?? []).toHaveLength(0);
   });
 
+  describe("reviews", () => {
+    const FIX = { text: "Fix what the review found." };
+    /** A card Claude has worked on, waiting in Review. */
+    async function worked(http = true) {
+      const t = setup(http);
+      const card = await t.addCard();
+      const c = { ...t.p, cardId: card.id };
+      await t.request("_karm/board/give", c);
+      await t.request("_karm/board/comment", { ...c, text: "Keep it short" });
+      await t.finish();
+      const use = (name: string, args: object) =>
+        said(t.hub.mcp(t.token(), call(name, { card_id: card.id, ...args })));
+      return { ...t, c, use };
+    }
+
+    it("has an agent look at the work in a new conversation, with your instructions", async () => {
+      const t = await worked();
+      const res = await t.request("_karm/board/review", { ...t.c, instructions: "Film it" });
+      expect(res?.result.card).toMatchObject({
+        column: "review",
+        sessionId: "s1",
+        review: { agent: "claude", sessionId: "s2" },
+      });
+      const { sessionId, prompt } = t.sent("session/prompt").at(-1)!.params;
+      expect(sessionId).toBe("s2");
+      expect(prompt[0].text).toMatch(/Write the plan[\s\S]*Film it[\s\S]*Keep it short/);
+      expect(prompt[1].text).toMatch(/^<karm-project>[\s\S]*reviewing/);
+
+      // Nothing else starts on the card, and it isn't deleted, until the review is over.
+      for (const what of ["give", "reply", "review", "delete"])
+        expect((await t.request(`_karm/board/${what}`, { ...t.c, ...FIX }))?.error).toBeTruthy();
+
+      expect(t.use("move_card", { column: "doing" }).isError).toBe(true);
+      expect(t.use("comment_on_card", { text: "The date is wrong." }).isError).toBe(false);
+      await t.finish();
+      const after = await t.card();
+      expect(after.column).toBe("review");
+      // Its own comment is the report; Karm adds nothing.
+      expect(after.comments.at(-1)).toMatchObject({
+        by: "agent",
+        name: "Claude (review)",
+        text: "The date is wrong.",
+      });
+    });
+
+    it("passes the findings on with your changes, once", async () => {
+      const t = await worked();
+      await t.request("_karm/board/review", t.c);
+      t.use("comment_on_card", { text: "The date is wrong." });
+      await t.finish();
+
+      const res = await t.request("_karm/board/reply", { ...t.c, ...FIX });
+      expect(res?.result.card.column).toBe("doing");
+      const texts = () => {
+        const { sessionId, prompt } = t.sent("session/prompt").at(-1)!.params;
+        expect(sessionId).toBe("s1");
+        return prompt.map((b: { text: string }) => b.text).join("\n");
+      };
+      expect(texts()).toContain("The date is wrong.");
+      await t.finish();
+      await t.request("_karm/board/reply", { ...t.c, text: "Shorter" });
+      expect(texts()).not.toContain("The date is wrong.");
+    });
+
+    it("says when a review ended without a report, but not when you go on talking", async () => {
+      const t = await worked(false);
+      await t.request("_karm/board/review", t.c);
+      await t.finish();
+      const after = await t.card();
+      expect(after.comments.at(-1)?.text).toMatch(/finished its review/);
+
+      await t.request("session/prompt", { sessionId: "s2", prompt: [] });
+      await t.finish();
+      expect((await t.card()).comments).toHaveLength(after.comments.length);
+    });
+
+    it("says when the reviewer stopped, and can be asked again", async () => {
+      const t = await worked();
+      await t.request("_karm/board/review", t.c);
+      t.crash();
+      await tick();
+      const after = await t.card();
+      expect(after.column).toBe("review");
+      expect(after.comments.at(-1)?.text).toMatch(/stopped reviewing/);
+      const again = await t.request("_karm/board/review", t.c);
+      expect(again?.result.card.review.sessionId).toBe("s3");
+    });
+
+    /** What was sent last, and to which conversation. */
+    const last = (t: Awaited<ReturnType<typeof worked>>) => {
+      const { sessionId, prompt } = t.sent("session/prompt").at(-1)!.params;
+      return { to: sessionId, text: prompt.map((b: { text: string }) => b.text).join("\n") };
+    };
+    const reviewed = async (t: Awaited<ReturnType<typeof worked>>, text: string) => {
+      await t.request("_karm/board/review", t.c);
+      t.use("comment_on_card", { text });
+      await t.finish();
+    };
+
+    it("keeps findings until they're sent, whatever other reviews do", async () => {
+      const t = await worked();
+      await reviewed(t, "First finding");
+      const first = t.token();
+      await reviewed(t, "Second finding");
+      await t.request("_karm/board/review", t.c);
+      t.crash();
+      await tick();
+      // The first reviewer adds something, though others have reviewed since.
+      t.hub.mcp(first, call("comment_on_card", { card_id: t.c.cardId, text: "Third finding" }));
+      await t.request("_karm/board/reply", { ...t.c, ...FIX });
+      expect(last(t).to).toBe("s1");
+      for (const n of ["First", "Second", "Third"]) expect(last(t).text).toContain(`${n} finding`);
+    });
+
+    it("sends findings again if the agent couldn't take them, and later ones too", async () => {
+      const t = await worked();
+      await reviewed(t, "First finding");
+      for (const failed of [
+        { error: { code: -1, message: "usage limit" } },
+        { result: { stopReason: "cancelled" } },
+        { result: { stopReason: "end_turn" } },
+      ]) {
+        await t.request("_karm/board/reply", { ...t.c, ...FIX });
+        expect(last(t).text).toContain("First finding");
+        expect((await t.card()).comments.some((c) => c.sent)).toBe(false);
+        await t.finish(failed);
+      }
+      expect((await t.card()).comments.filter((c) => c.sent)).toHaveLength(1);
+
+      t.use("comment_on_card", { text: "Later finding" });
+      await t.request("_karm/board/reply", { ...t.c, ...FIX });
+      expect(last(t).text).toContain("Later finding");
+      expect(last(t).text).not.toContain("First finding");
+    });
+
+    it("tells a new agent what the review found", async () => {
+      const t = await worked();
+      await reviewed(t, "First finding");
+      await t.request("_karm/board/give", t.c);
+      expect(last(t)).toMatchObject({ to: "s3", text: expect.stringContaining("First finding") });
+      await t.finish();
+      expect((await t.card()).comments.some((c) => c.review && !c.sent)).toBe(false);
+    });
+
+    it("puts the answer of a reviewer without the board tools on the card", async () => {
+      const t = await worked(false);
+      await t.request("_karm/board/review", t.c);
+      const update = (u: object) =>
+        t.say({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: "s2", update: u },
+        });
+      const chunk = (text: string) =>
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+      chunk("Let me look.");
+      update({ sessionUpdate: "tool_call", toolCallId: "1", title: "ls" });
+      chunk("The date ");
+      chunk("is wrong.");
+      await t.finish();
+      expect((await t.card()).comments.at(-1)).toMatchObject({
+        by: "agent",
+        text: "The date is wrong.",
+        review: "s2",
+      });
+      await t.request("_karm/board/reply", { ...t.c, ...FIX });
+      expect(last(t).text).toContain("The date is wrong.");
+    });
+
+    it("doesn't let the reviewer rewrite the card", async () => {
+      const t = await worked();
+      await t.request("_karm/board/review", t.c);
+      expect(t.use("update_card", { title: "x" }).isError).toBe(true);
+    });
+
+    it("starts only one of a review and a change asked for at the same moment", async () => {
+      const t = await worked();
+      t.crash(); // so the conversation has to be opened again first
+      await tick();
+      const both = await Promise.all([
+        t.request("_karm/board/reply", { ...t.c, ...FIX }),
+        t.request("_karm/board/review", t.c),
+      ]);
+      expect(both.filter((r) => r?.error)).toHaveLength(1);
+    });
+
+    it("needs work to review", async () => {
+      const t = setup();
+      const card = await t.addCard();
+      const res = await t.request("_karm/board/review", { ...t.p, cardId: card.id });
+      expect(res?.error?.message).toMatch(/Doing or Review/);
+      expect(t.sent("session/new")).toHaveLength(0);
+    });
+  });
+
   it("works without the tools for agents that can't use them", async () => {
     const t = setup(false);
     const card = await t.addCard();
@@ -215,6 +412,21 @@ describe("cards worked on by agents", () => {
     expect(t.sent("session/new")[0].params.mcpServers).toEqual([]);
     await t.finish();
     expect((await t.card()).column).toBe("review");
+  });
+
+  it("lets go of a card when its agent never starts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "karm-work-"));
+    const projects = new ProjectStore(join(dir, "projects.json"));
+    const { id: projectId } = projects.save({ name: "Launch" });
+    const boards = new BoardStore(join(dir, "boards"));
+    const { id: cardId } = boards.add(projectId, { title: "Plan", column: "review" });
+    const hangs = { start: () => new Promise(() => {}), busy: () => false };
+    const work = new CardWork(projects, boards, hangs as unknown as Conversations, 5);
+    for (const what of ["give", "review", "give"])
+      await expect(work.request(`_karm/board/${what}`, { projectId, cardId })).rejects.toThrow(
+        /didn't start/,
+      );
+    expect(boards.card(projectId, cardId)).toMatchObject({ column: "review", comments: [] });
   });
 
   it("forgets a deleted project's board, and its token opens nothing", async () => {
@@ -242,5 +454,58 @@ describe("cards worked on by agents", () => {
     } finally {
       process.env.HOME = home;
     }
+  });
+});
+
+describe("projects that keep docs on Formstr Pages", () => {
+  const names = (m: RpcMessage) =>
+    (m.params.mcpServers ?? []).map((s: { name: string }) => s.name) as string[];
+
+  it("get the Pages tools in every conversation: from a card, new and reopened", async () => {
+    const t = setup();
+    t.projects.save({ id: t.p.projectId, docs: "pages" });
+    const card = await t.addCard();
+    await t.request("_karm/board/give", { ...t.p, cardId: card.id });
+    const meta = { _meta: { karm: { project: t.p.projectId } } };
+    await t.request("session/new", { cwd: ".", mcpServers: [], ...meta });
+    await t.request("session/load", { sessionId: "s2", cwd: ".", mcpServers: [] });
+    for (const m of [...t.sent("session/new"), ...t.sent("session/load")])
+      expect(names(m)).toEqual(["karm", "karm-pages"]);
+    expect(t.sent("session/prompt")[0].params.prompt[1].text).toContain("publish_page");
+  });
+
+  it("get them even if the agent can't use the board", async () => {
+    const t = setup(false);
+    t.projects.save({ id: t.p.projectId, docs: "pages" });
+    const card = await t.addCard();
+    await t.request("_karm/board/give", { ...t.p, cardId: card.id });
+    expect(names(t.sent("session/new")[0])).toEqual(["karm-pages"]);
+  });
+
+  it("are the only ones that do, and only those tools go unasked", async () => {
+    const t = setup();
+    const ask = (id: number, title: string, sessionId = "s1") => {
+      const options = [{ kind: "allow_once", optionId: "yes" }];
+      const params = { sessionId, toolCall: { title, kind: "other" }, options };
+      t.say({ jsonrpc: "2.0", id, method: "session/request_permission", params });
+    };
+    const open = async () => {
+      const _meta = { karm: { project: t.p.projectId } };
+      await t.request("session/new", { cwd: ".", mcpServers: [], _meta });
+    };
+    const asked = () => t.inbox.filter((m) => m.method === "session/request_permission").length;
+
+    await open();
+    expect(names(t.sent("session/new")[0])).toEqual(["karm"]);
+    ask(1, "mcp__karm-pages__publish_page");
+    expect(asked()).toBe(1);
+
+    t.projects.save({ id: t.p.projectId, docs: "pages" });
+    await open();
+    ask(2, "mcp__karm-pages__publish_page", "s2");
+    ask(3, "mcp__karm-pages__read_page", "s2");
+    expect(asked()).toBe(1);
+    ask(4, "mcp__karm-pages__create_page", "s2");
+    expect(asked()).toBe(2);
   });
 });

@@ -86,9 +86,10 @@ export const DASHBOARD_HTML = /* html */ `<!doctype html>
       : "using the harness default (set one if prompts hang)";
 
     $("relays").innerHTML = s.node.relays.map((r) => {
-      const on = s.relayStatus[r];
+      const link = s.relayStatus[r.trim().replace(/\\/+$/, "")] || {};
+      const on = link.listening;
       return '<div class="row"><span class="mono">' + r + '</span><span class="spacer"></span>' +
-        '<span class="pill ' + (on?'on':'off') + '">' + (on?'connected':'offline') + '</span></div>';
+        '<span class="pill ' + (on?'on':'off') + '">' + (on?'listening':link.connected?'connected, not receiving':'offline') + '</span></div>';
     }).join("");
 
     $("sessions").innerHTML = s.sessions.length ? s.sessions.map((x) =>

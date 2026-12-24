@@ -26,10 +26,11 @@ export interface HomeNodeConfig {
   /** Allowed edge devices, as npubs. Only these may open a session. */
   whitelist: string[];
   /**
-   * The account that owns this computer, as a public key only (npub or hex).
-   * Set through the admin API with a request signed by that account.
+   * Accounts on this computer, as public keys only (npubs or hex). An account
+   * is added through the admin API with a request signed by that account and
+   * confirmed on this computer; removing one happens on this computer too.
    */
-  owner?: string;
+  owner?: string[];
   /**
    * The ACP harness to expose. OPTIONAL — if omitted, the daemon auto-detects
    * installed harnesses (opencode, Claude Code, Gemini) on PATH (zero-click).
@@ -92,8 +93,8 @@ export interface ResolvedConfig {
   secretKey: Uint8Array;
   relays: string[];
   whitelist: Set<string>; // hex pubkeys
-  /** The owner account as a hex public key, or null until one is set. */
-  owner?: string | null;
+  /** Accounts on this computer, as hex public keys. */
+  owners?: Set<string>;
   /** The harness actually spawned per session (the default). */
   harness: HarnessConfig;
   /** All ACPs this node exposes (auto-detected + configured), for the dashboard. */
@@ -112,7 +113,21 @@ export interface ResolvedConfig {
 
 export const DEFAULT_ADMIN_PORT = 4577;
 export const DEFAULT_RELAY_PORT = 4578;
-export const DEFAULT_RELAYS = ["wss://relay.formstr.app", "wss://relay.damus.io"];
+/**
+ * Chosen 24 Dec 2026 by measuring delivery of our kinds. relay.formstr.app and
+ * relay.nostr.net also accept messages from a device whose clock is a minute
+ * behind; relay.primal.net is the fastest.
+ */
+export const DEFAULT_RELAYS = [
+  "wss://relay.formstr.app",
+  "wss://relay.primal.net",
+  "wss://relay.nostr.net",
+];
+/** Earlier defaults, moved to the new ones unless someone edited the list. */
+const OLD_DEFAULT_RELAYS = [
+  ["wss://relay.formstr.app", "wss://relay.damus.io"],
+  ["wss://relay.formstr.app", "wss://relay.damus.io", "wss://nos.lol"],
+];
 
 function decodeNsec(nsec: string): Uint8Array {
   const { type, data } = nip19.decode(nsec);
@@ -207,7 +222,7 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
     secretKey: decodeNsec(raw.nsec),
     relays: raw.relays,
     whitelist: new Set((raw.whitelist ?? []).map(decodeNpub)),
-    owner: raw.owner ? decodePublicKey(raw.owner) : null,
+    owners: new Set((raw.owner ?? []).map(decodePublicKey)),
     harness,
     exposed,
     harnessAuto,
@@ -239,7 +254,7 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
 export function defaultConfig(): HomeNodeConfig {
   return {
     nsec: nip19.nsecEncode(generateSecretKey()),
-    relays: DEFAULT_RELAYS,
+    relays: [...DEFAULT_RELAYS],
     whitelist: [],
     cwd: homedir(),
     privacy: "nip44",
@@ -269,10 +284,9 @@ export function loadConfig(): ResolvedConfig {
   } catch (err) {
     throw new Error(`could not read config at ${path}: ${(err as Error).message}`);
   }
-  // Configs made with the old defaults also listed nos.lol, which dropped
-  // connections and once crashed the node: move them to the new defaults.
-  if (JSON.stringify(raw.relays) === JSON.stringify([...DEFAULT_RELAYS, "wss://nos.lol"])) {
-    raw.relays = DEFAULT_RELAYS;
+  // relay.damus.io and nos.lol refuse or drop our connections.
+  if (OLD_DEFAULT_RELAYS.some((old) => JSON.stringify(old) === JSON.stringify(raw.relays))) {
+    raw.relays = [...DEFAULT_RELAYS];
     writeFileSync(path, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
   }
   if (!raw.admin?.token) {
@@ -309,16 +323,29 @@ export function updateWhitelist(
   return hex;
 }
 
-/**
- * Set the home node's owner, public key only, and persist it. Does not touch
- * the device allowlist: already-paired devices keep working.
- */
-export function updateOwner(cfg: ResolvedConfig, pubkey: string): string {
-  const hex = decodePublicKey(pubkey);
-  const npub = nip19.npubEncode(hex);
-  cfg.owner = hex;
-  cfg.raw.owner = npub;
+function persistOwners(cfg: ResolvedConfig): void {
+  cfg.raw.owner = [...(cfg.owners ?? [])].map((hex) => nip19.npubEncode(hex));
   writeFileSync(cfg.path, JSON.stringify(cfg.raw, null, 2));
+}
+
+/**
+ * Add an account to this computer, public key only, and persist it. Does not
+ * touch the device allowlist: already-paired devices keep working.
+ */
+export function addOwner(cfg: ResolvedConfig, pubkey: string): string {
+  const hex = decodePublicKey(pubkey);
+  cfg.owners ??= new Set();
+  cfg.owners.add(hex);
+  persistOwners(cfg);
+  return hex;
+}
+
+/** Remove an account from this computer and persist it. */
+export function removeOwner(cfg: ResolvedConfig, pubkey: string): string {
+  const hex = decodePublicKey(pubkey);
+  cfg.owners ??= new Set();
+  cfg.owners.delete(hex);
+  persistOwners(cfg);
   return hex;
 }
 

@@ -14,8 +14,10 @@
  * own device: their key gives different pictures.
  */
 import { nip44Decrypt, nip44Encrypt } from "@formstr/core";
-import type { NostrRuntimeContract, NostrSigner } from "@formstr/core";
+import type { NostrSigner } from "@formstr/core";
 import { nip19, type Event, type EventTemplate } from "nostr-tools";
+
+import type { TransportRuntime } from "./types";
 
 /** Ephemeral kind for pair requests and results (relays don't store it). */
 export const PAIR_KIND = 20052;
@@ -205,7 +207,7 @@ export async function openPairEvent<T extends PairRequest | PairResult>(
 
 /** Node side: send the result of a pair request back to the device. */
 export async function sendPairResult(
-  opts: { runtime: NostrRuntimeContract; signer: NostrSigner; relays: string[] },
+  opts: { runtime: TransportRuntime; signer: NostrSigner; relays: string[] },
   devicePubkey: string,
   result: Omit<PairResult, "type">,
 ): Promise<void> {
@@ -220,7 +222,7 @@ export async function sendPairResult(
  * three pictures to show while waiting.
  */
 export async function requestPairing(opts: {
-  runtime: NostrRuntimeContract;
+  runtime: TransportRuntime;
   signer: NostrSigner;
   link: PairLink;
   name: string;
@@ -232,12 +234,15 @@ export async function requestPairing(opts: {
   const { runtime, signer, link } = opts;
   const me = await signer.getPublicKey();
   opts.onWaiting?.(await pairPictures(link.secret, me, link.pubkey));
-  const request = await sealed(signer, link.pubkey, {
-    type: "pair-request",
-    secret: link.secret,
-    name: opts.name,
-    platform: opts.platform,
-  });
+  // A new event each time: relays and the computer drop one they've seen
+  // before, so resending the same one could never bring back a lost answer.
+  const request = () =>
+    sealed(signer, link.pubkey, {
+      type: "pair-request",
+      secret: link.secret,
+      name: opts.name,
+      platform: opts.platform,
+    });
 
   return new Promise<PairResult>((resolve) => {
     let done = false;
@@ -251,14 +256,18 @@ export async function requestPairing(opts: {
     };
     const handle = runtime.subscribe(
       link.relays,
-      [{ kinds: [PAIR_KIND], authors: [link.pubkey], "#p": [me], since: nowSec() - 60 }],
+      // No `since`: the computer's clock may be behind this device's.
+      [{ kinds: [PAIR_KIND], authors: [link.pubkey], "#p": [me] }],
       {
         onEvent: (event) => {
           void openPairEvent<PairResult>(signer, event, "pair-result").then((r) => r && finish(r));
         },
       },
     );
-    const send = () => void runtime.publish(link.relays, request).catch(() => {});
+    const send = () =>
+      void request()
+        .then((event) => runtime.publish(link.relays, event))
+        .catch(() => {});
     send();
     const resend = setInterval(send, 4000);
     const timer = setTimeout(

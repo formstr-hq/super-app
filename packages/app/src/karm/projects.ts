@@ -23,6 +23,8 @@ export interface Project {
   /** The folder with your home shown as ~. */
   folderLabel?: string;
   context?: string;
+  /** Docs are published on Formstr Pages; otherwise they stay on the computer. */
+  docs?: "pages";
   conversations: KeptConversation[];
   /** How many cards its board has in each column; missing if its Karm is too old for boards. */
   cards?: Record<ColumnId, number>;
@@ -32,7 +34,7 @@ export interface Project {
 
 export type ProjectFields = Partial<
   Pick<Project, "id" | "name" | "goal" | "status" | "folder" | "context">
->;
+> & { docs?: "computer" | "pages" };
 
 export interface ContextFile {
   path: string;

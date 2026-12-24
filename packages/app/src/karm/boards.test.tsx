@@ -1,9 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useAgentStore } from "./agentStore";
+import * as store from "./agentStore";
 import { withCardMoved, type ColumnId, type ProjectCard } from "./boards";
 import { ProjectBoard } from "./ProjectBoard";
+import { ProjectCardDialog } from "./ProjectCardDialog";
+import type { Project } from "./projects";
 
 const card = (id: string, column: ColumnId, more: Partial<ProjectCard> = {}): ProjectCard => ({
   id,
@@ -30,10 +33,10 @@ describe("withCardMoved", () => {
 });
 
 describe("ProjectBoard", () => {
-  beforeEach(() => useAgentStore.setState({ live: [] }));
+  beforeEach(() => store.useAgentStore.setState({ live: [] }));
 
   it("shows what agents are doing, and opens a card from the keyboard", () => {
-    useAgentStore.setState({
+    store.useAgentStore.setState({
       live: [
         { sessionId: "s1", agent: "x", busy: true, devices: [], waiting: false },
         { sessionId: "s2", agent: "x", busy: true, devices: [], waiting: true },
@@ -56,5 +59,85 @@ describe("ProjectBoard", () => {
     const el = screen.getByText("one").closest<HTMLElement>("[tabindex]")!;
     fireEvent.keyDown(el, { key: "Enter" });
     expect(onOpen).toHaveBeenCalledWith("one");
+  });
+});
+
+describe("reviews on a card", () => {
+  const project: Project = {
+    id: "p",
+    name: "P",
+    conversations: [],
+    createdAt: "",
+    updatedAt: "",
+  };
+  const review = { agent: "codex", sessionId: "s2" };
+  const show = (c: ProjectCard) =>
+    render(
+      <MemoryRouter>
+        <ProjectCardDialog
+          project={project}
+          card={c}
+          onMove={vi.fn()}
+          onOpenDoc={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+  const request = vi.spyOn(store, "karmRequest");
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue({});
+    store.useAgentStore.setState({
+      live: [],
+      agents: [
+        { id: "claude", name: "Claude", default: true },
+        { id: "codex", name: "Codex", default: false },
+      ],
+    });
+  });
+
+  it("asks an agent, with instructions", async () => {
+    show(card("one", "review", { sessionId: "s1", agent: "claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ask for a review" }));
+    fireEvent.click(screen.getByText("Record a video"));
+    fireEvent.click(screen.getByRole("button", { name: "Ask for a review" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("board/review", {
+        projectId: "p",
+        cardId: "one",
+        agent: "codex", // not the one that did the work
+        instructions: expect.stringContaining("video"),
+      }),
+    );
+  });
+
+  it("offers nothing else while it's being reviewed", () => {
+    store.useAgentStore.setState({
+      live: [{ sessionId: "s2", agent: "codex", busy: true, devices: [], waiting: false }],
+    });
+    show(card("one", "review", { sessionId: "s1", agent: "claude", review }));
+    expect(screen.getByText("being reviewed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open review" })).toBeTruthy();
+    expect(screen.queryByText("Ask for another review")).toBeNull();
+    expect(screen.queryByText("Accept, move to Done")).toBeNull();
+  });
+
+  it("sends the findings to the agent that did the work", async () => {
+    const found = { id: "c", by: "agent" as const, name: "Codex (review)", at: "", review: "s2" };
+    show(
+      card("one", "review", {
+        sessionId: "s1",
+        agent: "claude",
+        review,
+        comments: [{ ...found, text: "The date is wrong." }],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send review to Claude" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("board/reply", {
+        projectId: "p",
+        cardId: "one",
+        text: "Fix what the review found.",
+      }),
+    );
   });
 });

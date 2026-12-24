@@ -17,18 +17,21 @@ import { FileText, Globe, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import {
   COLUMNS,
   commentOnCard,
   deleteCard,
   giveCard,
+  hasFindings,
   linkToCard,
   listDocs,
   replyToCard,
   unlinkFromCard,
   updateCard,
   useCardActivity,
+  useReviewerAsking,
   type CardLink,
   type ColumnId,
   type DocInfo,
@@ -39,6 +42,9 @@ import { Markdown } from "./Markdown";
 import { ActivityLabel } from "./ProjectBoard";
 import { EditableText, message, Problem, Section } from "./projectParts";
 import type { Project } from "./projects";
+import { ReviewDialog } from "./ReviewDialog";
+
+const FIX_FINDINGS = "Fix what the review found.";
 
 const linkSource = (l: CardLink) => {
   if (l.kind === "doc") return "Doc in this project";
@@ -131,16 +137,19 @@ export function ProjectCardDialog({
   const agents = useAgentStore((s) => s.agents);
   const openConversation = useAgentStore((s) => s.openConversation);
   const activity = useCardActivity()(card);
+  const reviewerAsking = useReviewerAsking(card);
   const [title, setTitle] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [askingReview, setAskingReview] = useState(false);
   const [choosing, setChoosing] = useState<HTMLElement | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
   const agentName = agents.find((a) => a.id === card.agent)?.name ?? "the agent";
+  const agentPlace = useAgentPlace(card.agent);
   const attempt = async (what: () => Promise<unknown>) => {
     setBusy(true);
     setProblem(null);
@@ -160,19 +169,20 @@ export function ProjectCardDialog({
     if (await attempt(() => updateCard(project.id, card.id, { title: next }))) setTitle(null);
   };
   const say = async (send: typeof commentOnCard) => {
-    if (!text.trim()) return box.current?.focus();
-    if (await attempt(() => send(project.id, card.id, text))) setText("");
+    const said = text.trim() || (send === replyToCard && findings ? FIX_FINDINGS : "");
+    if (!said) return box.current?.focus();
+    if (await attempt(() => send(project.id, card.id, said))) setText("");
   };
-  const open = () => {
-    if (!card.sessionId) return;
+  const open = (sessionId: string, agent?: string) => {
     navigate("/agent");
-    void openConversation(card.sessionId, project.folder, card.agent);
+    void openConversation(sessionId, project.folder, agent);
   };
   const give = (agent?: string) => {
     setChoosing(null);
     void attempt(() => giveCard(project.id, card.id, agent));
   };
 
+  const findings = hasFindings(card);
   const reviewing = card.column === "review" && !activity;
   // Its conversation can take a message whenever the agent isn't in the middle of one.
   const canReply = !!card.sessionId && !activity && card.column !== "done";
@@ -229,11 +239,18 @@ export function ProjectCardDialog({
               </MenuItem>
             ))}
           </Select>
-          {card.agent && <Typography sx={{ fontSize: 14 }}>{agentName}</Typography>}
+          {card.agent && <Typography sx={{ fontSize: 14 }}>{agentPlace ?? agentName}</Typography>}
           <ActivityLabel activity={activity} />
           {card.sessionId && (
-            <Button size="small" onClick={open}>
-              {activity === "asking" ? "Open conversation to answer" : "Open conversation"}
+            <Button size="small" onClick={() => open(card.sessionId!, card.agent)}>
+              {activity === "asking" && !reviewerAsking
+                ? "Open conversation to answer"
+                : "Open conversation"}
+            </Button>
+          )}
+          {card.review && (
+            <Button size="small" onClick={() => open(card.review!.sessionId, card.review!.agent)}>
+              {reviewerAsking ? "Open review to answer" : "Open review"}
             </Button>
           )}
         </Box>
@@ -256,6 +273,15 @@ export function ProjectCardDialog({
                 : card.sessionId
                   ? "Start again with an agent"
                   : "Give to an agent"}
+            </Button>
+          )}
+          {!activity && (card.column === "review" || card.column === "doing") && (
+            <Button
+              variant="outlined"
+              disabled={busy || agents.length === 0}
+              onClick={() => setAskingReview(true)}
+            >
+              {card.review ? "Ask for another review" : "Ask for a review"}
             </Button>
           )}
           <Menu anchorEl={choosing} open={!!choosing} onClose={() => setChoosing(null)}>
@@ -354,7 +380,11 @@ export function ProjectCardDialog({
                 disabled={busy}
                 onClick={() => void say(replyToCard)}
               >
-                {reviewing ? "Ask for changes" : `Send to ${agentName}`}
+                {findings && !text.trim()
+                  ? `Send review to ${agentName}`
+                  : reviewing
+                    ? "Ask for changes"
+                    : `Send to ${agentName}`}
               </Button>
             )}
             <Button
@@ -369,6 +399,9 @@ export function ProjectCardDialog({
         </Section>
       </DialogContent>
 
+      {askingReview && (
+        <ReviewDialog projectId={project.id} card={card} onClose={() => setAskingReview(false)} />
+      )}
       {linking && (
         <LinkDialog
           project={project}
