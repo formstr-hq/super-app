@@ -185,6 +185,8 @@ export class ProjectStore {
     if (typeof text !== "string") throw new Error("Nothing to save.");
     if (Buffer.byteLength(text) > MAX_CONTEXT_BYTES) throw new Error("That's too long to save.");
     const path = contextPath(this.get(id));
+    // Saved already, but the answer got lost and the device tries again.
+    if (readFileSync(path, "utf8") === text) return this.readContext(id);
     if (fileVersion(path) !== expected)
       throw new Error("This file changed on the computer while you were editing. Reload it first.");
     writeFileSync(path, text);

@@ -11,6 +11,7 @@ import {
 import { useState } from "react";
 
 import { useAgentStore } from "./agentStore";
+import { notSaved } from "./projectParts";
 import { saveProject, type Project } from "./projects";
 
 /** Create a project, or change its name, goal, folder, context file and where docs are kept. */
@@ -48,7 +49,7 @@ export function ProjectDialog({
       onClose();
       onSaved?.(saved);
     } catch (e) {
-      setProblem((e as Error)?.message ?? "Couldn't save the project.");
+      setProblem(notSaved(e));
       setSaving(false);
     }
   };

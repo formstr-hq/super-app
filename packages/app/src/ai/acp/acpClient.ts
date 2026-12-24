@@ -107,7 +107,9 @@ export interface AgentCommand {
 export interface AcpEvents {
   onMessageChunk?(text: string): void;
   /** Your own message: replayed when a conversation opens, or typed on another device. */
-  onUserChunk?(text: string, fromDevice?: string): void;
+  onUserChunk?(text: string, fromDevice?: string, messageId?: string): void;
+  /** The computer has this message (see `prompt`). */
+  onAccepted?(messageId: string): void;
   /** The agent's choices changed (model, mode, …). */
   onConfigOptions?(options: ConfigOption[]): void;
   onModeChange?(modeId: string): void;
@@ -161,6 +163,7 @@ export class AcpClient {
     this.peer = new JsonRpcPeer(duplex, {
       notifications: {
         "session/update": (params) => this.onSessionUpdate(params),
+        "_karm/accepted": (params) => this.events.onAccepted?.(String(params.messageId)),
         "_karm/live": (params) =>
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
         "_karm/projects": (params) =>
@@ -191,6 +194,8 @@ export class AcpClient {
 
   /** What the agent can do, from `initialize`. */
   capabilities: { loadSession: boolean; list: boolean } = { loadSession: false, list: false };
+  /** The home node recognises a message sent twice by its id (older ones don't). */
+  messageIds = false;
   /** The agents on offer (a Karm home node says; a plain agent is just itself). */
   agents: AgentInfo[] = [];
   /**
@@ -210,7 +215,7 @@ export class AcpClient {
   async initialize(): Promise<void> {
     const res = await this.peer.request<{
       agentCapabilities?: { loadSession?: boolean; sessionCapabilities?: { list?: unknown } };
-      _meta?: { karm?: { agents?: AgentInfo[] } };
+      _meta?: { karm?: { agents?: AgentInfo[]; messageIds?: boolean } };
     }>("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       // No fs/terminal: the agent must use its own local tools (home node fs).
@@ -222,6 +227,7 @@ export class AcpClient {
       list: !!res?.agentCapabilities?.sessionCapabilities?.list,
     };
     this.agents = res?._meta?.karm?.agents ?? [];
+    this.messageIds = !!res?._meta?.karm?.messageIds;
   }
 
   /**
@@ -356,12 +362,14 @@ export class AcpClient {
   /**
    * Send a user turn; resolves with the stop reason when the turn ends.
    * `extra` goes to the agent as a second block (e.g. what the project is).
+   * With an id, sending the same message again is safe (if `messageIds`).
    */
-  async prompt(text: string, extra?: string): Promise<StopReason> {
+  async prompt(text: string, extra?: string, messageId?: string): Promise<StopReason> {
     if (!this.sessionId) throw new Error("call connect() first");
     const res = await this.peer.request<{ stopReason: StopReason }>("session/prompt", {
       sessionId: this.sessionId,
       prompt: [{ type: "text", text }, ...(extra ? [{ type: "text", text: extra }] : [])],
+      ...(messageId ? { _meta: { karm: { messageId } } } : {}),
     });
     return res.stopReason;
   }
@@ -383,8 +391,8 @@ export class AcpClient {
     if (params.sessionId && this.sessionId && params.sessionId !== this.sessionId) return;
     switch (update.sessionUpdate) {
       case "user_message_chunk": {
-        const meta = params._meta as { karm?: { from?: string } } | undefined;
-        this.events.onUserChunk?.(textOf(update.content), meta?.karm?.from);
+        const meta = params._meta as { karm?: { from?: string; messageId?: string } } | undefined;
+        this.events.onUserChunk?.(textOf(update.content), meta?.karm?.from, meta?.karm?.messageId);
         break;
       }
       case "config_option_update":

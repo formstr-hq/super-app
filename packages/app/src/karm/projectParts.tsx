@@ -2,9 +2,15 @@
 import { Box, Button, TextField, Typography } from "@mui/material";
 import { useState, type ReactNode } from "react";
 
+import { ConnectionLost } from "../ai/acp/jsonrpc";
+
 import { Markdown } from "./Markdown";
 
 export const message = (e: unknown) => (e as Error)?.message || "That didn't work. Try again.";
+
+/** Why something you typed wasn't saved. (It's still in its box.) */
+export const notSaved = (e: unknown) =>
+  e instanceof ConnectionLost ? `Not saved. ${e.message} Try again.` : message(e);
 
 export function Section({
   title,
@@ -70,7 +76,7 @@ export function EditableText({
       await onSave(draft);
       stop();
     } catch (e) {
-      setProblem(message(e));
+      setProblem(notSaved(e));
     } finally {
       setSaving(false);
     }
@@ -89,7 +95,7 @@ export function EditableText({
               Cancel
             </Button>
             <Button size="small" disabled={saving} onClick={() => void save()}>
-              Save
+              {saving ? "Saving…" : "Save"}
             </Button>
           </>
         )

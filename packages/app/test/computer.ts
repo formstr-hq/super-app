@@ -1,0 +1,203 @@
+/**
+ * For testing the app's side of a lost connection, with everything between it
+ * and the agent real: relay, transport, home node hub. Only the agent is
+ * pretend. (Outside src because it reaches into the other packages.)
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { LocalSigner } from "@formstr/core";
+import { RelayLinks, listen } from "@formstr/nostr-transport";
+import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
+import { afterEach, beforeEach, vi } from "vitest";
+
+import { AcceptedMessages } from "../../home-node/src/acceptedMessages";
+import { AgentHub, type RpcMessage } from "../../home-node/src/hub";
+import { connectDevice } from "../../home-node/src/hubBridge";
+import { HomeNodeState } from "../../home-node/src/state";
+import { LocalRelay, until } from "../../transport/test/localRelay";
+import type * as StoreModule from "../src/karm/agentStore";
+import type * as OutboxModule from "../src/karm/outbox";
+
+const cleanups: Array<() => unknown> = [];
+export let relay: LocalRelay;
+let app: typeof StoreModule;
+export let outbox: typeof OutboxModule;
+let hidden = false;
+
+/** The computer: a home node that can crash and start again, and its agent. */
+export class Computer {
+  private readonly secret = generateSecretKey();
+  readonly npub = nip19.npubEncode(getPublicKey(this.secret));
+  private readonly file = join(
+    (() => {
+      const dir = mkdtempSync(join(tmpdir(), "karm-reconnect-"));
+      cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+      return dir;
+    })(),
+    "accepted.json",
+  );
+  /** What the agent was told, by conversation. On disk, so a restart keeps it. */
+  readonly transcripts = new Map<string, string[]>();
+  readonly loads: string[] = [];
+  /** Don't finish turns. */
+  busy = false;
+  /** An older Karm, from before messages had ids. */
+  old = false;
+  /** Everything the computer sends gets lost. */
+  mute = false;
+  private stopNow: (() => void) | null = null;
+  phone = "";
+
+  get prompts(): string[] {
+    return [...this.transcripts.values()].flat();
+  }
+
+  start(): this {
+    const links = new RelayLinks({ timing: { retry: [50, 100, 200] } });
+    const signer = new LocalSigner(this.secret);
+    const listener = listen({ runtime: links, signer, relays: [relay.url] }, () => true);
+    const hub = new AgentHub({
+      agents: () => [{ id: "claude", name: "Claude", start: () => this.agent() }],
+      workFolder: () => "/w",
+      accepted: new AcceptedMessages(this.file),
+    });
+    listener.onConnection((duplex) => {
+      const writer = duplex.writable.getWriter();
+      const decode = new TextDecoder();
+      const encode = new TextEncoder();
+      const filter = new TransformStream<Uint8Array, Uint8Array>({
+        transform: (chunk, out) => {
+          if (this.mute) return;
+          out.enqueue(
+            this.old
+              ? encode.encode(decode.decode(chunk).replace(/,"messageIds":true/, ""))
+              : chunk,
+          );
+        },
+      });
+      void filter.readable
+        .pipeTo(new WritableStream({ write: (c) => writer.write(c) }))
+        .catch(() => {});
+      connectDevice(
+        { ...duplex, peer: duplex.peer, closed: duplex.closed, writable: filter.writable },
+        hub,
+        new HomeNodeState(),
+        "Pixel 9",
+      );
+    });
+    void listener.announce([this.phone].filter(Boolean));
+    this.stopNow = () => links.close();
+    return this;
+  }
+
+  /** Gone without a word. */
+  crash(): void {
+    this.stopNow?.();
+    this.stopNow = null;
+  }
+
+  private agent() {
+    let toHub: (m: RpcMessage) => void = () => {};
+    const say = (sessionId: string, kind: string, text: string) =>
+      toHub({
+        method: "session/update",
+        params: { sessionId, update: { sessionUpdate: kind, content: { type: "text", text } } },
+      });
+    return {
+      pid: 1,
+      onMessage: (h: typeof toHub) => (toHub = h),
+      onExit() {},
+      stop() {},
+      send: (m: RpcMessage) =>
+        queueMicrotask(() => {
+          const id = m.params?.sessionId as string;
+          const answer = (result: unknown) => toHub({ id: m.id, result });
+          if (m.method === "initialize") return answer({ agentCapabilities: {} });
+          if (m.method === "session/new") {
+            const sessionId = `s${this.transcripts.size + 1}`;
+            this.transcripts.set(sessionId, []);
+            return answer({ sessionId });
+          }
+          if (m.method === "session/load") {
+            const said = this.transcripts.get(id);
+            if (!said) return toHub({ id: m.id, error: { code: 1, message: "no such session" } });
+            this.loads.push(id);
+            for (const text of said) {
+              say(id, "user_message_chunk", text);
+              say(id, "agent_message_chunk", `re: ${text}`);
+            }
+            return answer({});
+          }
+          if (m.method === "session/prompt") {
+            const text = m.params.prompt[0].text as string;
+            this.transcripts.get(id)!.push(text);
+            say(id, "agent_message_chunk", `re: ${text}`);
+            if (!this.busy) answer({ stopReason: "end_turn" });
+          }
+        }),
+    };
+  }
+}
+
+/** Open the app, as if for the first time since it was closed. */
+export async function openApp() {
+  vi.resetModules();
+  app = await import("../src/karm/agentStore");
+  outbox = await import("../src/karm/outbox");
+  const stop = app.watchConnection();
+  const { getTransportRuntime } = await import("../src/ai/acp/homeNode");
+  const runtime = getTransportRuntime();
+  let closed = false;
+  /** Android ends the app: no goodbye, and everything in memory is gone. */
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    stop();
+    runtime.close();
+  };
+  cleanups.push(close);
+  return { close, runtime };
+}
+
+async function pairWith(computer: Computer) {
+  const { saveHomeNode } = await import("../src/karm/homeNodeLink");
+  const { getTransportIdentity } = await import("../src/ai/acp/transportIdentity");
+  computer.phone = getTransportIdentity().pubkey;
+  saveHomeNode({ npub: computer.npub, relays: [relay.url], name: "studio-pc", cwd: "." });
+}
+
+export const state = () => app.useAgentStore.getState();
+export const ready = () => until(() => state().status === "ready", 10_000);
+export const said = () =>
+  state().items.flatMap((it) => (it.kind === "user" ? [{ text: it.text, unsent: it.unsent }] : []));
+export const look = (seen: boolean) => {
+  hidden = !seen;
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+
+beforeEach(async () => {
+  localStorage.clear();
+  hidden = false;
+  vi.spyOn(console, "log").mockImplementation(() => {}); // the home node's log
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() =>
+    hidden ? "hidden" : "visible",
+  );
+  relay = await new LocalRelay().start();
+  cleanups.push(() => relay.stop());
+});
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+});
+
+export async function connected() {
+  const computer = new Computer();
+  const phone = await openApp();
+  await pairWith(computer);
+  computer.start();
+  cleanups.push(() => computer.crash());
+  void state().connect();
+  await ready();
+  return { computer, phone };
+}

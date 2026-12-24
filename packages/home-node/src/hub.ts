@@ -23,6 +23,9 @@
  * - If an agent stops, only its conversations are affected: devices viewing
  *   them get `_karm/session_ended` and can reopen (which restarts it).
  *
+ * - A message with an id (`_meta.karm.messageId`) reaches the agent once, however
+ *   often it's sent: devices send again when they can't tell whether it arrived.
+ *   `_karm/accepted` says it did.
  * - Conversations about a project get that project's board as tools (an MCP
  *   server on this computer), and Formstr Pages if it keeps its docs there. A card given to an agent becomes a
  *   conversation the hub starts itself (cardWork.ts).
@@ -31,6 +34,7 @@
  * share one id space on each agent's side. Agents never know there's more
  * than one device.
  */
+import { AcceptedMessages } from "./acceptedMessages.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
 import { CardWork, type Said, type Started } from "./cardWork.js";
@@ -190,6 +194,8 @@ export interface HubOptions {
   mcpUrl?: string;
   /** The Pages tools, for projects that keep their docs on Formstr Pages. */
   pages?(): StdioServer;
+  /** Messages the agents already have. Default: remembered until Karm stops. */
+  accepted?: AcceptedMessages;
   log?: (line: string) => void;
 }
 
@@ -218,9 +224,11 @@ export class AgentHub {
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
   private readonly cards: CardWork | null;
+  private readonly accepted: AcceptedMessages;
   private seq = 0;
 
   constructor(private readonly opts: HubOptions) {
+    this.accepted = opts.accepted ?? new AcceptedMessages();
     this.cards =
       opts.projects && opts.boards
         ? new CardWork(opts.projects, opts.boards, {
@@ -269,7 +277,9 @@ export class AgentHub {
     for (const s of this.sessions.values()) {
       const devices = [...this.clients.values()]
         .filter((c) => c.session === s.id)
-        .map((c) => c.device.name);
+        .map((c) => c.device.name)
+        // A device that just reconnected can still have its old connection here.
+        .filter((name, i, all) => all.indexOf(name) === i);
       const waiting = [...this.permissions.values()].some((p) => p.sessionId === s.id);
       if (devices.length || s.busy || waiting)
         out.push({ sessionId: s.id, agent: s.agent, busy: s.busy, devices, cwd: s.cwd, waiting });
@@ -417,6 +427,11 @@ export class AgentHub {
             error: { code: -32000, message: e.message },
           }),
       );
+    if (method === "_karm/messages/accepted") {
+      const ids = (Array.isArray(msg.params?.ids) ? msg.params.ids : []) as unknown[];
+      const known = ids.filter((id) => typeof id === "string" && this.accepted.has(id));
+      return client.device.send({ jsonrpc: "2.0", id: msg.id, result: { ids: known } });
+    }
     if (method === "_karm/delete_session")
       return void this.deleteSession(client, msg.params).then(
         () => client.device.send({ jsonrpc: "2.0", id: msg.id, result: {} }),
@@ -427,6 +442,17 @@ export class AgentHub {
             error: { code: -32000, message: e.message },
           }),
       );
+
+    const messageId = method === "session/prompt" ? messageIdOf(msg.params) : undefined;
+    if (messageId && this.accepted.has(messageId)) {
+      this.sayAccepted(client, messageId);
+      // Its turn is running or over; `_karm/live` says which.
+      return client.device.send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { stopReason: "end_turn", _meta: { karm: { alreadySent: true } } },
+      });
+    }
 
     const params = this.withWorkFolder(msg.params);
     const agentId = this.agentFor(params);
@@ -446,7 +472,11 @@ export class AgentHub {
 
     if (method === "session/prompt" && params?.sessionId) {
       this.session(params.sessionId, agentId);
-      this.promptStarted(params.sessionId, params.prompt ?? [], client);
+      if (messageId) {
+        this.accepted.add(messageId);
+        this.sayAccepted(client, messageId);
+      }
+      this.promptStarted(params.sessionId, params.prompt ?? [], client, messageId);
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
@@ -615,7 +645,12 @@ export class AgentHub {
   }
 
   /** Mark a conversation busy, and show the message on (other) devices viewing it. */
-  private promptStarted(sessionId: string, prompt: Array<{ type: string }>, from?: Client): void {
+  private promptStarted(
+    sessionId: string,
+    prompt: Array<{ type: string }>,
+    from?: Client,
+    messageId?: string,
+  ): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     if (!s.prompts) s.answer = "";
@@ -630,12 +665,16 @@ export class AgentHub {
           params: {
             sessionId,
             update: { sessionUpdate: "user_message_chunk", content: block },
-            _meta: { karm: { from: from?.device.name ?? "the board" } },
+            _meta: { karm: { from: from?.device.name ?? "the board", messageId } },
           },
         },
         from,
       );
     this.announce();
+  }
+
+  private sayAccepted(client: Client, messageId: string): void {
+    client.device.send({ jsonrpc: "2.0", method: "_karm/accepted", params: { messageId } });
   }
 
   private promptEnded(sessionId: string, answer: RpcMessage): void {
@@ -794,7 +833,7 @@ export class AgentHub {
             loadSession: true,
             sessionCapabilities: { ...result.agentCapabilities?.sessionCapabilities, list: {} },
           },
-          _meta: { ...result._meta, karm: { agents: this.agentsInfo() } },
+          _meta: { ...result._meta, karm: { agents: this.agentsInfo(), messageIds: true } },
         },
       });
     };
@@ -1201,6 +1240,12 @@ export class AgentHub {
       out = { ...out, _meta: { ...out._meta, karm: { agent: this.knownOwner.get(sid) } } };
     return out;
   }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function messageIdOf(params: any): string | undefined {
+  const id = params?._meta?.karm?.messageId as unknown;
+  return typeof id === "string" && id && id.length <= 64 ? id : undefined;
 }
 
 /** Keep what the agent said last (see Live.answer). */

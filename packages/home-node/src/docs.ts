@@ -109,6 +109,8 @@ export function writeDoc(folder: string, path: unknown, text: unknown, expected:
   if (typeof text !== "string") throw new Error("Nothing to save.");
   if (Buffer.byteLength(text) > MAX_DOC_BYTES) throw new Error("That's too long to save.");
   const real = docPath(folder, path);
+  // Saved already, but the answer got lost and the device tries again.
+  if (readFileSync(real, "utf8") === text) return readDoc(folder, path);
   if (fileVersion(real) !== expected)
     throw new Error("This doc changed on the computer while you were editing. Reload it first.");
   writeFileSync(real, text);

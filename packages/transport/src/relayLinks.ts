@@ -152,6 +152,8 @@ interface LinkDeps {
   deliver: (url: string, sub: Subscription, event: Event) => void;
   eose: (url: string, sub: Subscription) => void;
   gone: (url: string) => void;
+  /** `usable` may have changed. */
+  usable: () => void;
 }
 
 class Link {
@@ -208,6 +210,11 @@ class Link {
       limitedUntil: this.limitedUntil > Date.now() ? this.limitedUntil : null,
       clockProblem: this.clockProblem,
     };
+  }
+
+  /** Open, and not in doubt since waking up. */
+  get usable(): boolean {
+    return this.open && !(this.probeId && this.probeStrict);
   }
 
   // --- the socket ----------------------------------------------------------
@@ -340,6 +347,7 @@ class Link {
     this.probeStrict = strict;
     this.lifeTimer = setTimeout(() => this.drop("the relay went silent", true), answerMs);
     this.write(["REQ", this.probeId, { ids: ["0".repeat(64)], limit: 0 }]);
+    this.deps.usable();
   }
 
   // --- messages from the relay ---------------------------------------------
@@ -364,6 +372,7 @@ class Link {
       for (const s of this.subs.values())
         if (!s.ready && !s.retry && Date.now() - s.sentAt >= this.deps.timing.answer)
           this.request(s);
+      this.deps.usable();
       return;
     }
 
@@ -608,6 +617,7 @@ class Link {
 
   private changed(): void {
     this.deps.opts.onStatus?.(this.url, this.status());
+    this.deps.usable();
   }
 
   stop(): void {
@@ -638,6 +648,11 @@ function discard(ws: Socket): void {
 export class RelayLinks {
   private readonly links = new Map<string, Link>();
   private readonly timing: LinkTiming;
+  private readonly watchers = new Set<{
+    relays: string[];
+    up: boolean;
+    handler: (up: boolean) => void;
+  }>();
   private nextSub = 0;
   private closed = false;
 
@@ -693,6 +708,27 @@ export class RelayLinks {
     for (const link of [...this.links.values()]) link.wake();
   }
 
+  /** Is any of these relays connected (and, after `wake()`, has it answered since)? */
+  reachable(relays: string[]): boolean {
+    return relays.some((r) => this.links.get(relayKey(r))?.usable);
+  }
+
+  /** Hear when `reachable(relays)` changes. Returns a function that stops it. */
+  onReachable(relays: string[], handler: (up: boolean) => void): () => void {
+    const watcher = { relays, up: this.reachable(relays), handler };
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
+  }
+
+  private tellWatchers(): void {
+    for (const w of [...this.watchers]) {
+      const up = this.reachable(w.relays);
+      if (up === w.up) continue;
+      w.up = up;
+      w.handler(up);
+    }
+  }
+
   /** Every relay in use, by url (without a trailing slash). */
   status(): Record<string, RelayLinkStatus> {
     return Object.fromEntries([...this.links].map(([url, link]) => [url, link.status()]));
@@ -716,6 +752,7 @@ export class RelayLinks {
           if (sub.waitingFor.delete(from) && sub.waitingFor.size === 0) sub.options.onEose?.();
         },
         gone: (gone) => this.links.delete(gone),
+        usable: () => this.tellWatchers(),
       });
       this.links.set(url, link);
     }
