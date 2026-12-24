@@ -1,9 +1,9 @@
 /**
- * On the computer: connect a phone (QR code + three-picture check) and manage
+ * On the computer: connect a device (QR code + three-picture check) and manage
  * the devices that can use this computer's agent.
  */
 import { Box, Button, Dialog, TextField, Typography } from "@mui/material";
-import { Check, Copy, Laptop, Smartphone } from "lucide-react";
+import { Check, Copy, Laptop, MonitorSmartphone, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useState } from "react";
 
@@ -94,7 +94,7 @@ export function DevicesPage() {
     );
   }, []);
 
-  // While a code is showing, watch for a phone asking to connect.
+  // While a code is showing, watch for a device asking to connect.
   useEffect(() => {
     if (!pair?.offer) return;
     const t = setInterval(() => {
@@ -280,17 +280,17 @@ export function DevicesPage() {
       )}
       <Row
         ok={(status?.devices.length ?? 0) > 1}
-        title="Your phone"
-        text="Work from your phone, anywhere. Takes about 20 seconds."
+        title="Your other devices"
+        text="Use Karm from your phone, tablet or another computer. Takes about 20 seconds."
         action={
           !pair?.offer && (
             <Button
               variant="contained"
-              startIcon={<Smartphone size={16} />}
+              startIcon={<MonitorSmartphone size={16} />}
               onClick={() => void showCode()}
               disabled={!status}
             >
-              {(status?.devices.length ?? 0) > 1 ? "Connect another phone" : "Connect your phone"}
+              Connect a device
             </Button>
           )
         }
@@ -318,10 +318,11 @@ export function DevicesPage() {
           />
           <Box>
             <Typography sx={{ fontWeight: 600, mb: 0.5 }}>
-              On your phone, open Karm and tap “Connect to my computer”
+              Scan this with a phone or tablet
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Then point it at this code. Works on any network.
+              Use its camera or the Karm app. On another computer, copy the link and open it in a
+              browser. Works on any network.
             </Typography>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 2 }}>
               <Box
@@ -335,7 +336,7 @@ export function DevicesPage() {
                 }}
               />
               <Typography variant="body2">
-                Waiting for your phone… (code works for {minutesLeft} more min)
+                Waiting for your device… (code works for {minutesLeft} more min)
               </Typography>
             </Box>
             <Button
@@ -349,7 +350,7 @@ export function DevicesPage() {
                 );
               }}
             >
-              {copied ? "Copied" : "Can't scan? Copy the link"}
+              {copied ? "Copied" : "Copy the link"}
             </Button>
             {copyFailed && (
               <Box
@@ -435,13 +436,13 @@ export function DevicesPage() {
         {pair?.pending && (
           <>
             <Typography variant="overline" color="text.secondary">
-              A phone wants to connect
+              A device wants to connect
             </Typography>
             <Typography variant="h6" sx={{ fontWeight: 600 }}>
               {pair.pending.name}
             </Typography>
             <Typography color="text.secondary">
-              Check that your phone shows the same three pictures.
+              Check that it shows the same three pictures.
             </Typography>
             <Box sx={{ display: "flex", gap: 1.25, justifyContent: "center", my: 2.5 }}>
               {pair.pending.pictures.map((p) => (
@@ -469,7 +470,7 @@ export function DevicesPage() {
                 sx={{ flex: 1 }}
                 onClick={() => void confirm(false)}
               >
-                Not my phone
+                Not my device
               </Button>
               <Button variant="contained" sx={{ flex: 1.4 }} onClick={() => void confirm(true)}>
                 Yes, connect it

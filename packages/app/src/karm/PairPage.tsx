@@ -1,6 +1,6 @@
 /**
- * Connect this phone (or any device) to a computer running Karm: scan the code
- * the computer shows, check that both screens show the same three pictures,
+ * Connect this device to a computer running Karm: scan the code the computer
+ * shows (or open its link), check that both screens show the same three pictures,
  * and confirm on the computer. No npubs, no settings.
  */
 import { parsePairLink, requestPairing, type PairLink } from "@formstr/nostr-transport";
@@ -15,7 +15,7 @@ import { getTransportIdentity } from "../ai/acp/transportIdentity";
 
 import { useAgentStore } from "./agentStore";
 import { saveHomeNode } from "./homeNodeLink";
-import { deviceName, devicePlatform } from "./platform";
+import { deviceName, devicePlatform, isPhoneApp } from "./platform";
 
 type Step =
   | { name: "welcome" }
@@ -48,6 +48,12 @@ function Pictures({ pictures }: { pictures: Array<{ emoji: string; name: string 
     </Box>
   );
 }
+
+/** Phones and tablets scan the code; a computer can't easily point its camera at another screen. */
+const firstStep = (): Step =>
+  isPhoneApp() || window.matchMedia("(pointer: coarse)").matches
+    ? { name: "scan" }
+    : { name: "paste" };
 
 /** Live camera view that calls onCode with the first pair link it sees. */
 function Scanner({
@@ -179,10 +185,10 @@ export function PairPage() {
     setStep({ name: "done", computer });
   };
 
-  // A pair link in the URL: opened from the code with the phone's camera, or
+  // A pair link in the URL: opened from the code with the device's camera, or
   // handed over while this screen is already open (a karm:// link).
   // Either ?link=<pair link>, or this page's own address is the pair link
-  // (the QR code opened in a phone browser: /pair?n=…&s=…&r=…).
+  // (the QR code opened in a browser: /pair?n=…&s=…&r=…).
   const linkParam =
     params.get("link") ?? (params.get("n") && params.get("s") ? window.location.href : null);
   const started = useRef<string | null>(null);
@@ -239,23 +245,23 @@ export function PairPage() {
               from anywhere.
             </Typography>
             <Typography color="text.secondary">
-              Use your agent and your projects from your phone. Your computer does the work; your
-              phone is the remote.
+              Use your agent and your projects from any device. Your computer does the work; this
+              device is the remote.
             </Typography>
           </Box>
           <Button
             variant="contained"
             size="large"
             sx={{ py: 1.5, borderRadius: 3 }}
-            onClick={() => setStep({ name: "scan" })}
+            onClick={() => setStep(firstStep())}
           >
             Connect to my computer
           </Button>
           <Button sx={{ mt: 1 }} onClick={() => navigate("/forms")}>
-            Use Karm on this phone only
+            Use Karm without a computer
           </Button>
           <Typography variant="caption" color="text.secondary" sx={{ textAlign: "center", mt: 1 }}>
-            On your computer: open Karm, then “Connect your phone”.
+            On your computer: open Karm, then “Connect a device”.
           </Typography>
         </>,
       );
@@ -293,7 +299,7 @@ export function PairPage() {
             Paste the link
           </Typography>
           <Typography color="text.secondary" sx={{ mb: 2 }}>
-            On your computer, under the code, use “Copy link” and send it to your phone.
+            On your computer, under the code, use “Copy the link” and send it to this device.
           </Typography>
           <TextField
             multiline
@@ -312,7 +318,7 @@ export function PairPage() {
             Connect
           </Button>
           <Button sx={{ mt: 1 }} onClick={() => setStep({ name: "scan" })}>
-            Back to the camera
+            Use the camera instead
           </Button>
         </>,
       );
@@ -330,7 +336,7 @@ export function PairPage() {
           </Typography>
           {step.pictures && <Pictures pictures={step.pictures} />}
           <Typography variant="caption" color="text.secondary">
-            This makes sure nobody else's phone sneaks in.
+            This makes sure nobody else's device sneaks in.
           </Typography>
         </Box>,
       );
@@ -362,7 +368,7 @@ export function PairPage() {
               there.
             </Typography>
             <Typography>
-              📱 <b>Your phone is the remote.</b> Ask, read, approve, keep work moving.
+              📱 <b>This device is the remote.</b> Ask, read, approve, keep work moving.
             </Typography>
             <Typography>
               🔒 <b>End-to-end encrypted</b>, on any network.
@@ -388,7 +394,7 @@ export function PairPage() {
           <Typography color="text.secondary" sx={{ mb: 3 }}>
             {step.why}
           </Typography>
-          <Button variant="contained" size="large" onClick={() => setStep({ name: "scan" })}>
+          <Button variant="contained" size="large" onClick={() => setStep(firstStep())}>
             Try again
           </Button>
           <Button
