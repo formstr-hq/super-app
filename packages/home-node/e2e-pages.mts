@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- JSON-RPC messages */
 // End-to-end check that agents publish Formstr Pages: starts the compiled home
 // node (build:sidecar first) with a throwaway config, makes a project that keeps
 // its docs on Pages, gives an agent a card, and opens the page it linked under
@@ -55,14 +56,14 @@ writeFileSync(
   { mode: 0o600 },
 );
 let log = "";
-let node: ChildProcess | undefined;
+const started: ChildProcess[] = [];
 const finish = (code: number, why?: string) => {
   if (why) console.log(`❌ ${why}\n--- home node log ---\n${log.slice(-3000)}`);
-  node?.kill();
+  for (const p of started) p.kill();
   process.exit(code);
 };
 process.on("unhandledRejection", (e) => finish(1, String(e)));
-node = spawn(bin("karm-home-node"), [config], {
+const node = spawn(bin("karm-home-node"), [config], {
   env: {
     HOME: process.env.E2E_HOME ?? homedir(),
     PATH: process.env.E2E_PATH ?? "/usr/bin:/bin",
@@ -70,7 +71,8 @@ node = spawn(bin("karm-home-node"), [config], {
   },
   stdio: ["ignore", "pipe", "pipe"],
 });
-for (const s of [node.stdout!, node.stderr!]) s.on("data", (d: Buffer) => (log += d));
+started.push(node);
+for (const s of [node.stdout, node.stderr]) s.on("data", (d: Buffer) => (log += d));
 for (let i = 0; i < 50 && !log.includes("listening"); i++) await sleep(200);
 if (!log.includes("listening")) finish(1, "the home node didn't start");
 step((log.match(/exposed: .*/) ?? ["no agents?"])[0]);
@@ -146,7 +148,9 @@ for (let i = 0; i < 90 && now.column !== "review"; i++) {
 }
 step(`card is in ${now.column}`);
 for (const c of now.comments) step(`${c.name}: ${c.text}`);
-const url = now.links.find((l: any) => /^https:\/\/pages\.formstr\.app\/doc\//.test(l.target))?.target;
+const url = now.links.find((l: any) =>
+  /^https:\/\/pages\.formstr\.app\/doc\//.test(l.target),
+)?.target;
 if (!url) finish(1, `no Pages link on the card: ${JSON.stringify(now.links)}`);
 step(`linked: ${url}`);
 
@@ -154,15 +158,22 @@ step(`linked: ${url}`);
 const key = join(work, "other-key.json");
 const other = ensureAgentKey(key).npub;
 if (!existsSync(join(work, "agent-key.json"))) finish(1, "the home node made no agent key");
-if (JSON.parse(readFileSync(join(work, "agent-key.json"), "utf8")).npub === other) finish(1, "same key");
-const mcp = spawn(bin("karm-home-node"), [PAGES_COMMAND, key], { stdio: ["pipe", "pipe", "ignore"] });
+if (JSON.parse(readFileSync(join(work, "agent-key.json"), "utf8")).npub === other)
+  finish(1, "same key");
+const mcp = spawn(bin("karm-home-node"), [PAGES_COMMAND, key], {
+  stdio: ["pipe", "pipe", "ignore"],
+});
 let out = "";
 mcp.stdout.on("data", (d: Buffer) => (out += d));
 const say = (m: object) => mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
 say({
   id: 1,
   method: "initialize",
-  params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } },
+  params: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "e2e", version: "1" },
+  },
 });
 say({ method: "notifications/initialized" });
 say({ id: 2, method: "tools/call", params: { name: "read_page", arguments: { url } } });
