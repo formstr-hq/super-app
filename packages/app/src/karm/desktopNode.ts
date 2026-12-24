@@ -2,6 +2,7 @@
  * The desktop app talks to its own home node (the bundled sidecar) through the
  * node's admin API, with the token the app generated at launch.
  */
+import type { RelayLinkStatus } from "@formstr/nostr-transport";
 import { invoke } from "@tauri-apps/api/core";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
@@ -35,6 +36,8 @@ export interface NodeStatus {
     }>;
     configPath?: string;
   };
+  /** Whether each relay really delivers to this computer. Not sent by older home nodes. */
+  relayStatus?: Record<string, RelayLinkStatus>;
   /** An agent is working, or waiting for an answer. */
   busy?: boolean;
   devices: Array<{ npub: string; name?: string; platform?: string; addedAt?: string }>;

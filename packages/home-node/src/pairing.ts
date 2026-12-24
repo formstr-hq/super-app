@@ -8,7 +8,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { hostname, networkInterfaces } from "node:os";
 
-import type { NostrRuntimeContract, NostrSigner } from "@formstr/core";
+import type { NostrSigner } from "@formstr/core";
 import {
   PAIR_KIND,
   buildPairLink,
@@ -17,6 +17,7 @@ import {
   pairPictures,
   sendPairResult,
   type PairRequest,
+  type TransportRuntime,
 } from "@formstr/nostr-transport";
 import { nip19, type Event } from "nostr-tools";
 
@@ -41,7 +42,7 @@ interface Pending {
 
 export interface PairingDeps {
   cfg: ResolvedConfig;
-  runtime: NostrRuntimeContract;
+  runtime: TransportRuntime;
   signer: NostrSigner;
   myPubkey: string;
   /** Every relay the node listens on (its own relay first). */

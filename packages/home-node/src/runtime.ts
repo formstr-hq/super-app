@@ -1,33 +1,43 @@
-import { NostrRuntime } from "@formstr/core";
-import type { NostrRuntimeContract } from "@formstr/core";
-// Aliased: the `use*` name otherwise trips eslint's react-hooks rule.
-import { useWebSocketImplementation as setWebSocketImplementation } from "nostr-tools/pool";
+import type { NostrSigner } from "@formstr/core";
+import {
+  RelayLinks,
+  WIRE_KIND_NIP44,
+  WIRE_KIND_NIP59,
+  type PrivacyMode,
+} from "@formstr/nostr-transport";
+import { finalizeEvent, generateSecretKey, type Event } from "nostr-tools";
 import WebSocket from "ws";
 
-export interface NodeRuntime {
-  runtime: NostrRuntimeContract;
-  /** Live relay connection status for the admin dashboard. */
-  relayStatus: () => Record<string, boolean>;
+/**
+ * The home node's relay connections. They always reconnect, and each is tested
+ * with a small message from the node to itself, so "listening" means messages
+ * really arrive (see RelayLinks).
+ */
+export function createNodeRuntime(deps: {
+  signer: NostrSigner;
+  myPubkey: string;
+  privacy: PrivacyMode;
+}): RelayLinks {
+  return new RelayLinks({ WebSocket, selfTest: () => selfTestEvent(deps) });
 }
 
 /**
- * A NostrRuntime wired for Node. nostr-tools' SimplePool has no WebSocket in
- * Node, so we install `ws` both at the module level and on the instance (some
- * bundles bind a different module-level ref) — same approach as @formstr/mcp.
+ * Looks to a relay like any other message to the node. Its content isn't a
+ * valid message, so nothing acts on it. In nip59 mode the sender is a throwaway
+ * key, as with every message there.
  */
-export function createNodeRuntime(): NodeRuntime {
-  setWebSocketImplementation(WebSocket);
-  const runtime = new NostrRuntime();
-  (runtime.pool as unknown as { _WebSocket: unknown })._WebSocket = WebSocket;
-
-  const relayStatus = () => {
-    try {
-      const status = runtime.pool.listConnectionStatus() as Map<string, boolean>;
-      return Object.fromEntries(status);
-    } catch {
-      return {};
-    }
+async function selfTestEvent(deps: {
+  signer: NostrSigner;
+  myPubkey: string;
+  privacy: PrivacyMode;
+}): Promise<Event> {
+  const template = {
+    kind: deps.privacy === "nip59" ? WIRE_KIND_NIP59 : WIRE_KIND_NIP44,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [["p", deps.myPubkey]],
+    content: globalThis.crypto.randomUUID(),
   };
-
-  return { runtime, relayStatus };
+  return deps.privacy === "nip59"
+    ? finalizeEvent(template, generateSecretKey())
+    : deps.signer.signEvent(template);
 }

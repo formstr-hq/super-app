@@ -225,7 +225,7 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   cost next to the context meter.
 - **Connection details** (`connectionStats.ts`, `ConnectionDetails.tsx`): the transport runtime
   records per relay whether it's connected, how fast it accepts sends, failures, and which relay
-  delivered each message first (`pool.trackRelays`/`seenOn`). The status chip says "· direct" or
+  delivered each message first (`RelayLinks` hooks). The status chip says "· direct" or
   "· via relay.formstr.app"; tap for every route and "Copy details" (JSON for bug reports).
 - **Phone browser works without the app**: the QR is now a web link
   (`https://super-app-app.vercel.app/pair?n=…`, `VITE_KARM_WEB_URL`), which the app's scanner also
@@ -385,6 +385,20 @@ Founder: the app finds, downloads and installs updates by itself; on by default,
   still work but don't update. **Back both files up**: if one is lost, everyone has to reinstall by hand.
 - Builds from before this can't update: install once more by hand. On Android, uninstall first (and pair again),
   because old APKs were signed with throwaway keys.
+
+### Relay connections that recover (branch `feat/karm-relay-links`, 24 Dec)
+
+Step 1 of the connection plan: the computer used to stop listening on a relay after one dropped connection.
+
+- **`RelayLinks`** (`transport/src/relayLinks.ts`, rules in `transport/DESIGN.md` §11) replaces `NostrRuntime`
+  for the transport, in the home node and the app. Core's `NostrRuntime` is unchanged.
+- **Sleep and network changes**: `home-node/src/wake.ts` notices both and checks every relay at once.
+- **Devices** says "Listening on …" only for relays that brought back the computer's own test message
+  (`relayStatus` in `/api/status`), and says so when a wrong clock is the reason.
+- **Default relays**: relay.formstr.app, relay.primal.net, relay.nostr.net. Configs that still had exactly
+  an earlier default list are moved; edited ones aren't. Phones keep the relays from when they were
+  paired (they share relay.formstr.app) until step 3.
+- Pairing recovers from a lost answer: each resend is a new event.
 
 ## 4. Plan
 

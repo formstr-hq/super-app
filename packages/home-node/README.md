@@ -23,7 +23,7 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
    ```json
    {
      "nsec": "nsec1...", // this home node's identity
-     "relays": ["wss://relay.damus.io", "wss://nos.lol"],
+     "relays": ["wss://relay.formstr.app", "wss://relay.primal.net", "wss://relay.nostr.net"],
      "whitelist": ["npub1phone...", "npub1laptop..."], // your edge devices
      "cwd": "/home/you/projects/your-repo", // where the agent works
      "privacy": "nip44",

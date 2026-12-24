@@ -105,7 +105,21 @@ export interface ResolvedConfig {
 
 export const DEFAULT_ADMIN_PORT = 4577;
 export const DEFAULT_RELAY_PORT = 4578;
-export const DEFAULT_RELAYS = ["wss://relay.formstr.app", "wss://relay.damus.io"];
+/**
+ * Chosen 24 Dec 2026 by measuring delivery of our kinds. relay.formstr.app and
+ * relay.nostr.net also accept messages from a device whose clock is a minute
+ * behind; relay.primal.net is the fastest.
+ */
+export const DEFAULT_RELAYS = [
+  "wss://relay.formstr.app",
+  "wss://relay.primal.net",
+  "wss://relay.nostr.net",
+];
+/** Earlier defaults, moved to the new ones unless someone edited the list. */
+const OLD_DEFAULT_RELAYS = [
+  ["wss://relay.formstr.app", "wss://relay.damus.io"],
+  ["wss://relay.formstr.app", "wss://relay.damus.io", "wss://nos.lol"],
+];
 
 function decodeNsec(nsec: string): Uint8Array {
   const { type, data } = nip19.decode(nsec);
@@ -222,7 +236,7 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
 export function defaultConfig(): HomeNodeConfig {
   return {
     nsec: nip19.nsecEncode(generateSecretKey()),
-    relays: DEFAULT_RELAYS,
+    relays: [...DEFAULT_RELAYS],
     whitelist: [],
     cwd: homedir(),
     privacy: "nip44",
@@ -252,10 +266,9 @@ export function loadConfig(): ResolvedConfig {
   } catch (err) {
     throw new Error(`could not read config at ${path}: ${(err as Error).message}`);
   }
-  // Configs made with the old defaults also listed nos.lol, which dropped
-  // connections and once crashed the node: move them to the new defaults.
-  if (JSON.stringify(raw.relays) === JSON.stringify([...DEFAULT_RELAYS, "wss://nos.lol"])) {
-    raw.relays = DEFAULT_RELAYS;
+  // relay.damus.io and nos.lol refuse or drop our connections.
+  if (OLD_DEFAULT_RELAYS.some((old) => JSON.stringify(old) === JSON.stringify(raw.relays))) {
+    raw.relays = [...DEFAULT_RELAYS];
     writeFileSync(path, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
   }
   if (!raw.admin?.token) {

@@ -17,6 +17,7 @@ import {
   type PairStatus,
 } from "./desktopNode";
 import { isDesktopApp, webPairLink } from "./platform";
+import { reachability } from "./relayStatus";
 
 function Row({
   ok,
@@ -93,6 +94,19 @@ export function DevicesPage() {
       s ? setStatus(s) : setProblem("Karm's home node didn't start. Try restarting Karm."),
     );
   }, []);
+
+  // Relays come and go: keep "listening" true while the page is open.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      adminApi<NodeStatus>("/api/status").then(setStatus, () => {});
+    }, 5000);
+    return () => clearInterval(t);
+  }, []);
+  const reach = reachability(status?.relayStatus, now);
+  const [showRelays, setShowRelays] = useState(false);
 
   // While a code is showing, watch for a device asking to connect.
   useEffect(() => {
@@ -276,6 +290,28 @@ export function DevicesPage() {
             Save
           </Button>
           <Button onClick={() => setFolder(null)}>Cancel</Button>
+        </Box>
+      )}
+      {reach && (
+        <Row
+          ok={reach.ok}
+          title={reach.title}
+          text={reach.text}
+          action={
+            <Button onClick={() => setShowRelays((v) => !v)}>
+              {showRelays ? "Done" : "Details"}
+            </Button>
+          }
+        />
+      )}
+      {reach && showRelays && (
+        <Box sx={{ py: 1, pl: 7, borderBottom: 1, borderColor: "divider" }}>
+          {reach.relays.map((r) => (
+            <Box key={r.host} sx={{ py: 0.75 }}>
+              <Typography sx={{ fontSize: 14.5 }}>{r.host}</Typography>
+              <Typography sx={{ fontSize: 12, color: "text.secondary" }}>{r.note}</Typography>
+            </Box>
+          ))}
         </Box>
       )}
       <Row

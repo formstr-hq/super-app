@@ -80,7 +80,7 @@ export function recordSend(url: string, ms: number, error?: string): void {
   update(url, (r) =>
     error
       ? { failed: r.failed + 1, lastError: error }
-      : { sent: r.sent + 1, lastSendMs: Math.round(ms), lastError: null, connected: true },
+      : { sent: r.sent + 1, lastSendMs: Math.round(ms), lastError: null },
   );
 }
 
@@ -90,9 +90,8 @@ export function recordDelivery(url: string): void {
   useConnectionStats.setState({ last: { url: norm(url), at } });
 }
 
-export function recordConnections(status: Map<string, boolean>, relays: string[]): void {
-  for (const url of relays)
-    update(url, () => ({ connected: !!status.get(norm(url)) || !!status.get(norm(url) + "/") }));
+export function recordConnected(url: string, connected: boolean): void {
+  update(url, () => ({ connected }));
 }
 
 /** Forget relays that aren't in use any more (e.g. after re-pairing). */
