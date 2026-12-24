@@ -15,9 +15,12 @@ import type { NostrSigner } from "@formstr/core";
  */
 export type PrivacyMode = "nip44" | "nip59";
 
+/** The two things the transport needs from the network. {@link RelayLinks} is the one to use. */
+export type TransportRuntime = Pick<NostrRuntimeContract, "subscribe" | "publish">;
+
 export interface TransportOptions {
   /** All network I/O flows through this — the universality seam. */
-  runtime: NostrRuntimeContract;
+  runtime: TransportRuntime;
   /** Our own identity; signs outgoing wire events. */
   signer: NostrSigner;
   /** Relays to publish to / subscribe on. */

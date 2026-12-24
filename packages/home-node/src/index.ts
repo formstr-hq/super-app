@@ -22,6 +22,7 @@ import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
 import { trashClaudeTranscript } from "./transcripts.js";
+import { watchWake } from "./wake.js";
 
 /**
  * A relay refusing a connection or dropping one must never take the home node
@@ -70,8 +71,12 @@ function main(): void {
     (cmd) => cfg.exposed.some((h) => cmd.includes(h.command)) || cmd.includes("karm-claude"),
   );
   const signer = new LocalSigner(cfg.secretKey);
-  const { runtime, relayStatus } = createNodeRuntime();
   const myPubkey = getPublicKey(cfg.secretKey);
+  const runtime = createNodeRuntime({ signer, myPubkey, privacy: cfg.privacy });
+  const stopWatching = watchWake((why) => {
+    console.log(why === "sleep" ? "woke up: checking relays" : "network changed: checking relays");
+    runtime.wake();
+  });
   const state = new HomeNodeState();
 
   // Our own relay first: devices that can reach this machine use it, the rest
@@ -168,7 +173,7 @@ function main(): void {
     cfg,
     state,
     myPubkey,
-    relayStatus,
+    relayStatus: () => runtime.status(),
     busy: () => hub.live().some((s) => s.busy || s.waiting),
     mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
@@ -181,6 +186,7 @@ function main(): void {
     console.log("\nshutting down…");
     admin.close();
     stopPairing();
+    stopWatching();
     localRelay?.close();
     hub.stop();
     void listener.close().finally(() => process.exit(0));

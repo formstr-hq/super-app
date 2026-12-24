@@ -11,7 +11,17 @@
 // onConnection handler.
 
 export { connect, listen } from "./transport";
-export type { TransportOptions, NostrDuplex, Listener, Allowlist, PrivacyMode } from "./types";
+export type {
+  TransportOptions,
+  TransportRuntime,
+  NostrDuplex,
+  Listener,
+  Allowlist,
+  PrivacyMode,
+} from "./types";
+export { RelayLinks, isClockRefusal, relayKey } from "./relayLinks";
+export type { RelayLinkStatus, RelayLinksOptions } from "./relayLinks";
+export { WIRE_KIND_NIP44, WIRE_KIND_NIP59 } from "./constants";
 export { FrameType } from "./frame";
 export type { Frame } from "./frame";
 export {

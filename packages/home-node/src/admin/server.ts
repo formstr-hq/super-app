@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 
+import type { RelayLinkStatus } from "@formstr/nostr-transport";
 import { nip19 } from "nostr-tools";
 
 import { MCP_PATH } from "../boardTools.js";
@@ -22,8 +23,8 @@ export interface AdminDeps {
   cfg: ResolvedConfig;
   state: HomeNodeState;
   myPubkey: string;
-  /** Live relay connection status, e.g. from NostrRuntime.pool.listConnectionStatus(). */
-  relayStatus: () => Record<string, boolean>;
+  /** Each relay in use, by url without a trailing slash (RelayLinks.status()). */
+  relayStatus: () => Record<string, RelayLinkStatus>;
   /** An agent is working, or waiting for an answer: not a moment to restart the app. */
   busy?: () => boolean;
   /** The board tools, for agents on this computer. They have tokens of their own. */
