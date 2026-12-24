@@ -43,6 +43,8 @@ export interface Project {
   folderLabel?: string;
   /** The file agents read first, relative to the folder. */
   context?: string;
+  /** Where docs are kept: published on Formstr Pages, or (unset) only on this computer. */
+  docs?: "pages";
   /** Conversations someone chose to keep with the project. */
   conversations: KeptConversation[];
   createdAt: string;
@@ -104,6 +106,12 @@ export class ProjectStore {
       if (key === "name") next.name = value;
       else if (value) next[key] = value;
       else delete next[key];
+    }
+    if (input.docs !== undefined) {
+      if (input.docs !== "pages" && input.docs !== "computer")
+        throw new Error("Docs can be kept on this computer or on Formstr Pages.");
+      if (input.docs === "pages") next.docs = "pages";
+      else delete next.docs;
     }
     if (!next.name) throw new Error("Give the project a name.");
     if (next.folder && next.folder !== existing?.folder) next.folder = checkFolder(next.folder);

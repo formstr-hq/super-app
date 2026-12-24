@@ -30,20 +30,27 @@ if (!bunTarget) throw new Error(`no bun target for ${triple}`);
 const ext = triple.includes("windows") ? ".exe" : "";
 const binaries = resolve(pkg, "../app/src-tauri/binaries");
 mkdirSync(binaries, { recursive: true });
-const compile = (entry, name, cwd) => {
+const compile = (entry, name, cwd, flags = []) => {
   const out = resolve(binaries, `${name}-${triple}${ext}`);
-  execFileSync("bun", ["build", "--compile", `--target=${bunTarget}`, entry, "--outfile", out], {
-    cwd,
-    stdio: "inherit",
-  });
+  execFileSync(
+    "bun",
+    ["build", "--compile", `--target=${bunTarget}`, entry, "--outfile", out, ...flags],
+    {
+      cwd,
+      stdio: "inherit",
+    },
+  );
   console.log(`sidecar: ${out}`);
 };
 
-// The home node.
-compile("dist/index.js", "karm-home-node", pkg);
+// The home node, with the Pages tools inside (src/pagesTools.ts). They never
+// load the native keychain library, so it's left out.
+compile("dist/index.js", "karm-home-node", pkg, ["--external", "@napi-rs/keyring"]);
 
 // Claude Code, via Zed's ACP adapter, compiled the way it is designed to be
 // (it embeds Claude Code's CLI). The home node runs it as "Claude Code
 // (included)"; see bundledClaude() in src/harnesses.ts.
-const adapter = dirname(createRequire(import.meta.url).resolve("@zed-industries/claude-agent-acp/package.json"));
+const adapter = dirname(
+  createRequire(import.meta.url).resolve("@zed-industries/claude-agent-acp/package.json"),
+);
 compile("dist/index.js", "karm-claude", adapter);
