@@ -10,11 +10,18 @@ import {
 } from "@mui/material";
 import { useState } from "react";
 
+import { formatNpub } from "../lib/npub";
+
+import { AccountName, useAccountName, useComputerAccounts } from "./accounts";
 import { useAgentStore } from "./agentStore";
 import { notSaved } from "./projectParts";
 import { saveProject, type Project } from "./projects";
 
-/** Create a project, or change its name, goal, folder, context file and where docs are kept. */
+/** A name worth recording: not the short key shown when there isn't one. */
+const nameToKeep = (pubkey: string, name: string) =>
+  name === formatNpub(pubkey) ? undefined : name;
+
+/** Create a project, or change its name, goal, folder, context file and where docs are kept and your account in it. */
 export function ProjectDialog({
   project,
   onClose,
@@ -30,6 +37,11 @@ export function ProjectDialog({
   const [folder, setFolder] = useState(project?.folderLabel ?? project?.folder ?? "");
   const [context, setContext] = useState(project?.context ?? "");
   const [docs, setDocs] = useState<"computer" | "pages">(project?.docs ?? "computer");
+  const [account, setAccount] = useState(project?.account?.pubkey ?? "");
+  const accounts = useComputerAccounts();
+  const kept = project?.account?.pubkey === account ? project?.account : undefined;
+  const accountName = useAccountName(account ? (kept ?? { pubkey: account }) : undefined);
+  const removed = !!account && !!accounts && !accounts.includes(account);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
@@ -45,6 +57,10 @@ export function ProjectDialog({
         folder,
         context: folder.trim() ? context : "",
         docs,
+        // Left out unless it can be chosen here, so an older Karm isn't confused.
+        ...(accounts && {
+          account: account ? { pubkey: account, name: nameToKeep(account, accountName) } : null,
+        }),
       });
       onClose();
       onSaved?.(saved);
@@ -107,6 +123,29 @@ export function ProjectDialog({
             <MenuItem value="computer">This computer</MenuItem>
             <MenuItem value="pages">Formstr Pages</MenuItem>
           </TextField>
+          {accounts && (accounts.length > 0 || account) && (
+            <TextField
+              select
+              label="Your account in this project"
+              value={account}
+              onChange={(e) => setAccount(e.target.value)}
+              slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
+              helperText={
+                removed
+                  ? "This account was removed from the computer, so work here isn't recorded as it. Choose another, or add it again under Devices."
+                  : account
+                    ? "Cards, comments and agents' work from this computer are recorded as this account, whichever one you're signed in with."
+                    : "Only needed for projects you share. Accounts are added under Devices on the computer."
+              }
+            >
+              <MenuItem value="">None</MenuItem>
+              {[...new Set(account ? [...accounts, account] : accounts)].map((pubkey) => (
+                <MenuItem key={pubkey} value={pubkey}>
+                  <AccountName account={pubkey === kept?.pubkey ? kept : { pubkey }} />
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
           {problem && (
             <Typography role="alert" sx={{ color: "error.main", fontSize: 14 }}>
               {problem}

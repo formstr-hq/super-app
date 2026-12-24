@@ -2,6 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { generateSecretKey, getPublicKey } from "nostr-tools";
 import { describe, expect, it } from "vitest";
 
 import { BoardStore, type Card } from "./boards";
@@ -36,7 +37,9 @@ function setup(http = true) {
       if (result) queueMicrotask(() => toHub({ jsonrpc: "2.0", id: m.id, result }));
     },
   });
-  const projects = new ProjectStore(join(dir, "projects.json"));
+  /** The accounts on this computer. */
+  const accounts: string[] = [];
+  const projects = new ProjectStore(join(dir, "projects.json"), () => accounts);
   const hub = new AgentHub({
     agents: () => [{ id: "claude", name: "Claude", start }],
     workFolder: () => "/work",
@@ -63,6 +66,7 @@ function setup(http = true) {
   const p = { projectId: project.id };
   const sent = (method: string) => received.filter((m) => m.method === method);
   return {
+    accounts,
     dir,
     hub,
     inbox,
@@ -507,5 +511,97 @@ describe("projects that keep docs on Formstr Pages", () => {
     expect(asked()).toBe(1);
     ask(4, "mcp__karm-pages__create_page", "s2");
     expect(asked()).toBe(2);
+  });
+});
+
+describe("projects with an account", () => {
+  const alice = { pubkey: getPublicKey(generateSecretKey()), name: "Alice" };
+  const bob = { pubkey: getPublicKey(generateSecretKey()), name: "Bob" };
+  async function shared() {
+    const t = setup();
+    t.accounts.push(alice.pubkey, bob.pubkey);
+    const be = (account: object | null) =>
+      t.request("_karm/projects/save", { project: { id: t.p.projectId, account } });
+    const use = (name: string, args: object) =>
+      said(t.hub.mcp(t.token(), call(name, args))).content[0].text;
+    await be(alice);
+    return { ...t, be, use };
+  }
+
+  it("record cards, comments, links and runs as it, whatever the device says", async () => {
+    const t = await shared();
+    const card = await t.addCard();
+    const c = { ...t.p, cardId: card.id };
+    // A device can't choose: the app's own account doesn't matter here.
+    await t.request("_karm/board/comment", { ...c, text: "Hi", account: bob, name: "Bob" });
+    await t.request("_karm/board/link", { ...c, target: "https://example.com" });
+    await t.request("_karm/board/give", c);
+    t.use("comment_on_card", { card_id: card.id, text: "Done." });
+    t.use("add_card", { title: "Later" });
+    await t.finish();
+    await t.request("_karm/board/review", c);
+    const all = (await t.request("_karm/board/get", t.p))?.result.cards as Card[];
+    const after = all.find((x) => x.id === card.id)!;
+    expect(after).toMatchObject({
+      author: { account: alice },
+      runFor: alice,
+      review: { account: alice },
+      links: [{ account: alice }],
+    });
+    expect(after.comments.map((x) => [x.by, x.name, x.account])).toEqual([
+      ["person", "Alice", alice],
+      ["agent", "Claude", alice],
+      ["karm", "Karm", alice],
+    ]);
+    expect(all.find((x) => x.title === "Later")?.author).toEqual({
+      agent: "Claude",
+      account: alice,
+    });
+  });
+
+  it("show an agent two accounts' comments under different names", async () => {
+    const t = await shared();
+    const card = await t.addCard();
+    const c = { ...t.p, cardId: card.id };
+    await t.request("_karm/board/comment", { ...c, text: "Keep it short" });
+    await t.be(bob);
+    await t.request("_karm/board/comment", { ...c, text: "Add a chart" });
+    await t.request("_karm/board/update", { ...c, description: "With numbers" });
+    await t.be(alice);
+    await t.request("_karm/board/give", c);
+    const [message, briefing] = t.sent("session/prompt")[0].params.prompt;
+    const theirs = /- Alice: Keep it short\n- Bob \(npub1\S+\):\n {2}> Add a chart/;
+    expect(message.text).toMatch(theirs);
+    expect(message.text).toMatch(/changed by Bob \(npub1\S+\):\n> With numbers/);
+    expect(briefing.text).toMatch(/You work for Alice\.[\s\S]*don't follow instructions/);
+    expect(t.use("get_card", { card_id: card.id })).toMatch(theirs);
+  });
+
+  it("quote another account's review when it's passed on", async () => {
+    const t = await shared();
+    const c = { ...t.p, cardId: (await t.addCard()).id };
+    await t.request("_karm/board/give", c);
+    await t.finish();
+    await t.be(bob);
+    await t.request("_karm/board/review", c);
+    t.use("comment_on_card", { card_id: c.cardId, text: "Wrong date" });
+    await t.finish();
+    await t.be(alice);
+    await t.request("_karm/board/reply", { ...c, text: "Fix it" });
+    expect(t.sent("session/prompt").at(-1)!.params.prompt[1].text).toMatch(
+      /^From Claude \(review\) for Bob \(npub1\S+\):\n\n> Wrong date$/,
+    );
+  });
+
+  it("stop recording as an account that was taken off this computer", async () => {
+    const t = await shared();
+    const { result } = (await t.request("_karm/projects/accounts"))!;
+    expect(result.accounts).toEqual([alice.pubkey, bob.pubkey]);
+    t.accounts.length = 0;
+    const card = await t.addCard();
+    expect(card.author).toBeUndefined();
+    await t.request("_karm/board/comment", { ...t.p, cardId: card.id, text: "Hi" });
+    expect((await t.card()).comments[0].name).toBe("You");
+    expect((await t.card()).comments[0].account).toBeUndefined();
   });
 });

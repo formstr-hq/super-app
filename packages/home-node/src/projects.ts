@@ -20,6 +20,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { cleanName, type Account } from "./authors.js";
+import { decodePublicKey } from "./config.js";
 import { fileVersion } from "./docs.js";
 
 export interface KeptConversation {
@@ -45,6 +47,11 @@ export interface Project {
   context?: string;
   /** Where docs are kept: published on Formstr Pages, or (unset) only on this computer. */
   docs?: "pages";
+  /**
+   * The account everything done here from this computer is recorded as. One of
+   * this computer's accounts; none for a project of your own.
+   */
+  account?: Account;
   /** Conversations someone chose to keep with the project. */
   conversations: KeptConversation[];
   createdAt: string;
@@ -76,7 +83,11 @@ const labelled = (p: Project): Project => {
 export class ProjectStore {
   private projects: Project[] = [];
 
-  constructor(private readonly file: string) {
+  constructor(
+    private readonly file: string,
+    /** The accounts on this computer, as hex public keys, right now. */
+    readonly accounts: () => string[] = () => [],
+  ) {
     if (!existsSync(file)) return;
     // An unreadable file stops here rather than being overwritten by the next save.
     const raw = JSON.parse(readFileSync(file, "utf8")) as { projects?: Project[] };
@@ -90,6 +101,15 @@ export class ProjectStore {
   /** One project; an error in plain words if it's gone. */
   find(id: unknown): Project {
     return this.get(id);
+  }
+
+  /**
+   * The account to record work in a project as. None once it's been taken off
+   * this computer: nothing more is recorded as it from here.
+   */
+  accountOf(id: unknown): Account | undefined {
+    const { account } = this.get(id);
+    return account && this.accounts().includes(account.pubkey) ? account : undefined;
   }
 
   /** Create a project (no id), or change the fields given (with an id). */
@@ -112,6 +132,10 @@ export class ProjectStore {
         throw new Error("Docs can be kept on this computer or on Formstr Pages.");
       if (input.docs === "pages") next.docs = "pages";
       else delete next.docs;
+    }
+    if (input.account !== undefined) {
+      if (input.account) next.account = this.chosenAccount(input.account, existing?.account);
+      else delete next.account;
     }
     if (!next.name) throw new Error("Give the project a name.");
     if (next.folder && next.folder !== existing?.folder) next.folder = checkFolder(next.folder);
@@ -197,6 +221,22 @@ export class ProjectStore {
     const found = this.projects.find((p) => p.id === id);
     if (!found) throw new Error("That project no longer exists.");
     return found;
+  }
+
+  /** `{ pubkey, name }` from a device. The name is the one its profile has there. */
+  private chosenAccount(input: unknown, current?: Account): Account {
+    const { pubkey, name } = input as { pubkey?: unknown; name?: unknown };
+    let hex: string;
+    try {
+      hex = decodePublicKey(String(pubkey ?? ""));
+    } catch {
+      throw new Error("That isn't an account.");
+    }
+    // One that was removed from this computer may stay, so other changes can be saved.
+    if (hex !== current?.pubkey && !this.accounts().includes(hex))
+      throw new Error("That account isn't on this computer. Add it under Devices first.");
+    const known = cleanName(name) ?? (hex === current?.pubkey ? current.name : undefined);
+    return known ? { pubkey: hex, name: known } : { pubkey: hex };
   }
 
   private setConversations(project: Project, conversations: KeptConversation[]): Project {

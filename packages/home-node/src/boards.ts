@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { Account, Author } from "./authors.js";
+
 export const COLUMNS = ["todo", "doing", "review", "done"] as const;
 export type ColumnId = (typeof COLUMNS)[number];
 
@@ -19,6 +21,8 @@ export interface CardLink {
   kind: "doc" | "web";
   target: string;
   title?: string;
+  /** Whose link it is, in a project with an account. */
+  account?: Account;
 }
 
 export interface CardComment {
@@ -26,6 +30,8 @@ export interface CardComment {
   /** Who wrote it. "karm" is the home node saying what happened. */
   by: "person" | "agent" | "karm";
   name: string;
+  /** The account it was written as; for an agent or Karm, the one it works for. */
+  account?: Account;
   text: string;
   at: string;
   /** Written while reviewing the card, in this conversation. */
@@ -38,16 +44,24 @@ export interface CardComment {
 export interface CardReview {
   agent: string;
   sessionId: string;
+  /** Who asked for it. */
+  account?: Account;
 }
 
 export interface Card {
   id: string;
   title: string;
   description: string;
+  /** Who added it. Not known for older cards, or a person in a project without an account. */
+  author?: Author;
+  /** Others who changed its title or description since. */
+  editors?: Author[];
   column: ColumnId;
   /** The agent it was given to, and the conversation it's working in. */
   agent?: string;
   sessionId?: string;
+  /** Who the agent works for on it: the account that gave it the card. */
+  runFor?: Account;
   review?: CardReview;
   /** Every conversation that has reviewed it: what they write on it are findings. */
   reviewedIn?: string[];
@@ -73,6 +87,7 @@ const MAX_COMMENTS = 200;
 const MAX_LINKS = 50;
 const MAX_REVIEWS = 50;
 const MAX_SESSIONS = 500;
+const MAX_EDITORS = 50;
 
 const now = () => new Date().toISOString();
 
@@ -85,6 +100,12 @@ function text(value: unknown, field: keyof typeof MAX): string {
 export function isColumn(value: unknown): value is ColumnId {
   return COLUMNS.includes(value as ColumnId);
 }
+
+const sameAuthor = (a: Author | undefined, b: Author) =>
+  a?.agent === b.agent && a?.account?.pubkey === b.account?.pubkey;
+
+/** Nothing to record: a person, in a project without an account. */
+const known = (author: Author) => !!author.agent || !!author.account;
 
 export class BoardStore {
   private readonly boards = new Map<string, BoardFile>();
@@ -111,7 +132,7 @@ export class BoardStore {
     return card;
   }
 
-  add(projectId: string, input: Record<string, unknown>): Card {
+  add(projectId: string, input: Record<string, unknown>, author: Author = {}): Card {
     const board = this.load(projectId);
     if (board.cards.length >= MAX_CARDS) throw new Error("This board is full. Delete some cards.");
     const title = text(input.title, "title");
@@ -121,6 +142,7 @@ export class BoardStore {
       id: randomUUID(),
       title,
       description: text(input.description, "description"),
+      ...(known(author) ? { author } : {}),
       column: (input.column as ColumnId | undefined) ?? "todo",
       links: [],
       comments: [],
@@ -131,7 +153,12 @@ export class BoardStore {
     return card;
   }
 
-  update(projectId: string, cardId: unknown, input: Record<string, unknown>): Card {
+  update(
+    projectId: string,
+    cardId: unknown,
+    input: Record<string, unknown>,
+    author: Author = {},
+  ): Card {
     const change: Partial<Card> = {};
     if (input.title !== undefined) {
       change.title = text(input.title, "title");
@@ -139,6 +166,18 @@ export class BoardStore {
     }
     if (input.description !== undefined)
       change.description = text(input.description, "description");
+    const card = this.card(projectId, cardId);
+    const { editors = [] } = card;
+    const rewritten =
+      (change.title ?? card.title) !== card.title ||
+      (change.description ?? card.description) !== card.description;
+    if (
+      rewritten &&
+      known(author) &&
+      !sameAuthor(card.author, author) &&
+      !editors.some((e) => sameAuthor(e, author))
+    )
+      change.editors = [...editors, author].slice(-MAX_EDITORS);
     return this.patch(projectId, cardId, change);
   }
 
@@ -163,12 +202,14 @@ export class BoardStore {
     by: CardComment["by"],
     name: string,
     body: unknown,
+    account?: Account,
     review?: string,
   ): Card {
     const said = text(body, "comment");
     if (!said) throw new Error("Write something first.");
     const card = this.card(projectId, cardId);
     const comment: CardComment = { id: randomUUID(), by, name, text: said, at: now() };
+    if (account) comment.account = account;
     if (review) comment.review = review;
     return this.patch(projectId, cardId, {
       comments: [...card.comments, comment].slice(-MAX_COMMENTS),
@@ -182,7 +223,10 @@ export class BoardStore {
     const title = text(link.title, "title") || undefined;
     const target = text(link.target, "target");
     return this.patch(projectId, cardId, {
-      links: [...card.links, { id: randomUUID(), kind: link.kind, target, title }],
+      links: [
+        ...card.links,
+        { id: randomUUID(), kind: link.kind, target, title, account: link.account },
+      ],
     });
   }
 
@@ -198,8 +242,14 @@ export class BoardStore {
   }
 
   /** Give a card to an agent, working in a conversation. */
-  assign(projectId: string, cardId: unknown, agent: string, sessionId: string): Card {
-    return this.patch(projectId, cardId, { agent, sessionId });
+  assign(
+    projectId: string,
+    cardId: unknown,
+    agent: string,
+    sessionId: string,
+    runFor?: Account,
+  ): Card {
+    return this.patch(projectId, cardId, { agent, sessionId, runFor });
   }
 
   /** Note who is reviewing a card. */

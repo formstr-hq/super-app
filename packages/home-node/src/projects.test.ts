@@ -104,4 +104,21 @@ describe("ProjectStore", () => {
     expect(() => store.save({ id, docs: "elsewhere" })).toThrow();
     expect(store.save({ id, docs: "computer" }).docs).toBeUndefined();
   });
+
+  it("records work as one of this computer's accounts, or none", () => {
+    const [mine, other] = ["a".repeat(64), "b".repeat(64)];
+    let here = [mine];
+    const store = new ProjectStore(file, () => here);
+    const { id } = store.save({ name: "Launch" });
+    expect(store.accountOf(id)).toBeUndefined();
+    expect(() => store.save({ id, account: { pubkey: other } })).toThrow(/isn't on this computer/);
+    expect(() => store.save({ id, account: { pubkey: "nsec1x" } })).toThrow(/isn't an account/);
+    store.save({ id, account: { pubkey: mine, name: "Al\nice" } });
+    expect(store.save({ id, status: "Going" }).account).toEqual({ pubkey: mine, name: "Al ice" });
+    // Removed from the computer: not used, but the project can still be changed.
+    here = [];
+    expect(store.accountOf(id)).toBeUndefined();
+    expect(store.save({ id, name: "L", account: { pubkey: mine } }).account?.name).toBe("Al ice");
+    expect(store.save({ id, account: null }).account).toBeUndefined();
+  });
 });

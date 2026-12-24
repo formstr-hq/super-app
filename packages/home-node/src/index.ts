@@ -139,7 +139,9 @@ function main(): void {
   };
   let projects: ProjectStore | undefined;
   try {
-    projects = new ProjectStore(join(dirname(cfg.path), "projects.json"));
+    projects = new ProjectStore(join(dirname(cfg.path), "projects.json"), () => [
+      ...(cfg.owners ?? []),
+    ]);
   } catch (e) {
     // Conversations still work; the file is left as it is to be repaired.
     console.error(`projects.json can't be read: ${(e as Error).message}`);

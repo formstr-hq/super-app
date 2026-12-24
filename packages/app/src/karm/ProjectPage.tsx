@@ -15,6 +15,7 @@ import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
@@ -234,6 +235,7 @@ export function ProjectPage() {
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
   const board = useBoard(id ?? "");
+  const accounts = useComputerAccounts();
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
     setParams({
@@ -345,6 +347,20 @@ export function ProjectPage() {
               sx={{ mt: 0.5, fontSize: 13, color: "text.secondary", wordBreak: "break-all" }}
             >
               {project.folderLabel ?? project.folder}
+            </Typography>
+          )}
+          {project.account && (
+            <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>
+              {accounts && !accounts.includes(project.account.pubkey) ? (
+                <>
+                  <AccountName account={project.account} /> was removed from the computer, so work
+                  here isn’t recorded as it. Edit the project to choose another.
+                </>
+              ) : (
+                <>
+                  Work from this computer is recorded as <AccountName account={project.account} />
+                </>
+              )}
             </Typography>
           )}
           <Button

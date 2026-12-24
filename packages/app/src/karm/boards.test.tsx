@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectionLost } from "../ai/acp/jsonrpc";
 
+vi.mock("../lib/profileCache", () => ({ useProfileName: () => "" }));
+
 import * as store from "./agentStore";
 import { withCardMoved, type ColumnId, type ProjectCard } from "./boards";
 import { ProjectBoard } from "./ProjectBoard";
@@ -142,6 +144,47 @@ describe("reviews on a card", () => {
         text: "Fix what the review found.",
       }),
     );
+  });
+});
+
+describe("who wrote what", () => {
+  it("names each account, and who agents work for", () => {
+    const [alice, bob] = ["a", "b"].map((c) => ({
+      pubkey: c.repeat(64),
+      name: c === "a" ? "Alice" : "Bob",
+    }));
+    const said = (id: string, by: "person" | "agent", name: string, account?: typeof alice) => ({
+      ...{ id, by, name, account, text: `text ${id}`, at: new Date().toISOString() },
+    });
+    store.useAgentStore.setState({ live: [], agents: [] });
+    render(
+      <MemoryRouter>
+        <ProjectCardDialog
+          project={{ id: "p", name: "P", conversations: [], createdAt: "", updatedAt: "" }}
+          card={card("one", "todo", {
+            author: { account: alice },
+            editors: [{ agent: "Codex", account: bob }],
+            comments: [
+              said("1", "person", "Alice", alice),
+              said("2", "person", "Bob", bob),
+              said("3", "agent", "Claude", bob),
+              said("4", "person", "You"),
+            ],
+          })}
+          onMove={vi.fn()}
+          onOpenDoc={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/^Added by/).textContent).toBe(
+      "Added by Alice · changed by Codex for Bob",
+    );
+    const by = (id: string) => screen.getByText(`text ${id}`).closest("div")!.parentElement!;
+    expect(by("1").textContent).toMatch(/Alice ·/);
+    expect(by("2").textContent).toMatch(/2Bob ·/);
+    expect(by("3").textContent).toMatch(/Claude for Bob ·/);
+    expect(by("4").textContent).toMatch(/You ·/);
   });
 });
 

@@ -14,9 +14,10 @@ import {
   useTheme,
 } from "@mui/material";
 import { FileText, Globe, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { AccountName, AuthorName } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import {
@@ -239,7 +240,17 @@ export function ProjectCardDialog({
               </MenuItem>
             ))}
           </Select>
-          {card.agent && <Typography sx={{ fontSize: 14 }}>{agentPlace ?? agentName}</Typography>}
+          {card.agent && (
+            <Typography sx={{ fontSize: 14 }}>
+              {agentPlace ?? agentName}
+              {card.runFor && (
+                <>
+                  {" for "}
+                  <AccountName account={card.runFor} />
+                </>
+              )}
+            </Typography>
+          )}
           <ActivityLabel activity={activity} />
           {card.sessionId && (
             <Button size="small" onClick={() => open(card.sessionId!, card.agent)}>
@@ -254,6 +265,21 @@ export function ProjectCardDialog({
             </Button>
           )}
         </Box>
+        {(card.author || !!card.editors?.length) && (
+          <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
+            {card.author && (
+              <>
+                Added by <AuthorName author={card.author} />
+              </>
+            )}
+            {card.editors?.map((e, i) => (
+              <Fragment key={i}>
+                {i > 0 ? ", " : card.author ? " · changed by " : "Changed by "}
+                <AuthorName author={e} />
+              </Fragment>
+            ))}
+          </Typography>
+        )}
         <Problem text={problem} />
 
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
@@ -356,7 +382,14 @@ export function ProjectCardDialog({
             <Box key={c.id} sx={{ py: 1, borderTop: 1, borderColor: "divider" }}>
               <Markdown text={c.text} />
               <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.25 }}>
-                {c.name} · {ago(c.at)}
+                {c.account ? (
+                  <AuthorName
+                    author={{ agent: c.by === "person" ? undefined : c.name, account: c.account }}
+                  />
+                ) : (
+                  c.name
+                )}{" "}
+                · {ago(c.at)}
               </Typography>
             </Box>
           ))}

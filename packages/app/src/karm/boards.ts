@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
+import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
 
 export type ColumnId = "todo" | "doing" | "review" | "done";
@@ -26,6 +27,8 @@ export interface CardComment {
   id: string;
   by: "person" | "agent" | "karm";
   name: string;
+  /** The account it was written as; for an agent or Karm, the one it works for. */
+  account?: Account;
   text: string;
   at: string;
   /** Written while reviewing the card, in this conversation. */
@@ -38,11 +41,17 @@ export interface ProjectCard {
   id: string;
   title: string;
   description: string;
+  /** Who added it, if known. */
+  author?: Author;
+  /** Others who changed its title or description since. */
+  editors?: Author[];
   column: ColumnId;
   agent?: string;
   sessionId?: string;
+  /** Who the agent works for on it. */
+  runFor?: Account;
   /** The latest review of it, by an agent in a conversation of its own. */
-  review?: { agent: string; sessionId: string };
+  review?: { agent: string; sessionId: string; account?: Account };
   links: CardLink[];
   comments: CardComment[];
   createdAt: string;
