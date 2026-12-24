@@ -191,6 +191,11 @@ Agent context (founder: "make it easy to manage, it might get out of hand"): one
 per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
 view of the pinned pages it starts from, and one session per project.
 
+Wording (founder, 24 Dec): any device can connect, not only phones, so the screens say "device". On a computer,
+`/pair` starts with pasting the link instead of the camera. Agents are shown with their computer ("Claude Code on
+studio-pc"). The app still remembers one computer at a time (`homeNodeLink.ts`): pairing with another replaces it, and
+the desktop app always goes back to its own.
+
 Away from home: verified 23 Dec through `relay.formstr.app` only (pair 3.5s, tunnel 4.7s, Claude
 answers ~18s; `NODE_RELAYS=… E2E_PHONE_RELAYS=… test:local`). It had rate-limited us on 22 Dec.
 Known gaps: no in-app Claude sign-in yet

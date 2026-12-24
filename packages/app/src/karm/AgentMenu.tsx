@@ -2,6 +2,7 @@ import { ListItemText, Menu, MenuItem, Typography } from "@mui/material";
 import { useState } from "react";
 
 import { useAgentStore, type AboutProject } from "./agentStore";
+import { savedHomeNode } from "./homeNodeLink";
 
 /**
  * Start a new conversation. With one agent on the computer it just starts;
@@ -25,6 +26,7 @@ export function useNewConversation() {
     }
   };
 
+  const computer = savedHomeNode()?.name;
   const element = (
     <Menu
       anchorEl={menu?.anchor}
@@ -47,7 +49,9 @@ export function useNewConversation() {
         >
           <ListItemText
             primary={a.name}
-            secondary={a.default ? "Default" : undefined}
+            secondary={[computer && `On ${computer}`, a.default && "Default"]
+              .filter(Boolean)
+              .join(" · ")}
             slotProps={{ primary: { sx: { fontSize: 14 } }, secondary: { sx: { fontSize: 12 } } }}
           />
         </MenuItem>
@@ -56,6 +60,14 @@ export function useNewConversation() {
   );
 
   return { start, element };
+}
+
+/** An agent and the computer it runs on, e.g. "Claude Code on studio-pc". */
+export function useAgentPlace(id: string | null | undefined): string | null {
+  const agents = useAgentStore((s) => s.agents);
+  const name = agents.find((a) => a.id === id)?.name;
+  const computer = savedHomeNode()?.name;
+  return name ? (computer ? `${name} on ${computer}` : name) : null;
 }
 
 /** The name of an agent by id, for labels. */

@@ -17,6 +17,7 @@ import { FileText, Globe, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import {
   COLUMNS,
@@ -148,6 +149,7 @@ export function ProjectCardDialog({
   const box = useRef<HTMLTextAreaElement>(null);
 
   const agentName = agents.find((a) => a.id === card.agent)?.name ?? "the agent";
+  const agentPlace = useAgentPlace(card.agent);
   const attempt = async (what: () => Promise<unknown>) => {
     setBusy(true);
     setProblem(null);
@@ -237,7 +239,7 @@ export function ProjectCardDialog({
               </MenuItem>
             ))}
           </Select>
-          {card.agent && <Typography sx={{ fontSize: 14 }}>{agentName}</Typography>}
+          {card.agent && <Typography sx={{ fontSize: 14 }}>{agentPlace ?? agentName}</Typography>}
           <ActivityLabel activity={activity} />
           {card.sessionId && (
             <Button size="small" onClick={() => open(card.sessionId!, card.agent)}>
