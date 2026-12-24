@@ -169,6 +169,7 @@ function main(): void {
     state,
     myPubkey,
     relayStatus,
+    busy: () => hub.live().some((s) => s.busy || s.waiting),
     mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
   });
