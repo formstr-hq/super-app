@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
 import { listen } from "@formstr/nostr-transport";
@@ -16,6 +16,7 @@ import { extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
+import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
@@ -146,6 +147,7 @@ function main(): void {
     projects,
     boards: new BoardStore(join(dirname(cfg.path), "boards")),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
+    pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
@@ -202,4 +204,5 @@ function main(): void {
   }
 }
 
-main();
+if (process.argv[2] === PAGES_COMMAND) void runPagesTools(process.argv[3]);
+else main();

@@ -4,6 +4,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  MenuItem,
   TextField,
   Typography,
 } from "@mui/material";
@@ -12,7 +13,7 @@ import { useState } from "react";
 import { useAgentStore } from "./agentStore";
 import { saveProject, type Project } from "./projects";
 
-/** Create a project, or change its name, goal, folder and context file. */
+/** Create a project, or change its name, goal, folder, context file and where docs are kept. */
 export function ProjectDialog({
   project,
   onClose,
@@ -27,6 +28,7 @@ export function ProjectDialog({
   const [goal, setGoal] = useState(project?.goal ?? "");
   const [folder, setFolder] = useState(project?.folderLabel ?? project?.folder ?? "");
   const [context, setContext] = useState(project?.context ?? "");
+  const [docs, setDocs] = useState<"computer" | "pages">(project?.docs ?? "computer");
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
@@ -41,6 +43,7 @@ export function ProjectDialog({
         goal,
         folder,
         context: folder.trim() ? context : "",
+        docs,
       });
       onClose();
       onSaved?.(saved);
@@ -89,6 +92,20 @@ export function ProjectDialog({
               onChange={(e) => setContext(e.target.value)}
             />
           )}
+          <TextField
+            select
+            label="Where docs are kept"
+            value={docs}
+            onChange={(e) => setDocs(e.target.value as "computer" | "pages")}
+            helperText={
+              docs === "pages"
+                ? "Agents can publish what they write as encrypted pages. Anyone with a page's link can read it, and a link can't be taken back."
+                : "Docs stay in the project's folder."
+            }
+          >
+            <MenuItem value="computer">This computer</MenuItem>
+            <MenuItem value="pages">Formstr Pages</MenuItem>
+          </TextField>
           {problem && (
             <Typography role="alert" sx={{ color: "error.main", fontSize: 14 }}>
               {problem}

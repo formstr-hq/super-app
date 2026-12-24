@@ -422,3 +422,26 @@ Step 1 of the connection plan: the computer used to stop listening on a relay af
 - Default agent host for newcomers: Formstr-hosted (easy) or home node (private)?
 - Rate-limit policy for kinds 20050/21059 on `relay.formstr.app`.
 - Name: Karm. Needs a trademark check before release.
+
+### Pages tools for agents (branch `feat/karm-pages-tools`, 24 Dec)
+
+A project can keep its docs on **Formstr Pages** (Edit project → "Where docs are kept"; `docs: "pages"` in
+`projects.json`, unset = this computer). Its conversations then get `@formstr/mcp` as the MCP server
+`karm-pages`: new, reopened, and started from a card or for a review.
+
+- **No Node or npx:** the MCP is compiled into the home node's own binary, run as
+  `karm-home-node pages-mcp <key file>` (`home-node/src/pagesTools.ts`). Its native keychain library is left
+  out; only stored accounts need it.
+- **Agent key** (`agentKey.ts`): `agent-key.json` beside the config, mode 600, made on first use. Never the
+  account's key or the node's. An unreadable file is an error, not a reason to make a new key: that one
+  couldn't update earlier pages.
+- **The key goes by file path, not in the server's env:** Claude Code puts its MCP config on a command line,
+  which `ps` shows to everyone on the computer.
+- **`BUN_BE_BUN=0` in the server's env matters:** the included Claude Code passes on `BUN_BE_BUN=1`, which
+  would turn our binary into plain Bun.
+- **Not named `formstr`:** someone may have that server themselves, signed in to their own account.
+- **Permissions:** `publish_page` and `read_page` go unasked in Claude Code. opencode allows all tools unless
+  set to ask; then it asks about a piece of code, which Karm doesn't answer for the person.
+- **Vendored build:** `home-node/vendor/` holds the MCP until npm has a version with `publish_page`.
+- **Test:** `build:sidecar`, then `tsx e2e-pages.mts <agent id> [model]` in `packages/home-node`. It gives a
+  real agent a card, publishes a small page to public relays and opens the link under another key.

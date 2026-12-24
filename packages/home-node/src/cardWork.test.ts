@@ -43,6 +43,7 @@ function setup(http = true) {
     projects,
     boards: new BoardStore(join(dir, "boards")),
     mcpUrl: "http://127.0.0.1:1/mcp",
+    pages: () => ({ name: "karm-pages", command: "karm", args: [], env: [] }),
   });
   const inbox: RpcMessage[] = [];
   const conn = hub.attach({
@@ -453,5 +454,58 @@ describe("cards worked on by agents", () => {
     } finally {
       process.env.HOME = home;
     }
+  });
+});
+
+describe("projects that keep docs on Formstr Pages", () => {
+  const names = (m: RpcMessage) =>
+    (m.params.mcpServers ?? []).map((s: { name: string }) => s.name) as string[];
+
+  it("get the Pages tools in every conversation: from a card, new and reopened", async () => {
+    const t = setup();
+    t.projects.save({ id: t.p.projectId, docs: "pages" });
+    const card = await t.addCard();
+    await t.request("_karm/board/give", { ...t.p, cardId: card.id });
+    const meta = { _meta: { karm: { project: t.p.projectId } } };
+    await t.request("session/new", { cwd: ".", mcpServers: [], ...meta });
+    await t.request("session/load", { sessionId: "s2", cwd: ".", mcpServers: [] });
+    for (const m of [...t.sent("session/new"), ...t.sent("session/load")])
+      expect(names(m)).toEqual(["karm", "karm-pages"]);
+    expect(t.sent("session/prompt")[0].params.prompt[1].text).toContain("publish_page");
+  });
+
+  it("get them even if the agent can't use the board", async () => {
+    const t = setup(false);
+    t.projects.save({ id: t.p.projectId, docs: "pages" });
+    const card = await t.addCard();
+    await t.request("_karm/board/give", { ...t.p, cardId: card.id });
+    expect(names(t.sent("session/new")[0])).toEqual(["karm-pages"]);
+  });
+
+  it("are the only ones that do, and only those tools go unasked", async () => {
+    const t = setup();
+    const ask = (id: number, title: string, sessionId = "s1") => {
+      const options = [{ kind: "allow_once", optionId: "yes" }];
+      const params = { sessionId, toolCall: { title, kind: "other" }, options };
+      t.say({ jsonrpc: "2.0", id, method: "session/request_permission", params });
+    };
+    const open = async () => {
+      const _meta = { karm: { project: t.p.projectId } };
+      await t.request("session/new", { cwd: ".", mcpServers: [], _meta });
+    };
+    const asked = () => t.inbox.filter((m) => m.method === "session/request_permission").length;
+
+    await open();
+    expect(names(t.sent("session/new")[0])).toEqual(["karm"]);
+    ask(1, "mcp__karm-pages__publish_page");
+    expect(asked()).toBe(1);
+
+    t.projects.save({ id: t.p.projectId, docs: "pages" });
+    await open();
+    ask(2, "mcp__karm-pages__publish_page", "s2");
+    ask(3, "mcp__karm-pages__read_page", "s2");
+    expect(asked()).toBe(1);
+    ask(4, "mcp__karm-pages__create_page", "s2");
+    expect(asked()).toBe(2);
   });
 });

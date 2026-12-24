@@ -94,4 +94,14 @@ describe("ProjectStore", () => {
     expect(() => new ProjectStore(file)).toThrow();
     expect(readFileSync(file, "utf8")).toBe("{ not json");
   });
+
+  it("keeps docs on this computer until someone chooses Pages", () => {
+    const store = new ProjectStore(join(mkdtempSync(join(tmpdir(), "karm-docs-")), "p.json"));
+    const { id, docs } = store.save({ name: "Launch" });
+    expect(docs).toBeUndefined();
+    expect(store.save({ id, docs: "pages" }).docs).toBe("pages");
+    expect(store.save({ id, name: "Launch 2" }).docs).toBe("pages");
+    expect(() => store.save({ id, docs: "elsewhere" })).toThrow();
+    expect(store.save({ id, docs: "computer" }).docs).toBeUndefined();
+  });
 });

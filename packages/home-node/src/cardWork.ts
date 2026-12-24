@@ -473,6 +473,14 @@ function notesFolder(p: Project): string {
   return "the project's folder";
 }
 
+/** For projects that keep their docs on Pages. */
+const publishing = (p: Project) =>
+  p.docs === "pages"
+    ? " This project keeps its docs on Formstr Pages: also publish that file with publish_page, then add " +
+      "the page's address to the card with link_to_card (a comment isn't enough). Never publish " +
+      "passwords, keys or people's personal data. If publishing fails, say so on the card."
+    : "";
+
 /** What the agent also needs to know. The tag keeps it out of the chat. */
 function briefing(p: Project, card: Card, part: string): string {
   return [
@@ -494,7 +502,7 @@ function cardBriefing(p: Project, card: Card): string {
     card,
     "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
       "comment on the card in a line or two and move it to review. Put longer findings in a " +
-      `markdown file in ${notesFolder(p)} and link it to the card.`,
+      `markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)}`,
   );
 }
 
@@ -510,7 +518,7 @@ function reviewBriefing(p: Project, card: Card): string {
       "board tools: when you finish, comment on the card with your verdict and what needs changing, most " +
       "important first, in a few lines; that comment is what gets passed on. If you don't have them, " +
       "end with that as your answer. Don't move the card. Put " +
-      `longer findings in a markdown file in ${notesFolder(p)} and link it to the card. Save any ` +
+      `longer findings in a markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)} Save any ` +
       "screenshots or recordings there too, and give their full paths in the comment.",
   );
 }
