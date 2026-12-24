@@ -24,6 +24,8 @@ export interface AdminDeps {
   myPubkey: string;
   /** Live relay connection status, e.g. from NostrRuntime.pool.listConnectionStatus(). */
   relayStatus: () => Record<string, boolean>;
+  /** An agent is working, or waiting for an answer: not a moment to restart the app. */
+  busy?: () => boolean;
   /** The board tools, for agents on this computer. They have tokens of their own. */
   mcp?: (token: string, msg: object) => object | null | undefined;
   /** Extra routes (e.g. pairing), tried before the built-in ones. Return true if handled. */
@@ -59,6 +61,7 @@ function buildStatus(deps: AdminDeps) {
       configPath: cfg.path,
     },
     relayStatus: relayStatus(),
+    busy: deps.busy?.() ?? false,
     whitelist: cfg.raw.whitelist,
     devices: cfg.raw.whitelist.map((npub) => ({ npub, ...cfg.raw.devices?.[npub] })),
     sessions: state.snapshot().sessions,

@@ -35,6 +35,8 @@ export interface NodeStatus {
     }>;
     configPath?: string;
   };
+  /** An agent is working, or waiting for an answer. */
+  busy?: boolean;
   devices: Array<{ npub: string; name?: string; platform?: string; addedAt?: string }>;
   sessions: Array<{ id: string; status: string; peerNpub: string }>;
 }

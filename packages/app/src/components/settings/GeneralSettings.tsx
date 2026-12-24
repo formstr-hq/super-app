@@ -1,32 +1,10 @@
 import { Box, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { LayoutGrid, List, Moon, Sun } from "lucide-react";
-import type { ReactNode } from "react";
 
 import { useSettingsStore } from "../../stores/settingsStore";
 
-function Row({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
-  return (
-    <Box
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 2,
-        py: 1.5,
-      }}
-    >
-      <Box>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-          {title}
-        </Typography>
-        <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          {hint}
-        </Typography>
-      </Box>
-      {children}
-    </Box>
-  );
-}
+import { Row } from "./Row";
+import { UpdateSettings } from "./UpdateSettings";
 
 export function GeneralSettings() {
   const { themeMode, toggleTheme, formsView, setFormsView } = useSettingsStore();
@@ -72,6 +50,8 @@ export function GeneralSettings() {
             </ToggleButton>
           </ToggleButtonGroup>
         </Row>
+
+        <UpdateSettings />
       </Box>
     </Box>
   );

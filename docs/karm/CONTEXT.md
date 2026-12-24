@@ -352,6 +352,35 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   board as Formstr Kanban and docs as Pages (SDK `CardLink`s join cards to cards, not to docs, so doc
   links need `attachments` or a new field), one-click `AGENTS.md`, a "Needs you" tab.
 
+### Updates (branch `feat/karm-updates`, 23 Dec)
+
+Founder: the app finds, downloads and installs updates by itself; on by default, can be turned off
+(Settings → General → Update automatically).
+
+- **Who decides, who does**: `packages/app/src/karm/updates.ts` decides when (at launch, then every 4
+  hours); `src-tauri/src/updates.rs` and Android's `KarmUpdaterPlugin.java` do the work. On the web there's
+  nothing to update.
+- **Desktop** restarts by itself only after 5 minutes without input in Karm, with nothing half-typed, and no agent
+  working or waiting for an answer (`busy` in the home node's `/api/status`; if the node can't say, it waits).
+  Otherwise a line at the top offers "Restart now". AppImage and macOS files are replaced as soon as they're
+  downloaded, so quitting also finishes the update. `.deb`, `.rpm` and `.msi` ask for a password, so those only
+  install when the person presses Update.
+- **Turned off**, nothing is checked, downloaded or replaced by itself. "Check now" only looks; Update installs.
+- **Android** installs 5 s after you leave the app. The first update asks (allow installs from Karm, confirm);
+  after that Android 12+ doesn't. Google Play Protect may still ask about a build it hasn't seen.
+- **Versions**: CI sets `major.minor.<run number>` (0.1.17), Android's version code is the run number. Release
+  tags are `karm-v0.1.17`.
+- **Feed**: small JSON files on the fixed release `karm-updates`, one per platform and installer
+  (`scripts/update-feed.mjs`), so a platform that didn't build keeps its last version. A release now goes out with
+  whatever built: it used to need every platform, and GitHub often had no macOS runner.
+- **Only published builds update** (`KARM_UPDATES`, main only). `tauri dev` and branch builds never replace
+  themselves.
+- **Keys**: desktop updates are signed (`TAURI_SIGNING_PRIVATE_KEY`, from `~/.config/karm/karm-updater.key`;
+  public half in `tauri.conf.json`); Android needs `ANDROID_DEBUG_KEYSTORE_BASE64`. Without these secrets builds
+  still work but don't update. **Back both files up**: if one is lost, everyone has to reinstall by hand.
+- Builds from before this can't update: install once more by hand. On Android, uninstall first (and pair again),
+  because old APKs were signed with throwaway keys.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses

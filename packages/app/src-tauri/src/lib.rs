@@ -1,3 +1,6 @@
+#[cfg(desktop)]
+mod updates;
+
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -29,6 +32,8 @@ struct HomeNode {
   /** Set when the app is quitting, so the node isn't restarted. */
   exiting: AtomicBool,
   restarts: AtomicU32,
+  /** Whether the node's process is alive right now. */
+  running: AtomicBool,
 }
 
 /// Give up restarting a home node that keeps dying, rather than spin.
@@ -60,14 +65,27 @@ fn home_node_info(app: tauri::AppHandle) -> Option<HomeNodeInfo> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
+  let builder = tauri::Builder::default();
+  #[cfg(desktop)]
+  let builder = builder
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .manage(updates::Updates::default())
+    .invoke_handler(tauri::generate_handler![
+      home_node_info,
+      updates::update_info,
+      updates::update_check,
+      updates::update_prepare,
+      updates::update_apply
+    ]);
+  #[cfg(not(desktop))]
+  let builder = builder.invoke_handler(tauri::generate_handler![home_node_info]);
+  builder
     .plugin(tauri_plugin_shell::init())
     .plugin(
       tauri_plugin_log::Builder::default()
         .level(log::LevelFilter::Info)
         .build(),
     )
-    .invoke_handler(tauri::generate_handler![home_node_info])
     .setup(|app| {
       #[cfg(desktop)]
       if let Err(err) = start_home_node(app.handle()) {
@@ -107,6 +125,7 @@ fn start_home_node(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Err
     },
     exiting: AtomicBool::new(false),
     restarts: AtomicU32::new(0),
+    running: AtomicBool::new(false),
   });
   spawn_home_node(app.clone())
 }
@@ -133,6 +152,7 @@ fn spawn_home_node(app: tauri::AppHandle) -> Result<(), Box<dyn std::error::Erro
     log::warn!("bundled Claude Code (karm-claude) not found next to the app");
   }
   let (mut events, child) = command.spawn()?;
+  state.running.store(true, Ordering::SeqCst);
   *state.child.lock().unwrap() = Some(child);
 
   tauri::async_runtime::spawn(async move {
@@ -147,6 +167,7 @@ fn spawn_home_node(app: tauri::AppHandle) -> Result<(), Box<dyn std::error::Erro
         CommandEvent::Terminated(status) => {
           log::warn!("home-node exited with {:?}", status.code);
           let state = app.state::<HomeNode>();
+          state.running.store(false, Ordering::SeqCst);
           if state.exiting.load(Ordering::SeqCst) {
             break;
           }
@@ -166,4 +187,38 @@ fn spawn_home_node(app: tauri::AppHandle) -> Result<(), Box<dyn std::error::Erro
     }
   });
   Ok(())
+}
+
+/// Stop the home node and its agents and wait for them to go, so an installer can
+/// replace their files. Closing the node's input asks it to stop by itself,
+/// which also stops the agents it started; it's killed if that takes too long.
+#[cfg(desktop)]
+async fn stop_home_node(app: &tauri::AppHandle) {
+  let Some(state) = app.try_state::<HomeNode>() else { return };
+  state.exiting.store(true, Ordering::SeqCst);
+  let Some(child) = state.child.lock().unwrap().take() else { return };
+  let pid = child.pid().to_string();
+  drop(child);
+  for _ in 0..50 {
+    if !state.running.load(Ordering::SeqCst) {
+      return;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+  }
+  log::warn!("home-node did not stop by itself; killing it");
+  let _ = if cfg!(windows) {
+    std::process::Command::new("taskkill").args(["/PID", &pid, "/T", "/F"]).status()
+  } else {
+    std::process::Command::new("kill").args(["-9", &pid]).status()
+  };
+}
+
+/// Bring the home node back after `stop_home_node`, when the update wasn't installed.
+#[cfg(desktop)]
+fn resume_home_node(app: &tauri::AppHandle) {
+  let Some(state) = app.try_state::<HomeNode>() else { return };
+  state.exiting.store(false, Ordering::SeqCst);
+  if let Err(err) = spawn_home_node(app.clone()) {
+    log::error!("could not restart the home node: {err}");
+  }
 }

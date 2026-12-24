@@ -6,8 +6,17 @@ name: Build apps
 #   branch and which platforms;
 # - on a pull request, by adding a label: `build-apps` (everything),
 #   `build-desktop` or `build-android`.
-# Builds are unsigned and uploaded as workflow artifacts. On main, once every
-# platform has built, they are also published as a GitHub pre-release.
+# Builds are uploaded as workflow artifacts. On main, the platforms that built
+# are also published as a GitHub pre-release, and installed apps update
+# themselves to it. That needs two repository secrets (without them, builds
+# still work but don't update themselves):
+# - TAURI_SIGNING_PRIVATE_KEY: signs desktop updates; its public half is in
+#   tauri.conf.json. Losing it means people must reinstall by hand.
+#     gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.config/karm/karm-updater.key
+# - ANDROID_DEBUG_KEYSTORE_BASE64: see the android job.
+#
+# Every build has its own version: major.minor from tauri.conf.json, then the
+# run number (0.1.17). No code signing for macOS or Windows yet.
 
 on:
   push:
@@ -28,6 +37,11 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # Only what's published from main updates itself, so a branch build someone
+  # is testing isn't replaced by main.
+  PUBLISHED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   desktop:
@@ -55,6 +69,9 @@ jobs:
             os: macos-latest
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
     defaults:
       run:
         shell: bash
@@ -94,7 +111,26 @@ jobs:
       # home-node sidecar for this target.
       - name: Build
         working-directory: packages/app
-        run: pnpm tauri build --target ${{ matrix.target }}
+        run: |
+          updates=false
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            updates=true
+            if [ "$PUBLISHED" = true ]; then export KARM_UPDATES=1; fi
+          fi
+          jq --arg run "${{ github.run_number }}" --argjson updates $updates \
+            '{version: (.version | sub("[0-9]+$"; $run)), bundle: {createUpdaterArtifacts: $updates}}' \
+            src-tauri/tauri.conf.json > "$RUNNER_TEMP/build.json"
+          cat "$RUNNER_TEMP/build.json"
+          pnpm tauri build --target ${{ matrix.target }} --config "$RUNNER_TEMP/build.json"
+
+      # Both Macs' update files are called Karm.app.tar.gz; name them like the rest.
+      - name: Name the macOS update
+        if: runner.os == 'macOS' && env.TAURI_SIGNING_PRIVATE_KEY != ''
+        working-directory: packages/app/src-tauri/target/${{ matrix.target }}/release/bundle
+        run: |
+          name=$(basename dmg/*.dmg .dmg)
+          mv macos/Karm.app.tar.gz "macos/$name.app.tar.gz"
+          mv macos/Karm.app.tar.gz.sig "macos/$name.app.tar.gz.sig"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -107,13 +143,15 @@ jobs:
             packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/msi/*.msi
             packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+            packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/*/*.sig
 
   android:
     name: Android
     env:
-      # Optional: one debug signing key for every build, so a new APK installs
-      # over the previous one (otherwise each runner makes its own key and
-      # Android refuses the update). Set with:
+      # One debug signing key for every build, so a new APK installs over the
+      # previous one (otherwise each runner makes its own key and Android refuses
+      # the update). Without it, the app doesn't update itself. Set with:
       #   gh secret set ANDROID_DEBUG_KEYSTORE_BASE64 < <(base64 -w0 karm-debug.keystore)
       ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
     if: >-
@@ -156,17 +194,22 @@ jobs:
         if: env.ANDROID_DEBUG_KEYSTORE_BASE64 != ''
         run: mkdir -p ~/.android && echo "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
 
+      - name: Version
+        run: echo "KARM_VERSION=$(jq -r --arg run "${{ github.run_number }}" '.version | sub("[0-9]+$"; $run)' packages/app/src-tauri/tauri.conf.json)" >> "$GITHUB_ENV"
+
       - name: Build debug APK
         working-directory: packages/app/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          updates=false
+          if [ "$PUBLISHED" = true ] && [ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" ]; then updates=true; fi
+          ./gradlew assembleDebug -PkarmUpdates=$updates \
+            -PkarmVersionCode="${{ github.run_number }}" -PkarmVersionName="$KARM_VERSION"
 
       - name: Name the APK
         run: |
-          version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
           mkdir -p apk
-          cp packages/app/android/app/build/outputs/apk/debug/app-debug.apk "apk/Karm_${version}_android-debug.apk"
+          cp packages/app/android/app/build/outputs/apk/debug/app-debug.apk "apk/Karm_${KARM_VERSION}_android-debug.apk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -176,8 +219,10 @@ jobs:
 
   release:
     name: Release
-    # Only for pushes to main, and only if every platform built.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Only for pushes to main, with every platform that built: GitHub's macOS
+    # runners often aren't available, and that shouldn't hold back the others.
+    # (With nothing built, publishing fails.)
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -194,16 +239,20 @@ jobs:
       - name: Publish pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          ANDROID_UPDATES: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' && '1' || '' }}
         run: |
-          version=$(jq -r .version packages/app/src-tauri/tauri.conf.json)
-          tag="karm-v${version}-build.${{ github.run_number }}"
+          version=$(jq -r --arg run "${{ github.run_number }}" '.version | sub("[0-9]+$"; $run)' packages/app/src-tauri/tauri.conf.json)
+          tag="karm-v${version}"
           short=$(git rev-parse --short HEAD)
           # Desktop builds arrive in sub-folders (deb/, dmg/, msi/, …): upload
           # every file, not the folders.
-          mapfile -t files < <(find release -type f | sort)
+          mapfile -t files < <(find release -type f ! -name '*.sig' | sort)
+          [ ${#files[@]} -gt 0 ] || { echo "::error::No platform built"; exit 1; }
           printf '%s\n' "${files[@]}"
           cat > notes.md <<NOTES
-          Karm ${version}, build ${{ github.run_number }}, from \`main\` at ${short}.
+          Karm ${version}, from \`main\` at ${short}. If you already have Karm, it
+          updates itself (Settings → General). A platform missing below didn't build
+          this time.
 
           **These builds are unsigned.** macOS will say the app can't be checked
           (right-click → Open, or System Settings → Privacy & Security → Open
@@ -217,10 +266,25 @@ jobs:
           | macOS Intel | \`_x64.dmg\` |
           | Android | \`_android-debug.apk\` (debug build) |
 
+          \`.app.tar.gz\` files are for the app's own updates.
+
           The desktop app includes the home node, which starts with the app.
           NOTES
           gh release create "$tag" "${files[@]}" \
             --target "${{ github.sha }}" \
-            --title "Karm ${version} (build ${{ github.run_number }})" \
+            --title "Karm ${version}" \
             --notes-file notes.md \
             --prerelease
+
+          # Tell installed apps, now that the files are there. The feed lives at a
+          # fixed address: the assets of the `karm-updates` release.
+          node scripts/update-feed.mjs release "$version" "$tag" feed
+          mapfile -t feed < <(find feed -name '*.json' | sort)
+          if [ ${#feed[@]} -eq 0 ]; then
+            echo "::warning::Installed apps won't see this version: no update signing secrets are set."
+            exit 0
+          fi
+          gh release view karm-updates >/dev/null 2>&1 || gh release create karm-updates \
+            --target "${{ github.sha }}" --prerelease --title "Karm update feed" \
+            --notes "Karm reads these files to find new versions. To install Karm, pick a release named Karm 0.x."
+          gh release upload karm-updates "${feed[@]}" --clobber
