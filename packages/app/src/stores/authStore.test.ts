@@ -18,7 +18,14 @@ vi.hoisted(() => {
 
 // ── Mock the @formstr/signer-backed appSigner ────────────────────────────────
 // Hoisted so the (hoisted) vi.mock factories below can reference them safely.
-type Account = { pubkey: string; npub: string; method: string; nip46?: any; ncryptsec?: string };
+type Account = {
+  pubkey: string;
+  npub: string;
+  method: string;
+  nip46?: any;
+  ncryptsec?: string;
+  androidPackageName?: string;
+};
 const { signerState, emit, mgr, signerPool, sessions } = vi.hoisted(() => {
   const signerState: {
     accounts: Account[];
@@ -75,6 +82,21 @@ vi.mock("../auth/appSigner", () => ({
       signerState.unlocked = true;
       emit({ type: "login", account: acc });
     }),
+    listAndroidSignerApps: vi.fn(async () => [
+      { name: "Amber", packageName: "com.greenart7c3.nostrsigner" },
+    ]),
+    loginWithAndroidSigner: vi.fn(async ({ packageName } = {}) => {
+      const acc = {
+        pubkey: "androidPk",
+        npub: "npub-android",
+        method: "android",
+        androidPackageName: packageName,
+      };
+      signerState.accounts = [acc];
+      signerState.active = "androidPk";
+      signerState.unlocked = true;
+      emit({ type: "login", account: acc });
+    }),
     loginWithNcryptsec: vi.fn(async () => {
       signerState.unlocked = true;
       const acc = signerState.accounts.find((a) => a.pubkey === signerState.active);
@@ -116,7 +138,13 @@ vi.mock("../auth/appSigner", () => ({
 }));
 
 // ── Mock the core signerManager (capture injections) ─────────────────────────
-vi.mock("@formstr/core", () => ({ signerManager: mgr, signerPool }));
+const publish = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@formstr/core", () => ({
+  signerManager: mgr,
+  signerPool,
+  nostrRuntime: { publish },
+  relayManager: { getAllRelays: () => ["wss://relay"] },
+}));
 
 vi.mock("../lib/localRelay/session", () => ({
   startLocalRelaySession: (pubkey: string) => {
@@ -191,7 +219,58 @@ describe("authStore bridge", () => {
     expect(s.isLoggedIn).toBe(true);
     expect(s.pubkey).toBe("ncPk");
     expect(s.locked).toBe(true);
+    expect(s.authModalOpen).toBe(false);
     expect(mgr.setActiveSigner).toHaveBeenCalledWith(null, "local", "ncPk");
+  });
+
+  it("loginWithAndroidSigner signs in through the native NIP-55 plugin", async () => {
+    await useAuthStore.getState().init();
+    await useAuthStore.getState().loginWithAndroidSigner("com.greenart7c3.nostrsigner");
+    const { appSigner } = await import("../auth/appSigner");
+    expect(appSigner.loginWithAndroidSigner).toHaveBeenCalledWith({
+      packageName: "com.greenart7c3.nostrsigner",
+    });
+    const s = useAuthStore.getState();
+    expect(s.pubkey).toBe("androidPk");
+    expect(s.method).toBe("nip55");
+    expect(s.locked).toBe(false);
+  });
+
+  it("lists installed Android signer apps through appSigner", async () => {
+    await useAuthStore.getState().init();
+    await expect(useAuthStore.getState().listAndroidSignerApps()).resolves.toEqual([
+      { name: "Amber", packageName: "com.greenart7c3.nostrsigner" },
+    ]);
+  });
+
+  it("init auto-unlocks an android account silently via unlock()", async () => {
+    signerState.accounts = [
+      {
+        pubkey: "androidPk",
+        npub: "npub-android",
+        method: "android",
+        androidPackageName: "com.greenart7c3.nostrsigner",
+      },
+    ];
+    signerState.active = "androidPk";
+    signerState.unlocked = false;
+    await useAuthStore.getState().init();
+    const { appSigner } = await import("../auth/appSigner");
+    expect(appSigner.unlock).toHaveBeenCalledTimes(1);
+    expect(appSigner.unlock).toHaveBeenCalledWith();
+    expect(appSigner.loginWithAndroidSigner).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().locked).toBe(false);
+  });
+
+  it("init resumes an extension account with unlock(), not a prompt", async () => {
+    signerState.accounts = [{ pubkey: "extPk", npub: "npub-ext", method: "extension" }];
+    signerState.active = "extPk";
+    signerState.unlocked = false;
+    await useAuthStore.getState().init();
+    const { appSigner } = await import("../auth/appSigner");
+    expect(appSigner.unlock).toHaveBeenCalledTimes(1);
+    expect(appSigner.loginWithExtension).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().locked).toBe(false);
   });
 
   it("loginWithExtension injects an adapted signer and marks unlocked", async () => {
@@ -249,6 +328,21 @@ describe("authStore bridge", () => {
     await useAuthStore.getState().init();
 
     expect(sessions.started).toEqual(["aPk"]);
+  });
+
+  it("keeps background work off while locked, then starts it on unlock", async () => {
+    signerState.accounts = [localAccount("aPk")];
+    signerState.active = "aPk";
+    signerState.unlocked = false;
+
+    await useAuthStore.getState().init();
+    expect(sessions.started).toEqual([]);
+    expect(sessions.watched.at(-1)).toBeNull();
+    expect(sessions.purged).toEqual([]);
+
+    await useAuthStore.getState().unlock("aPk", "pw");
+    expect(sessions.started.at(-1)).toBe("aPk");
+    expect(sessions.watched.at(-1)).toBe("aPk");
   });
 
   it("closes the previous account's session before opening the next", async () => {
@@ -414,5 +508,18 @@ describe("kind-0 profile in authStore", () => {
     emit({ type: "unlock" });
     await new Promise((r) => setTimeout(r, 0));
     expect(profileService.fetchProfile).not.toHaveBeenCalled();
+  });
+
+  it("publishes a new account's name, and keeps it while the relays have none", async () => {
+    (profileService.fetchProfile as any).mockResolvedValueOnce(null);
+    signerState.accounts = [{ pubkey: "newPk", npub: "npub-new", method: "ncryptsec" }];
+    signerState.active = "newPk";
+    await useAuthStore.getState().init();
+    publish.mockClear();
+    await useAuthStore.getState().createAccount("1".repeat(64), "long password", " Asha ");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().profile?.name).toBe("Asha");
   });
 });

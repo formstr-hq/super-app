@@ -4,11 +4,14 @@ import { useState } from "react";
 import { useAuthStore } from "../stores";
 import { DISPLAY_FONT } from "../theme";
 
+import { PasswordAgain } from "./PasswordAgain";
+
 /** One-time prompt for users upgrading from the old plaintext-key storage:
  *  encrypt the existing key with a passphrase (NIP-49). */
 export function MigrationDialog() {
   const { legacyMigration, completeLegacyMigration, dismissLegacyMigration } = useAuthStore();
   const [passphrase, setPassphrase] = useState("");
+  const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,7 +40,7 @@ export function MigrationDialog() {
           Secure your key
         </Typography>
         <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          Formstr now stores keys encrypted. Set a passphrase to protect your existing key — you'll
+          Formstr now stores keys encrypted. Set a password to protect your existing key — you'll
           enter it after each reload. Your unprotected key will be removed.
         </Typography>
         {error && (
@@ -58,15 +61,16 @@ export function MigrationDialog() {
           size="small"
           fullWidth
           type="password"
-          label="New passphrase"
+          label="New password"
           value={passphrase}
           autoFocus
           onChange={(e) => setPassphrase(e.target.value)}
         />
+        <PasswordAgain password={passphrase} value={again} onChange={setAgain} />
         <Button
           variant="contained"
           size="small"
-          disabled={busy || !passphrase}
+          disabled={busy || !passphrase || again !== passphrase}
           onClick={() => void run()}
         >
           {busy ? "Securing…" : "Secure key"}

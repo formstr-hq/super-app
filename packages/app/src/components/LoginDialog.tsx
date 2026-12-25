@@ -1,56 +1,86 @@
-import { Box, Button, Dialog, DialogContent, Divider, TextField, Typography } from "@mui/material";
+import { hasNostrExtension, type AndroidSignerAppInfo } from "@formstr/signer";
+import { Box, Button, Dialog, DialogContent, TextField, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { Key, Puzzle, Radio, ScanLine, Smartphone, UserPlus } from "lucide-react";
 import QRCode from "qrcode";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { appSigner } from "../auth/appSigner";
+import { isLockedKey } from "../auth/recoveryKey";
+import { NOSTRCONNECT_RELAYS, useSignInMethods } from "../auth/signInMethods";
 import { useAuthStore } from "../stores";
 import { DISPLAY_FONT } from "../theme";
+
+import { CreateAccount, letPaint, MIN_PASSWORD } from "./CreateAccount";
+import { PasswordAgain } from "./PasswordAgain";
 
 interface LoginDialogProps {
   open: boolean;
   onClose: () => void;
 }
 
-type Mode = null | "create" | "import" | "bunker" | "qr";
-
-const NOSTRCONNECT_RELAY = "wss://relay.nsec.app";
+type Mode = null | "create" | "import" | "bunker" | "qr" | "android";
 
 export function LoginDialog({ open, onClose }: LoginDialogProps) {
   const {
     loginWithExtension,
-    createAccount,
     importKey,
     loginWithBunkerUri,
     loginWithNostrConnect,
     loginWithNip55Web,
+    listAndroidSignerApps,
+    loginWithAndroidSigner,
   } = useAuthStore();
   const theme = useTheme();
-  // Browser NIP-55: suppressed inside a Capacitor shell (the native plugin is
-  // used there) and warned about on Firefox for Android, which cannot read the
-  // clipboard. Evaluated per render so it stays correct if the env changes.
-  const nip55Web = appSigner.nip55WebSupport();
+  const methods = useSignInMethods();
+  const { signerApps, signerAppsWeb: nip55Web } = methods;
 
   const [mode, setMode] = useState<Mode>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [passphrase, setPassphrase] = useState("");
+  const [again, setAgain] = useState("");
   const [keyInput, setKeyInput] = useState("");
   const [bunkerUri, setBunkerUri] = useState("");
-  const [createdNcryptsec, setCreatedNcryptsec] = useState<string | null>(null);
+  // Someone with a Nostr extension most likely wants to use it.
+  const [otherWays, setOtherWays] = useState(hasNostrExtension);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [androidApps, setAndroidApps] = useState<AndroidSignerAppInfo[] | null>(null);
+  const [androidLoading, setAndroidLoading] = useState(false);
+
+  useEffect(() => {
+    if (!open || !signerApps || (mode !== null && mode !== "android")) return;
+    let cancelled = false;
+    setAndroidLoading(true);
+    setAndroidApps(null);
+    void listAndroidSignerApps()
+      .then((apps) => {
+        if (!cancelled) setAndroidApps(apps);
+      })
+      .catch((e) => {
+        // On the first screen it's only a shortcut, so failing to look isn't an error yet.
+        if (!cancelled && mode === "android")
+          setError(e instanceof Error ? e.message : "Couldn't look for signer apps");
+      })
+      .finally(() => {
+        if (!cancelled) setAndroidLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, signerApps, listAndroidSignerApps]);
 
   const reset = () => {
     setMode(null);
     setBusy(false);
     setError(null);
     setPassphrase("");
+    setAgain("");
     setKeyInput("");
     setBunkerUri("");
-    setCreatedNcryptsec(null);
     setQrDataUrl(null);
+    setAndroidApps(null);
+    setAndroidLoading(false);
   };
 
   const close = () => {
@@ -70,10 +100,39 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     }
   };
 
+  const signerAppRows = androidApps?.map((app) => (
+    <RowButton
+      key={app.packageName}
+      icon={
+        app.iconUrl ? (
+          <Box component="img" src={app.iconUrl} alt="" sx={{ width: 20, height: 20 }} />
+        ) : (
+          <Smartphone size={20} />
+        )
+      }
+      title={`Sign in with ${app.name}`}
+      subtitle={`Your key stays in ${app.name}`}
+      disabled={busy}
+      onClick={() =>
+        run(async () => {
+          await loginWithAndroidSigner(app.packageName);
+          close();
+        })
+      }
+    />
+  ));
+
+  const lockedKey = isLockedKey(keyInput);
+  // A new password is typed twice; the one an older key was saved with is checked by opening it.
+  const passwordReady = lockedKey
+    ? !!passphrase
+    : passphrase.length >= MIN_PASSWORD && again === passphrase;
+
   return (
     <Dialog
       open={open}
-      onClose={close}
+      // A tap outside mustn't throw away a recovery key they're writing down.
+      onClose={mode === "create" ? undefined : close}
       PaperProps={{ sx: { width: "100%", maxWidth: 400, borderRadius: 2, overflow: "hidden" } }}
     >
       <Box
@@ -104,7 +163,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
           variant="body1"
           sx={{ fontFamily: DISPLAY_FONT, fontWeight: 700, letterSpacing: "-0.025em" }}
         >
-          Sign in to Formstr
+          {mode === "create" ? "Create your account" : "Sign in"}
         </Typography>
       </Box>
 
@@ -124,47 +183,13 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
           </Box>
         )}
 
-        {createdNcryptsec ? (
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-            <Typography variant="body2" fontWeight={600}>
-              Save your encrypted key
-            </Typography>
-            <Typography variant="caption" sx={{ color: "text.secondary" }}>
-              This <strong>ncryptsec</strong> + your passphrase are the only way back into this
-              account on another device. Store it somewhere safe.
-            </Typography>
-            <TextField
-              size="small"
-              fullWidth
-              multiline
-              minRows={2}
-              value={createdNcryptsec}
-              InputProps={{ readOnly: true, sx: { fontFamily: "monospace", fontSize: 12 } }}
-            />
-            <Button variant="contained" size="small" onClick={close}>
-              Done
-            </Button>
-          </Box>
-        ) : mode === null ? (
+        {mode === null ? (
           <>
             <RowButton
-              icon={<Puzzle size={20} />}
-              title={busy ? "Connecting…" : "Browser Extension"}
-              subtitle="NIP-07 (Alby, nos2x, …)"
-              primary
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  await loginWithExtension();
-                  close();
-                })
-              }
-            />
-            <Divider />
-            <RowButton
               icon={<UserPlus size={20} />}
-              title="Create new account"
-              subtitle="Encrypted with a passphrase (NIP-49)"
+              title="Create an account"
+              subtitle="Free. No email or phone number."
+              primary
               disabled={busy}
               onClick={() => {
                 setMode("create");
@@ -173,127 +198,178 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
             />
             <RowButton
               icon={<Key size={20} />}
-              title="Import private key"
-              subtitle="nsec / hex / ncryptsec + passphrase"
+              title="Use my recovery key"
+              subtitle="Get back into an account you already have"
               disabled={busy}
               onClick={() => {
                 setMode("import");
                 setError(null);
               }}
             />
-            <RowButton
-              icon={<Radio size={20} />}
-              title="Remote signer (bunker)"
-              subtitle="NIP-46 bunker:// URI"
-              disabled={busy}
-              onClick={() => {
-                setMode("bunker");
-                setError(null);
-              }}
-            />
-            <RowButton
-              icon={<ScanLine size={20} />}
-              title="Remote signer (QR)"
-              subtitle="nostrconnect:// pairing"
-              disabled={busy}
-              onClick={() => {
-                setMode("qr");
-                setError(null);
-              }}
-            />
-            {nip55Web.visible && (
+            {signerAppRows}
+            <Button
+              size="small"
+              color="inherit"
+              aria-expanded={otherWays}
+              onClick={() => setOtherWays((v) => !v)}
+              sx={{ color: "text.secondary" }}
+            >
+              I already use Nostr
+            </Button>
+            {otherWays && (
               <>
+                {methods.extension && (
+                  <RowButton
+                    icon={<Puzzle size={20} />}
+                    title={busy ? "Connecting…" : "Browser extension"}
+                    subtitle="NIP-07 (Alby, nos2x, …)"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await loginWithExtension();
+                        close();
+                      })
+                    }
+                  />
+                )}
                 <RowButton
-                  icon={<Smartphone size={20} />}
-                  title="Signer app"
-                  subtitle="Amber or another NIP-55 app on this device"
+                  icon={<Radio size={20} />}
+                  title="Remote signer (link)"
+                  subtitle="NIP-46 bunker:// URI"
                   disabled={busy}
-                  onClick={() =>
-                    run(async () => {
-                      await loginWithNip55Web();
-                      close();
-                    })
-                  }
+                  onClick={() => {
+                    setMode("bunker");
+                    setError(null);
+                  }}
                 />
-                {nip55Web.warning && (
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      display: "block",
-                      px: 1,
-                      py: 0.75,
-                      borderRadius: 1,
-                      bgcolor: "warning.main",
-                      color: "warning.contrastText",
+                <RowButton
+                  icon={<ScanLine size={20} />}
+                  title="Remote signer (QR)"
+                  subtitle="nostrconnect:// pairing"
+                  disabled={busy}
+                  onClick={() => {
+                    setMode("qr");
+                    setError(null);
+                  }}
+                />
+                {nip55Web.visible && (
+                  <>
+                    <RowButton
+                      icon={<Smartphone size={20} />}
+                      title="Signer app"
+                      subtitle="Amber or another NIP-55 app on this device"
+                      disabled={busy}
+                      onClick={() =>
+                        run(async () => {
+                          await loginWithNip55Web();
+                          close();
+                        })
+                      }
+                    />
+                    {nip55Web.warning && (
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          display: "block",
+                          px: 1,
+                          py: 0.75,
+                          borderRadius: 1,
+                          bgcolor: "warning.main",
+                          color: "warning.contrastText",
+                        }}
+                      >
+                        {nip55Web.warning}
+                      </Typography>
+                    )}
+                  </>
+                )}
+                {signerApps && !androidLoading && !androidApps?.length && (
+                  <RowButton
+                    icon={<Smartphone size={20} />}
+                    title="Signer app"
+                    subtitle="Amber or another NIP-55 app installed here"
+                    disabled={busy}
+                    onClick={() => {
+                      setMode("android");
+                      setError(null);
                     }}
-                  >
-                    {nip55Web.warning}
-                  </Typography>
+                  />
                 )}
               </>
             )}
           </>
         ) : mode === "create" ? (
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-            <TextField
-              size="small"
-              fullWidth
-              type="password"
-              label="Passphrase"
-              value={passphrase}
-              onChange={(e) => setPassphrase(e.target.value)}
-              autoFocus
-            />
-            <Button
-              variant="contained"
-              size="small"
-              disabled={!passphrase || busy}
-              onClick={() =>
-                run(async () => {
-                  const { ncryptsec } = await createAccount(passphrase);
-                  setCreatedNcryptsec(ncryptsec);
-                })
-              }
-            >
-              {busy ? "Creating…" : "Create account"}
-            </Button>
-            <BackLink onClick={reset} />
-          </Box>
+          <CreateAccount onDone={close} onCancel={reset} />
         ) : mode === "import" ? (
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+          <Box
+            component="form"
+            sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!keyInput.trim() || !passwordReady) return;
+              void run(async () => {
+                await letPaint();
+                await importKey(keyInput, passphrase);
+                close();
+              });
+            }}
+          >
             <TextField
               size="small"
               fullWidth
               multiline
               minRows={2}
-              label="nsec / hex / ncryptsec"
+              label="Recovery key"
+              placeholder="nsec1…"
               value={keyInput}
               onChange={(e) => setKeyInput(e.target.value)}
-              inputProps={{ style: { fontFamily: "monospace", fontSize: 12 } }}
+              inputProps={{
+                style: { fontFamily: "monospace", fontSize: 13 },
+                autoCapitalize: "none",
+                autoCorrect: "off",
+                spellCheck: false,
+              }}
               autoFocus
             />
             <TextField
               size="small"
               fullWidth
               type="password"
-              label="Passphrase"
+              autoComplete={lockedKey ? "current-password" : "new-password"}
+              label={lockedKey ? "The password it was saved with" : "New password for this device"}
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              helperText="Encrypts the key at rest (and decrypts an ncryptsec)."
-            />
-            <Button
-              variant="contained"
-              size="small"
-              disabled={!keyInput.trim() || !passphrase || busy}
-              onClick={() =>
-                run(async () => {
-                  await importKey(keyInput, passphrase);
-                  close();
-                })
+              helperText={
+                lockedKey
+                  ? "This kind of key only opens with its own password."
+                  : `At least ${MIN_PASSWORD} characters. It doesn’t have to be the one you had before.`
               }
+            />
+            {!lockedKey && (
+              <PasswordAgain password={passphrase} value={again} onChange={setAgain} />
+            )}
+            <Button
+              type="submit"
+              variant="contained"
+              disabled={!keyInput.trim() || !passwordReady || busy}
             >
-              {busy ? "Importing…" : "Import"}
+              {busy ? "Signing in…" : "Sign in"}
             </Button>
+            <BackLink onClick={reset} />
+          </Box>
+        ) : mode === "android" ? (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+            {androidLoading && (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                Looking for signer apps…
+              </Typography>
+            )}
+            {!androidLoading && androidApps?.length === 0 && (
+              <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                No signer apps found. Install Amber or another NIP-55 app, then try again.
+              </Typography>
+            )}
+            {signerAppRows}
             <BackLink onClick={reset} />
           </Box>
         ) : mode === "bunker" ? (
@@ -347,7 +423,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                 onClick={() =>
                   run(async () => {
                     await loginWithNostrConnect({
-                      relays: [NOSTRCONNECT_RELAY],
+                      relays: NOSTRCONNECT_RELAYS,
                       onUri: async (uri) => setQrDataUrl(await QRCode.toDataURL(uri)),
                     });
                     close();
@@ -376,8 +452,16 @@ function RowButton(props: {
   const theme = useTheme();
   return (
     <Box
-      onClick={props.disabled ? undefined : props.onClick}
+      component="button"
+      type="button"
+      disabled={props.disabled}
+      onClick={props.onClick}
       sx={{
+        width: "100%",
+        font: "inherit",
+        color: "inherit",
+        textAlign: "left",
+        background: "none",
         display: "flex",
         alignItems: "center",
         gap: 1.5,

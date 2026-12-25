@@ -1,5 +1,5 @@
 import { Avatar, Box, Divider, Menu, MenuItem, Typography } from "@mui/material";
-import { Check, ChevronDown, Copy, Lock, LogOut, Plus, Settings } from "lucide-react";
+import { Check, ChevronDown, Copy, KeyRound, Lock, LogOut, Plus, Settings } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -19,13 +19,17 @@ function npubOf(pubkey: string): string {
 const shorten = (s: string) => `${s.slice(0, 10)}…${s.slice(-4)}`;
 
 interface AccountMenuProps {
-  /** "header": avatar + name + chevron. "sidebar": full-width row. */
-  variant?: "header" | "sidebar";
+  /**
+   * "header": avatar + name + chevron (name hidden on small screens).
+   * "sidebar": full-width row. "inline": name always shown, for Karm's screens.
+   */
+  variant?: "header" | "sidebar" | "inline";
 }
 
 /** Account chip + menu: kind-0 identity, copyable npub, account switching, logout. */
 export function AccountMenu({ variant = "header" }: AccountMenuProps) {
-  const { accounts, pubkey, profile, switchAccount, logout, openAuthModal } = useAuthStore();
+  const { accounts, pubkey, profile, locked, method, switchAccount, openAuthModal } =
+    useAuthStore();
   const navigate = useNavigate();
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [copied, setCopied] = useState(false);
@@ -139,6 +143,32 @@ export function AccountMenu({ variant = "header" }: AccountMenuProps) {
           <Divider key="acc-div" />,
         ]}
 
+        {locked && (
+          <MenuItem
+            dense
+            onClick={() => {
+              openAuthModal("unlock");
+              close();
+            }}
+            sx={{ gap: 1.5, fontSize: 13 }}
+          >
+            <Lock size={14} />
+            Unlock account
+          </MenuItem>
+        )}
+        {method === "local" && (
+          <MenuItem
+            dense
+            onClick={() => {
+              openAuthModal("recovery");
+              close();
+            }}
+            sx={{ gap: 1.5, fontSize: 13 }}
+          >
+            <KeyRound size={14} />
+            Recovery key
+          </MenuItem>
+        )}
         <MenuItem
           dense
           onClick={() => {
@@ -165,13 +195,13 @@ export function AccountMenu({ variant = "header" }: AccountMenuProps) {
         <MenuItem
           dense
           onClick={() => {
-            void logout();
+            openAuthModal("signout");
             close();
           }}
           sx={{ gap: 1.5, fontSize: 13, color: "error.main" }}
         >
           <LogOut size={14} />
-          Log out
+          Sign out
         </MenuItem>
       </Menu>
     </>

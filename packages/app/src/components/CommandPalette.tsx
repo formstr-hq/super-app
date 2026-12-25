@@ -53,7 +53,7 @@ export function CommandPalette({
   onOpenShortcuts,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
-  const { isLoggedIn, logout } = useAuthStore();
+  const { isLoggedIn, openAuthModal } = useAuthStore();
   const { themeMode, toggleTheme, aiPanelOpen, setAIPanelOpen } = useSettingsStore();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -163,7 +163,7 @@ export function CommandPalette({
             group: "Account",
             label: "Sign out",
             icon: LogOut,
-            action: () => run(logout),
+            action: () => run(() => openAuthModal("signout")),
             danger: true,
           },
         ]

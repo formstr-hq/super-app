@@ -36,6 +36,7 @@
     "@tauri-apps/api": "^2.13.0",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.8.0",
+    "nostr-signer-capacitor-plugin": "^0.0.5",
     "nostr-tools": "^2.24.3",
     "notistack": "^3.0.1",
     "qrcode": "^1.5.4",

@@ -20,6 +20,7 @@ import {
   type OwnerResult,
   type PairStatus,
 } from "./desktopNode";
+import { KarmAccount } from "./KarmAccount";
 import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp, webPairLink } from "./platform";
 import { reachability } from "./relayStatus";
@@ -303,6 +304,9 @@ export function DevicesPage() {
   if (!isDesktopApp())
     return (
       <Box sx={{ maxWidth: 520, mx: "auto", py: 8, textAlign: "center" }}>
+        <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 2 }}>
+          <KarmAccount />
+        </Box>
         <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
           Devices are managed from your computer
         </Typography>
@@ -319,12 +323,17 @@ export function DevicesPage() {
 
   return (
     <Box sx={{ maxWidth: 720, mx: "auto", px: { xs: 2, sm: 4 }, py: 4 }}>
-      <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>
-        This computer is your Karm home
-      </Typography>
-      <Typography color="text.secondary" sx={{ mb: 2 }}>
-        Your agent runs here. Your files, keys and AI account never leave it.
-      </Typography>
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 2 }}>
+        <Box sx={{ flex: 1 }}>
+          <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>
+            This computer is your Karm home
+          </Typography>
+          <Typography color="text.secondary">
+            Your agent runs here. Your files, keys and AI account never leave it.
+          </Typography>
+        </Box>
+        <KarmAccount />
+      </Box>
       {problem && (
         <Typography sx={{ p: 1.5, mb: 2, borderRadius: 2, bgcolor: "#fff7e6", color: "#7a5300" }}>
           {problem}

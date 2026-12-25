@@ -15,6 +15,7 @@ import { getTransportIdentity } from "../ai/acp/transportIdentity";
 
 import { useAgentStore } from "./agentStore";
 import { saveHomeNode } from "./homeNodeLink";
+import { KarmAccount } from "./KarmAccount";
 import { deviceName, devicePlatform, isPhoneApp } from "./platform";
 
 type Step =
@@ -212,6 +213,18 @@ export function PairPage() {
         py: 4,
       }}
     >
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 2,
+          mb: 1,
+        }}
+      >
+        <Typography sx={{ fontWeight: 700, letterSpacing: "-.02em" }}>Karm</Typography>
+        <KarmAccount />
+      </Box>
       {children}
     </Box>
   );

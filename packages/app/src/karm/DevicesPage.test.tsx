@@ -20,6 +20,7 @@ const { adminApi, adminApiRaw, connectToOwnNode, signOwnerRequest, openAuthModal
 
 vi.mock("./desktopNode", () => ({ adminApi, adminApiRaw, connectToOwnNode }));
 vi.mock("./ownerRequest", () => ({ signOwnerRequest }));
+vi.mock("./KarmAccount", () => ({ KarmAccount: () => null }));
 vi.mock("./platform", () => ({ isDesktopApp: () => true, webPairLink: (l: string) => l }));
 vi.mock("../ai/acp/transportIdentity", () => ({ getTransportNpub: () => DEVICE_NPUB }));
 vi.mock("../lib/profileCache", () => ({

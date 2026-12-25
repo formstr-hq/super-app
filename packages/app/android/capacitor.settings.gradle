@@ -6,5 +6,7 @@ project(':capacitor-android').projectDir = new File('../../../node_modules/.pnpm
 include ':capacitor-app'
 project(':capacitor-app').projectDir = new File('../../../node_modules/.pnpm/@capacitor+app@8.1.3_@capacitor+core@9.2.0/node_modules/@capacitor/app/android')
 
+include ':nostr-signer-capacitor-plugin'
+project(':nostr-signer-capacitor-plugin').projectDir = new File('../../../node_modules/.pnpm/nostr-signer-capacitor-plugin@0.0.5_patch_hash=6f0f91230543402179494464ac568fe80cfaf68f_2f4714e4d5305755654b8013e888a113/node_modules/nostr-signer-capacitor-plugin/android')
 include ':capacitor-network'
 project(':capacitor-network').projectDir = new File('../../../node_modules/.pnpm/@capacitor+network@9.0.3_@capacitor+core@9.2.0/node_modules/@capacitor/network/android')

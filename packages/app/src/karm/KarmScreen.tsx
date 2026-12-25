@@ -3,6 +3,7 @@ import { FolderKanban, MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { KarmAccount } from "./KarmAccount";
 import { KarmMark } from "./KarmMark";
 import { isDesktopApp } from "./platform";
 
@@ -75,6 +76,9 @@ export function ConnectPrompt() {
   const navigate = useNavigate();
   return (
     <Box sx={{ maxWidth: 440, mx: "auto", px: 3, py: 8, textAlign: "center" }}>
+      <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 1 }}>
+        <KarmAccount />
+      </Box>
       <Box sx={{ mb: 2 }}>
         <KarmMark />
       </Box>

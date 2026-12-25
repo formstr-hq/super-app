@@ -357,6 +357,37 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   board as Formstr Kanban and docs as Pages (SDK `CardLink`s join cards to cards, not to docs, so doc
   links need `attachments` or a new field), one-click `AGENTS.md`, a "Needs you" tab.
 
+### Optional sign-in (23 Dec)
+
+Founder: sign-in is offered, never required. Karm's screens reuse `LoginDialog`
+and `authStore`: Devices (computer) and Connect (phone) show the active account
+menu, or a plain "Sign in". Conversations and projects keep working signed out
+or locked; nothing starts a passphrase prompt until an operation actually needs
+to sign. On Android the app includes `nostr-signer-capacitor-plugin` and passes
+it to `@formstr/signer` on that platform only, so the login dialog can list
+installed NIP-55 signer apps (Amber, …) and resume them silently from the cached
+pubkey. Sign-out clears the account; secure-store custody, recovery files and
+device sync remain the later architecture steps.
+
+### Creating an account (branch `feat/karm-create-account`, 25 Dec)
+
+- **Recovery key** = the nsec. It works alone, on any device. The **password** only locks the copy on this device
+  (NIP-49), and can be replaced by signing in with the recovery key again.
+- Sign-up is name (optional, public kind 0) and password, then the key, then typing its last 6 characters. The
+  account is only stored after that check, so nobody ends up with an account they can't get back into.
+- **Signing out** deletes this device's copy, so it says the recovery key is needed and offers to show it. The
+  account menu shows it too, always behind the password.
+- Nostr words appear only under "I already use Nostr". Older `ncryptsec` backups still work.
+- **Known limits**: there's no way to change your name in Karm yet. "Save as a file" is only in the browser; the
+  desktop and phone apps have Copy.
+
+### Which signers are offered (branch `feat/karm-signer-methods`, 25 Dec)
+
+- `packages/app/src/auth/signInMethods.ts` decides. **Android app**: installed NIP-55 signers (Amber, …) on the first
+  screen, no browser extension. **Desktop app**: neither can work there. **Browser on a computer**: the extension.
+  **Browser on a phone**: signer apps through the clipboard (Android), and an extension only if one is found.
+- Remote signers (NIP-46) work everywhere. QR pairing uses the same three relays as Nail.
+
 ### Updates (branch `feat/karm-updates`, 23 Dec)
 
 Founder: the app finds, downloads and installs updates by itself; on by default, can be turned off
