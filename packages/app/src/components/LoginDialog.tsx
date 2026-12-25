@@ -5,8 +5,8 @@ import { Key, Puzzle, Radio, ScanLine, Smartphone, UserPlus } from "lucide-react
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 
-import { appSigner, isAndroidApp } from "../auth/appSigner";
 import { isLockedKey } from "../auth/recoveryKey";
+import { NOSTRCONNECT_RELAYS, useSignInMethods } from "../auth/signInMethods";
 import { useAuthStore } from "../stores";
 import { DISPLAY_FONT } from "../theme";
 
@@ -20,8 +20,6 @@ interface LoginDialogProps {
 
 type Mode = null | "create" | "import" | "bunker" | "qr" | "android";
 
-const NOSTRCONNECT_RELAY = "wss://relay.nsec.app";
-
 export function LoginDialog({ open, onClose }: LoginDialogProps) {
   const {
     loginWithExtension,
@@ -33,10 +31,8 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     loginWithAndroidSigner,
   } = useAuthStore();
   const theme = useTheme();
-  // Browser NIP-55: suppressed inside a Capacitor shell (the native plugin is
-  // used there) and warned about on Firefox for Android, which cannot read the
-  // clipboard. Evaluated per render so it stays correct if the env changes.
-  const nip55Web = appSigner.nip55WebSupport();
+  const methods = useSignInMethods();
+  const { signerApps, signerAppsWeb: nip55Web } = methods;
 
   const [mode, setMode] = useState<Mode>(null);
   const [busy, setBusy] = useState(false);
@@ -53,17 +49,18 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
   const [androidLoading, setAndroidLoading] = useState(false);
 
   useEffect(() => {
-    if (!open || mode !== "android") return;
+    if (!open || !signerApps || (mode !== null && mode !== "android")) return;
     let cancelled = false;
     setAndroidLoading(true);
     setAndroidApps(null);
-    setError(null);
     void listAndroidSignerApps()
       .then((apps) => {
         if (!cancelled) setAndroidApps(apps);
       })
       .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Couldn't look for signer apps");
+        // On the first screen it's only a shortcut, so failing to look isn't an error yet.
+        if (!cancelled && mode === "android")
+          setError(e instanceof Error ? e.message : "Couldn't look for signer apps");
       })
       .finally(() => {
         if (!cancelled) setAndroidLoading(false);
@@ -71,7 +68,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, mode, listAndroidSignerApps]);
+  }, [open, mode, signerApps, listAndroidSignerApps]);
 
   const reset = () => {
     setMode(null);
@@ -102,6 +99,28 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
       setBusy(false);
     }
   };
+
+  const signerAppRows = androidApps?.map((app) => (
+    <RowButton
+      key={app.packageName}
+      icon={
+        app.iconUrl ? (
+          <Box component="img" src={app.iconUrl} alt="" sx={{ width: 20, height: 20 }} />
+        ) : (
+          <Smartphone size={20} />
+        )
+      }
+      title={`Sign in with ${app.name}`}
+      subtitle={`Your key stays in ${app.name}`}
+      disabled={busy}
+      onClick={() =>
+        run(async () => {
+          await loginWithAndroidSigner(app.packageName);
+          close();
+        })
+      }
+    />
+  ));
 
   const lockedKey = isLockedKey(keyInput);
   // A new password is typed twice; the one an older key was saved with is checked by opening it.
@@ -187,6 +206,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                 setError(null);
               }}
             />
+            {signerAppRows}
             <Button
               size="small"
               color="inherit"
@@ -198,18 +218,20 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
             </Button>
             {otherWays && (
               <>
-                <RowButton
-                  icon={<Puzzle size={20} />}
-                  title={busy ? "Connecting…" : "Browser extension"}
-                  subtitle="NIP-07 (Alby, nos2x, …)"
-                  disabled={busy}
-                  onClick={() =>
-                    run(async () => {
-                      await loginWithExtension();
-                      close();
-                    })
-                  }
-                />
+                {methods.extension && (
+                  <RowButton
+                    icon={<Puzzle size={20} />}
+                    title={busy ? "Connecting…" : "Browser extension"}
+                    subtitle="NIP-07 (Alby, nos2x, …)"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await loginWithExtension();
+                        close();
+                      })
+                    }
+                  />
+                )}
                 <RowButton
                   icon={<Radio size={20} />}
                   title="Remote signer (link)"
@@ -261,7 +283,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                     )}
                   </>
                 )}
-                {isAndroidApp && (
+                {signerApps && !androidLoading && !androidApps?.length && (
                   <RowButton
                     icon={<Smartphone size={20} />}
                     title="Signer app"
@@ -347,21 +369,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                 No signer apps found. Install Amber or another NIP-55 app, then try again.
               </Typography>
             )}
-            {androidApps?.map((app) => (
-              <RowButton
-                key={app.packageName}
-                icon={<Smartphone size={20} />}
-                title={app.name}
-                subtitle={app.packageName}
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    await loginWithAndroidSigner(app.packageName);
-                    close();
-                  })
-                }
-              />
-            ))}
+            {signerAppRows}
             <BackLink onClick={reset} />
           </Box>
         ) : mode === "bunker" ? (
@@ -415,7 +423,7 @@ export function LoginDialog({ open, onClose }: LoginDialogProps) {
                 onClick={() =>
                   run(async () => {
                     await loginWithNostrConnect({
-                      relays: [NOSTRCONNECT_RELAY],
+                      relays: NOSTRCONNECT_RELAYS,
                       onUri: async (uri) => setQrDataUrl(await QRCode.toDataURL(uri)),
                     });
                     close();

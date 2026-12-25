@@ -381,6 +381,13 @@ device sync remain the later architecture steps.
 - **Known limits**: there's no way to change your name in Karm yet. "Save as a file" is only in the browser; the
   desktop and phone apps have Copy.
 
+### Which signers are offered (branch `feat/karm-signer-methods`, 25 Dec)
+
+- `packages/app/src/auth/signInMethods.ts` decides. **Android app**: installed NIP-55 signers (Amber, …) on the first
+  screen, no browser extension. **Desktop app**: neither can work there. **Browser on a computer**: the extension.
+  **Browser on a phone**: signer apps through the clipboard (Android), and an extension only if one is found.
+- Remote signers (NIP-46) work everywhere. QR pairing uses the same three relays as Nail.
+
 ### Updates (branch `feat/karm-updates`, 23 Dec)
 
 Founder: the app finds, downloads and installs updates by itself; on by default, can be turned off

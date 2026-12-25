@@ -14,9 +14,14 @@ const state = vi.hoisted(() => ({
   loginWithAndroidSigner: vi.fn(async () => {}),
 }));
 
-vi.mock("../auth/appSigner", () => ({
-  appSigner: { nip55WebSupport: () => ({ visible: false }) },
-  isAndroidApp: true,
+const methods = vi.hoisted(() => ({
+  extension: false,
+  signerApps: true,
+  signerAppsWeb: { visible: false },
+}));
+vi.mock("../auth/signInMethods", () => ({
+  NOSTRCONNECT_RELAYS: ["wss://a.example", "wss://b.example"],
+  useSignInMethods: () => methods,
 }));
 vi.mock("../stores", () => ({
   useAuthStore: (sel?: (s: typeof state) => unknown) => (sel ? sel(state) : state),
@@ -24,21 +29,56 @@ vi.mock("../stores", () => ({
 
 import { LoginDialog } from "./LoginDialog";
 
+const amber = { name: "Amber", packageName: "com.greenart7c3.nostrsigner" };
+
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  state.listAndroidSignerApps.mockResolvedValue([amber]);
 });
 
-describe("LoginDialog on Android", () => {
-  it("lists installed signer apps and signs in through the picked one", async () => {
+describe("ways to sign in", () => {
+  it("offers installed signer apps on the first screen", async () => {
     render(<LoginDialog open onClose={vi.fn()} />);
-    fireEvent.click(screen.getByText("I already use Nostr"));
-    fireEvent.click(screen.getByText("Signer app"));
-    expect(await screen.findByText("Amber")).toBeInTheDocument();
-    expect(state.listAndroidSignerApps).toHaveBeenCalled();
-    fireEvent.click(screen.getByText("Amber"));
+    fireEvent.click(await screen.findByText("Sign in with Amber"));
     await waitFor(() =>
       expect(state.loginWithAndroidSigner).toHaveBeenCalledWith("com.greenart7c3.nostrsigner"),
+    );
+  });
+
+  it("says what to install when the phone has no signer app", async () => {
+    state.listAndroidSignerApps.mockResolvedValue([]);
+    render(<LoginDialog open onClose={vi.fn()} />);
+    fireEvent.click(screen.getByText("I already use Nostr"));
+    fireEvent.click(await screen.findByText("Signer app"));
+    expect(await screen.findByText(/Install Amber/)).toBeInTheDocument();
+  });
+
+  it("shows the browser extension only where one can work", () => {
+    const { unmount } = render(<LoginDialog open onClose={vi.fn()} />);
+    fireEvent.click(screen.getByText("I already use Nostr"));
+    expect(screen.queryByText("Browser extension")).not.toBeInTheDocument();
+    unmount();
+
+    methods.extension = true;
+    methods.signerApps = false;
+    render(<LoginDialog open onClose={vi.fn()} />);
+    fireEvent.click(screen.getByText("I already use Nostr"));
+    expect(screen.getByText("Browser extension")).toBeInTheDocument();
+    expect(screen.queryByText("Signer app")).not.toBeInTheDocument();
+    methods.extension = false;
+    methods.signerApps = true;
+  });
+
+  it("pairs a remote signer over every default relay", async () => {
+    render(<LoginDialog open onClose={vi.fn()} />);
+    fireEvent.click(screen.getByText("I already use Nostr"));
+    fireEvent.click(screen.getByText("Remote signer (QR)"));
+    fireEvent.click(screen.getByText("Generate pairing QR"));
+    await waitFor(() =>
+      expect(state.loginWithNostrConnect).toHaveBeenCalledWith(
+        expect.objectContaining({ relays: ["wss://a.example", "wss://b.example"] }),
+      ),
     );
   });
 });
