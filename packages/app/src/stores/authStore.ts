@@ -290,11 +290,15 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     },
 
     async loginWithBunkerUri(uri: string) {
-      await appSigner.loginWithBunkerUri(uri);
+      await appSigner.loginWithBunkerUri(uri, { pool: signerPool });
     },
 
     async loginWithNostrConnect(opts) {
-      await appSigner.loginWithNostrConnect({ relays: opts.relays, onUri: opts.onUri });
+      await appSigner.loginWithNostrConnect({
+        relays: opts.relays,
+        onUri: opts.onUri,
+        pool: signerPool,
+      });
     },
 
     async loginWithNip55Web() {
