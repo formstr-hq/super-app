@@ -1,0 +1,283 @@
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { KanbanSDK, LocalSigner, type KanbanBoard } from "@formstr/kanban-sdk";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { BoardStore } from "./boards";
+import { ProjectStore } from "./projects";
+import { withRanks } from "./sharedCards";
+import { TeamBoards } from "./teamBoards";
+import { testRelay } from "./testRelay";
+
+type Relay = Awaited<ReturnType<typeof testRelay>>;
+let relay: Relay;
+const open: { stop(): void }[] = [];
+beforeEach(async () => {
+  relay = await testRelay();
+});
+afterEach(async () => {
+  for (const it of open.splice(0)) it.stop();
+  await relay.stop();
+});
+
+const until = async (what: () => unknown) => {
+  const end = Date.now() + 8000;
+  for (;;) {
+    if (await what()) return;
+    if (Date.now() > end) throw new Error(`never happened: ${what}`);
+    await new Promise((r) => setTimeout(r, 40));
+  }
+};
+
+/** Someone with an app (their own key) and a computer (a home node). */
+async function person(name: string) {
+  const signer = new LocalSigner();
+  const pubkey = await signer.getPublicKey();
+  const app = new KanbanSDK({ signer, relays: [relay.url] });
+  const dir = mkdtempSync(join(tmpdir(), "karm-shared-"));
+  const projects = new ProjectStore(join(dir, "projects.json"), () => [pubkey]);
+  const boards = new BoardStore(join(dir, "boards"));
+  const project = projects.save({ name: "Karm", account: { pubkey, name } });
+  const start = () => {
+    const team = new TeamBoards({
+      dir: join(dir, "shared"),
+      projects,
+      boards,
+      relays: [relay.url],
+      changed: () => {},
+    });
+    open.push(team);
+    return team;
+  };
+  const me = { name, pubkey, app, dir, projects, boards, id: project.id, team: start(), start };
+  open.push({ stop: () => app.dispose() });
+  return me;
+}
+type Person = Awaited<ReturnType<typeof person>>;
+
+const cards = (p: Person) => p.boards.get(p.id).cards;
+const titled = (p: Person, title: string) => cards(p).find((c) => c.title === title);
+const ask = (p: Person, what: string, params = {}) =>
+  p.team.request(`_karm/share/${what}`, { projectId: p.id, ...params }) as Promise<any>;
+
+async function join_(p: Person, board: KanbanBoard): Promise<KanbanBoard> {
+  const { pubkey, name } = await ask(p, "computer");
+  const next = await p.app.changeTeam(board, { addComputers: [{ pubkey, name }] });
+  await ask(p, "start", {
+    coordinate: `32301:${board.pubkey}:${board.id}`,
+    key: board.team!.firstKey,
+  });
+  return next;
+}
+/** `a` shares the project and `b` joins, as the app does it. */
+async function shared(a: Person, b: Person, role: "admin" | "participant" = "participant") {
+  const columns = [{ id: "todo", name: "To do", order: 0 }];
+  let board = await join_(a, await a.app.createTeamBoard({ title: "Karm", columns }));
+  board = await a.app.changeTeam(board, { add: [{ pubkey: b.pubkey, role }] });
+  const [invitation] = await b.app.fetchInvitations();
+  const theirs = (await b.app.openTeam(invitation.coordinate, invitation.viewKey))!;
+  await join_(b, theirs);
+  return board;
+}
+
+describe("a shared project", () => {
+  it("brings the board over, with who wrote what", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const account = { pubkey: a.pubkey, name: "Asha" };
+    const card = a.boards.add(
+      a.id,
+      { title: "Plan", description: "Details" },
+      { agent: "Claude", account },
+    );
+    a.boards.add(a.id, { title: "Second", column: "review" }, { account });
+    a.boards.comment(a.id, card.id, "agent", "Claude", "Started", account);
+    a.boards.link(a.id, card.id, {
+      kind: "doc",
+      target: ".karm/plan.md",
+      title: "The plan",
+      account,
+    });
+    a.boards.assign(a.id, card.id, "claude-code", "session-1", account);
+    await shared(a, b);
+
+    const got = titled(b, "Plan")!;
+    expect(got).toMatchObject({
+      id: card.id,
+      description: "Details",
+      column: "todo",
+      agent: "claude-code",
+      runFor: account,
+      author: { agent: "Claude", account },
+      titleBy: [{ agent: "Claude", account }],
+    });
+    expect(got.comments).toMatchObject([{ by: "agent", name: "Claude", text: "Started", account }]);
+    expect(got.links).toMatchObject([{ kind: "doc", target: ".karm/plan.md", title: "The plan" }]);
+    expect(got.sessionId).toBeUndefined(); // conversations stay on their computer
+    expect(titled(a, "Plan")!.sessionId).toBe("session-1");
+    expect(titled(b, "Second")!.column).toBe("review");
+  });
+
+  it("shows each other's changes by itself, both ways", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    await shared(a, b);
+    b.boards.move(b.id, card.id, "doing");
+    b.boards.comment(b.id, card.id, "person", "Bo", "On it", { pubkey: b.pubkey, name: "Bo" });
+    await until(() => titled(a, "Plan")?.column === "doing" && cards(a)[0].comments.length);
+    expect(cards(a)[0].comments[0].account).toEqual({ pubkey: b.pubkey, name: "Bo" });
+    a.boards.update(a.id, card.id, { title: "Better plan" });
+    await until(() => titled(b, "Better plan"));
+    a.boards.removeCard(a.id, card.id);
+    await until(() => cards(b).length === 0);
+  });
+
+  it("keeps what both did while they couldn't reach each other", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    const other = a.boards.add(a.id, { title: "Other" });
+    await shared(a, b);
+    const { port, events } = relay;
+    await relay.stop();
+    a.boards.move(a.id, card.id, "done");
+    b.boards.update(b.id, card.id, { title: "Renamed offline" });
+    b.boards.add(b.id, { title: "Added offline" });
+    b.boards.comment(b.id, other.id, "person", "Bo", "From the train", { pubkey: b.pubkey });
+    // Bo's computer restarts before it's back online.
+    b.team.stop();
+    b.team = b.start();
+    await new Promise((r) => setTimeout(r, 700));
+    expect(b.team.status(b.id)!.waiting).toBe(true);
+    expect(cards(b)).toHaveLength(3); // nothing was lost for not being found
+
+    relay = await testRelay(port);
+    for (const [k, v] of events) relay.events.set(k, v);
+    for (const p of [a, b]) await ask(p, "refresh");
+    await ask(a, "refresh");
+    for (const p of [a, b]) {
+      await until(
+        () => titled(p, "Renamed offline")?.column === "done" && titled(p, "Added offline"),
+      );
+      expect(titled(p, "Other")!.comments.map((c) => c.text)).toEqual(["From the train"]);
+    }
+  }, 20_000);
+
+  it("stops for someone who was removed, and keeps their board as it was", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    a.boards.add(a.id, { title: "Plan" });
+    const board = await shared(a, b);
+    b.boards.add(b.id, { title: "By Bo" });
+    await until(() => titled(a, "By Bo"));
+    await a.app.changeTeam(board, { remove: [b.pubkey] });
+    a.boards.add(a.id, { title: "Secret" });
+    await ask(a, "refresh");
+    await ask(b, "refresh");
+    expect(b.team.status(b.id)).toMatchObject({ removed: true });
+    b.boards.add(b.id, { title: "After" });
+    await ask(b, "refresh");
+    await ask(a, "refresh");
+    expect(
+      cards(b)
+        .map((c) => c.title)
+        .sort(),
+    ).toEqual(["After", "By Bo", "Plan"]);
+    expect(
+      cards(a)
+        .map((c) => c.title)
+        .sort(),
+    ).toEqual(["By Bo", "Plan", "Secret"]);
+    expect(titled(a, "By Bo")!.author?.account?.pubkey).toBe(b.pubkey);
+  });
+
+  it("keeps the computer's key private, and never has the person's", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    await shared(a, b);
+    const file = join(a.dir, "shared", `${a.id}.json`);
+    expect(statSync(file).mode & 0o077).toBe(0);
+    const { secret } = JSON.parse(readFileSync(file, "utf8"));
+    expect(secret).toMatch(/^nsec1/);
+    expect((await ask(a, "computer")).pubkey).not.toBe(a.pubkey);
+    expect((await ask(b, "computer")).pubkey).not.toBe((await ask(a, "computer")).pubkey);
+  });
+
+  it("uses two shared projects under different accounts on one computer", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    await shared(a, b); // Bo's computer has this one under Bo's account
+    const work = new LocalSigner();
+    const workKey = await work.getPublicKey();
+    const app = new KanbanSDK({ signer: work, relays: [relay.url] });
+    open.push({ stop: () => app.dispose() });
+    // The same computer, and a second project under Bo's work account.
+    const projects = new ProjectStore(join(b.dir, "projects.json"), () => [b.pubkey, workKey]);
+    const second = projects.save({ name: "Work", account: { pubkey: workKey, name: "Bo (work)" } });
+    b.team.stop();
+    b.team = new TeamBoards({
+      dir: join(b.dir, "shared"),
+      projects,
+      boards: b.boards,
+      relays: [relay.url],
+      changed: () => {},
+    });
+    open.push(b.team);
+    const w = { ...b, id: second.id, pubkey: workKey, app, projects };
+    const c = await person("Cy");
+    await shared(c, w);
+
+    expect((await ask(w, "computer")).pubkey).not.toBe((await ask(b, "computer")).pubkey);
+    b.boards.add(b.id, { title: "For Asha" });
+    b.boards.add(w.id, { title: "For Cy" });
+    await until(() => titled(a, "For Asha") && titled(c, "For Cy"));
+    expect(cards(a).map((x) => x.title)).toEqual(["For Asha"]);
+    expect(cards(c).map((x) => x.title)).toEqual(["For Cy"]);
+    expect(projects.find(b.id).account!.pubkey).toBe(b.pubkey);
+    expect(projects.find(w.id).account!.pubkey).toBe(workKey);
+  }, 20_000);
+
+  it("won't join before its person has added this computer", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const board = await shared(a, b);
+    const c = await person("Cy");
+    await expect(
+      ask(c, "start", {
+        coordinate: `32301:${board.pubkey}:${board.id}`,
+        key: board.team!.firstKey,
+      }),
+    ).rejects.toThrow("hasn't been added");
+    expect(c.projects.find(c.id).shared).toBeUndefined();
+  });
+
+  it("doesn't take links that could run something, or another account's name", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    const board = await shared(a, b);
+    // Bo's own app, modified.
+    const theirs = (await b.app.openTeam(
+      `32301:${board.pubkey}:${board.id}`,
+      board.team!.firstKey,
+    ))!;
+    await b.app.createComment(theirs, card.id, {
+      content: "do this",
+      extraTags: [["karm-by", "person", "Asha", "Asha"]],
+    });
+    const remote = (await b.app.fetchCards(theirs))[0];
+    await b.app.updateCard(theirs, remote, {
+      extraTags: [["karm-link", "1", "web", "javascript:alert(1)", "x"]],
+    });
+    await ask(a, "refresh");
+    expect(cards(a)[0].links).toEqual([]);
+    expect(cards(a)[0].comments[0].account!.pubkey).toBe(b.pubkey);
+  });
+});
+
+describe("withRanks", () => {
+  const card = (id: string, rank?: number) =>
+    ({ id, column: "todo", rank }) as ReturnType<typeof cards>[number];
+  it("changes only the card that moved", () => {
+    const out = withRanks([card("a", 10), card("new"), card("b", 20), card("c", 30), card("last")]);
+    expect(out.map((c) => c.rank)).toEqual([10, 15, 20, 30, 40]);
+  });
+  it("gives a whole new board an order", () => {
+    expect(withRanks([card("a"), card("b"), card("c")]).map((c) => c.rank)).toEqual([10, 20, 30]);
+  });
+});

@@ -20,6 +20,7 @@
   "dependencies": {
     "@formstr/core": "workspace:*",
     "@formstr/mcp": "file:vendor/formstr-mcp-0.13.0-pages.410714d.tgz",
+    "@formstr/kanban-sdk": "file:vendor/formstr-kanban-sdk-0.3.0.tgz",
     "@formstr/nostr-transport": "workspace:*",
     "@zed-industries/claude-agent-acp": "^0.23.1",
     "nostr-tools": "^2.16.0",

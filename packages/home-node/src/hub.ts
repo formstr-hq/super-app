@@ -40,6 +40,7 @@ import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
 import { CardWork, type Said, type Started } from "./cardWork.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import type { Project, ProjectStore } from "./projects.js";
+import type { TeamBoards } from "./teamBoards.js";
 
 export type RpcId = string | number;
 export interface RpcMessage {
@@ -190,6 +191,8 @@ export interface HubOptions {
   projects?: ProjectStore;
   /** Their boards (`_karm/board/*`). Needs `projects`. */
   boards?: BoardStore;
+  /** Projects shared with other people (`_karm/share/*`), once the hub can announce changes. */
+  team?: (changed: (projectId: string) => void) => TeamBoards;
   /** Where agents on this computer reach the board tools (see `mcp`). */
   mcpUrl?: string;
   /** The Pages tools, for projects that keep their docs on Formstr Pages. */
@@ -224,6 +227,7 @@ export class AgentHub {
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
   private readonly cards: CardWork | null;
+  private readonly team?: TeamBoards;
   private readonly accepted: AcceptedMessages;
   private seq = 0;
 
@@ -242,6 +246,10 @@ export class AgentHub {
             projectsChanged: () => this.announceProjects(),
           })
         : null;
+    this.team = opts.team?.((projectId) => {
+      this.announceBoard(projectId);
+      this.announceProjects();
+    });
   }
 
   /** An agent's call to its board tools. Undefined if the token opens nothing. */
@@ -289,6 +297,7 @@ export class AgentHub {
 
   /** Stop every agent (the node is shutting down). */
   stop(): void {
+    this.team?.stop();
     for (const r of this.running.values()) r.link.stop();
   }
 
@@ -418,6 +427,19 @@ export class AgentHub {
       return void (
         this.cards?.request(method, msg.params ?? {}) ??
         Promise.reject(new Error("Projects aren't available on this computer."))
+      ).then(
+        (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
+    if (method.startsWith("_karm/share/"))
+      return void (
+        this.team?.request(method, msg.params ?? {}) ??
+        Promise.reject(new Error("Projects can't be shared from this computer."))
       ).then(
         (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
         (e: Error) =>
@@ -699,9 +721,16 @@ export class AgentHub {
       c.device.send({ jsonrpc: "2.0", method: "_karm/board", params: { projectId, cards } });
   }
 
-  private projectList(): Project[] {
-    const all = this.opts.projects?.list() ?? [];
-    return this.cards ? all.map((p) => this.cards!.withCounts(p)) : all;
+  private projectList(): unknown[] {
+    return (this.opts.projects?.list() ?? []).map((p) =>
+      this.shown(this.cards ? this.cards.withCounts(p) : p),
+    );
+  }
+
+  /** A project as devices see it: how sharing is going, not the board's key. */
+  private shown(project: Project): unknown {
+    const { shared, ...rest } = project;
+    return shared ? { ...rest, shared: this.team?.status(project.id) } : rest;
   }
 
   /**
@@ -778,18 +807,19 @@ export class AgentHub {
         case "_karm/projects/save_context":
           return reply({ result: store.writeContext(params.id, params.text, params.version) });
         case "_karm/projects/save":
-          reply({ result: { project: store.save(params.project ?? {}) } });
+          reply({ result: { project: this.shown(store.save(params.project ?? {})) } });
           break;
         case "_karm/projects/delete":
           store.remove(params.id);
+          this.team?.forget(String(params.id));
           this.cards?.removeProject(params.id);
           reply({ result: {} });
           break;
         case "_karm/projects/keep":
-          reply({ result: { project: store.keep(params.id, params.conversation) } });
+          reply({ result: { project: this.shown(store.keep(params.id, params.conversation)) } });
           break;
         case "_karm/projects/unkeep":
-          reply({ result: { project: store.unkeep(params.id, params.sessionId) } });
+          reply({ result: { project: this.shown(store.unkeep(params.id, params.sessionId)) } });
           break;
         default:
           return reply({ error: { code: -32601, message: "Method not found" } });

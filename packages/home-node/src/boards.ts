@@ -64,6 +64,8 @@ export interface Card {
   titleBy?: Author[];
   descriptionBy?: Author[];
   column: ColumnId;
+  /** Its place in the column on a shared board (sharedCards.ts). Unset until it's worked out. */
+  rank?: number;
   /** The agent it was given to, and the conversation it's working in. */
   agent?: string;
   sessionId?: string;
@@ -90,7 +92,7 @@ interface BoardFile extends Board {
   workFor?: Record<string, Account | null>;
 }
 
-const MAX = { title: 200, description: 20_000, comment: 8000, target: 2000 } as const;
+export const MAX = { title: 200, description: 20_000, comment: 8000, target: 2000 } as const;
 const MAX_CARDS = 1000;
 const MAX_COMMENTS = 200;
 const MAX_LINKS = 50;
@@ -126,7 +128,15 @@ function textBy(before: Author[] | undefined, author: Author): Author[] | undefi
 export class BoardStore {
   private readonly boards = new Map<string, BoardFile>();
 
+  /** A board changed here (not by `replace`). */
+  onChange?: (projectId: string) => void;
+
   constructor(private readonly dir: string) {}
+
+  /** Put in what came from the people it's shared with. */
+  replace(projectId: string, cards: Card[]): void {
+    this.save(projectId, { ...this.load(projectId), cards });
+  }
 
   get(projectId: string): Board {
     return { cards: this.load(projectId).cards };
@@ -207,6 +217,7 @@ export class BoardStore {
     const board = this.load(projectId);
     const card = this.card(projectId, cardId);
     const moved: Card = { ...card, column, updatedAt: now() };
+    delete moved.rank;
     const others = board.cards.filter((c) => c !== card);
     const before =
       typeof index === "number" ? others.filter((c) => c.column === column)[index] : undefined;
@@ -383,6 +394,11 @@ export class BoardStore {
   }
 
   private write(projectId: string, board: BoardFile): void {
+    this.save(projectId, board);
+    this.onChange?.(projectId);
+  }
+
+  private save(projectId: string, board: BoardFile): void {
     mkdirSync(this.dir, { recursive: true });
     const file = this.file(projectId);
     const tmp = `${file}.tmp`;

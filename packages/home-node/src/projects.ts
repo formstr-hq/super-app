@@ -52,6 +52,8 @@ export interface Project {
    * this computer's accounts; none for a project of your own.
    */
   account?: Account;
+  /** Shared with other people: its board's address and first key. Never sent with the project. */
+  shared?: { coordinate: string; key: string };
   /** Conversations someone chose to keep with the project. */
   conversations: KeptConversation[];
   createdAt: string;
@@ -134,6 +136,9 @@ export class ProjectStore {
       else delete next.docs;
     }
     if (input.account !== undefined) {
+      const chosen = (input.account as { pubkey?: unknown } | null)?.pubkey;
+      if (existing?.shared && chosen !== existing.account?.pubkey)
+        throw new Error("This project is shared, so your account in it can't be changed.");
       if (input.account) next.account = this.chosenAccount(input.account, existing?.account);
       else delete next.account;
     }
@@ -149,6 +154,14 @@ export class ProjectStore {
       existing ? this.projects.map((p) => (p === existing ? next : p)) : [...this.projects, next],
     );
     return next;
+  }
+
+  /** Share a project's board, or stop. */
+  setShared(id: unknown, shared: Project["shared"]): void {
+    const project = this.get(id);
+    const next: Project = { ...project, shared };
+    if (!shared) delete next.shared;
+    this.write(this.projects.map((p) => (p === project ? next : p)));
   }
 
   /** Forget a project. Its folder and conversations are left alone. */
