@@ -1,13 +1,7 @@
 import { fetchProfile, type NostrProfile } from "@formstr/agent/services/profile";
 import type { NostrSigner, SignerMethod } from "@formstr/core";
-import { signerManager, signerPool } from "@formstr/core";
-import {
-  encryptSecretKey,
-  hexToBytes,
-  type AndroidSignerAppInfo,
-  type StoredAccount,
-} from "@formstr/signer";
-import { nip19 } from "nostr-tools";
+import { nostrRuntime, relayManager, signerManager, signerPool } from "@formstr/core";
+import { type AndroidSignerAppInfo, type StoredAccount } from "@formstr/signer";
 import { create } from "zustand";
 
 import { appSigner } from "../auth/appSigner";
@@ -18,12 +12,14 @@ import {
   type LegacySession,
 } from "../auth/legacySession";
 import { mapMethod } from "../auth/methodMap";
+import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { toNostrSigner } from "../auth/toNostrSigner";
 import { resetCalendarSdk } from "../lib/calendar/sdk";
 import { retargetLiveSync } from "../lib/live/controller";
 import { isLocalRelayEnabled } from "../lib/localRelay/install";
 import { purgeAccountCache } from "../lib/localRelay/purge";
 import { startLocalRelaySession, type LocalRelaySession } from "../lib/localRelay/session";
+import { rememberProfile } from "../lib/profileCache";
 
 export interface AccountView {
   pubkey: string;
@@ -31,6 +27,9 @@ export interface AccountView {
   method: SignerMethod;
   locked: boolean;
 }
+
+/** What the app's sign-in dialogs can show (`AuthDialogs`). */
+export type AuthModalMode = "login" | "unlock" | "recovery" | "signout";
 
 interface AuthStore {
   accounts: AccountView[];
@@ -41,14 +40,18 @@ interface AuthStore {
   isLoading: boolean;
   legacyMigration: LegacySession | null;
   authModalOpen: boolean;
-  authModalMode: "login" | "unlock";
+  authModalMode: AuthModalMode;
   /** Kind-0 profile of the active account (best-effort; null when logged out). */
   profile: NostrProfile | null;
 
   init(): Promise<void>;
   loginWithExtension(): Promise<void>;
-  createAccount(passphrase: string): Promise<{ npub: string; ncryptsec: string }>;
-  importKey(input: string, passphrase: string): Promise<void>;
+  /** Start using a new recovery key (`newRecoveryKey`). Only call it once the person has saved it. */
+  createAccount(recoveryKey: string, password: string, name?: string): Promise<void>;
+  /** Sign in with a recovery key. The password protects the copy kept on this device. */
+  importKey(input: string, password: string): Promise<void>;
+  /** The active account's recovery key, if this device keeps it. */
+  readRecoveryKey(password: string): string;
   loginWithBunkerUri(uri: string): Promise<void>;
   loginWithNostrConnect(opts: { relays: string[]; onUri: (uri: string) => void }): Promise<void>;
   /** Browser-only NIP-55: pair with an installed Android signer app. */
@@ -62,7 +65,7 @@ interface AuthStore {
   logout(pubkey?: string): Promise<void>;
   completeLegacyMigration(passphrase: string): Promise<void>;
   dismissLegacyMigration(): void;
-  openAuthModal(mode: "login" | "unlock"): void;
+  openAuthModal(mode: AuthModalMode): void;
   closeAuthModal(): void;
   /** Re-read the active account's kind-0. Best-effort; leaves the old one on failure. */
   refreshProfile(): Promise<void>;
@@ -147,9 +150,12 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       });
       if (active.pubkey !== profileLoadedFor) {
         profileLoadedFor = active.pubkey;
+        // Another account's name mustn't stay on screen.
+        set({ profile: null });
         void fetchProfile(active.pubkey)
           .then((profile) => {
-            if (get().pubkey === active.pubkey) set({ profile });
+            // A new account's name may not be on the relays yet; keep what we have.
+            if (profile && get().pubkey === active.pubkey) set({ profile });
           })
           .catch(() => {});
       }
@@ -242,22 +248,45 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       await appSigner.loginWithExtension();
     },
 
-    async createAccount(passphrase: string) {
-      return appSigner.createAccount(passphrase);
+    async createAccount(recoveryKey: string, password: string, name = "") {
+      await appSigner.loginWithNcryptsec(lockKey(recoveryKey, password), password);
+      const pubkey = get().pubkey;
+      const signer = appSigner.getActiveSigner();
+      if (!name.trim() || !pubkey || !signer) return;
+      const event = {
+        kind: 0,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [],
+        content: JSON.stringify({ name: name.trim(), display_name: name.trim() }),
+      };
+      const profile = {
+        pubkey,
+        name: name.trim(),
+        displayName: name.trim(),
+        createdAt: event.created_at,
+      };
+      rememberProfile(profile);
+      set({ profile });
+      // The account works without it, so signing up doesn't wait for the relays.
+      void signer
+        .signEvent(event)
+        .then((signed) => nostrRuntime.publish(relayManager.getAllRelays(), signed))
+        .catch(() => {});
     },
 
-    async importKey(input: string, passphrase: string) {
-      const trimmed = input.trim();
-      let ncryptsec: string;
-      if (trimmed.startsWith("ncryptsec1")) {
-        ncryptsec = trimmed;
-      } else {
-        const secret = trimmed.startsWith("nsec1")
-          ? (nip19.decode(trimmed).data as Uint8Array)
-          : hexToBytes(trimmed);
-        ncryptsec = encryptSecretKey(secret, passphrase);
+    async importKey(input: string, password: string) {
+      const locked = lockKey(input, password);
+      try {
+        await appSigner.loginWithNcryptsec(locked, password);
+      } catch {
+        throw new Error("That password doesn’t open this key, or part of the key is missing.");
       }
-      await appSigner.loginWithNcryptsec(ncryptsec, passphrase);
+    },
+
+    readRecoveryKey(password: string) {
+      const locked = appSigner.getActiveAccount()?.ncryptsec;
+      if (!locked) throw new Error("This account’s key isn’t kept in Karm.");
+      return unlockKey(locked, password);
     },
 
     async loginWithBunkerUri(uri: string) {
@@ -291,7 +320,11 @@ export const useAuthStore = create<AuthStore>((set, get) => {
         await appSigner.switchAccount(pubkey);
       }
       if (account.method === "ncryptsec" && account.ncryptsec) {
-        await appSigner.loginWithNcryptsec(account.ncryptsec, passphrase);
+        try {
+          await appSigner.loginWithNcryptsec(account.ncryptsec, passphrase);
+        } catch {
+          throw new Error("Wrong password.");
+        }
       } else if (account.method === "extension") {
         // Silent wrapper; the extension itself prompts only when an operation
         // actually needs a signature.
@@ -312,7 +345,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     async completeLegacyMigration(passphrase: string) {
       const legacy = get().legacyMigration;
       if (!legacy?.secretHex) return;
-      const ncryptsec = encryptSecretKey(hexToBytes(legacy.secretHex), passphrase);
+      const ncryptsec = lockKey(legacy.secretHex, passphrase);
       await appSigner.loginWithNcryptsec(ncryptsec, passphrase);
       clearLegacySession();
       set({ legacyMigration: null });

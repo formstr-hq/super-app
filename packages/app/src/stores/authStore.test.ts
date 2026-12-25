@@ -138,7 +138,13 @@ vi.mock("../auth/appSigner", () => ({
 }));
 
 // ── Mock the core signerManager (capture injections) ─────────────────────────
-vi.mock("@formstr/core", () => ({ signerManager: mgr, signerPool }));
+const publish = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@formstr/core", () => ({
+  signerManager: mgr,
+  signerPool,
+  nostrRuntime: { publish },
+  relayManager: { getAllRelays: () => ["wss://relay"] },
+}));
 
 vi.mock("../lib/localRelay/session", () => ({
   startLocalRelaySession: (pubkey: string) => {
@@ -502,5 +508,18 @@ describe("kind-0 profile in authStore", () => {
     emit({ type: "unlock" });
     await new Promise((r) => setTimeout(r, 0));
     expect(profileService.fetchProfile).not.toHaveBeenCalled();
+  });
+
+  it("publishes a new account's name, and keeps it while the relays have none", async () => {
+    (profileService.fetchProfile as any).mockResolvedValueOnce(null);
+    signerState.accounts = [{ pubkey: "newPk", npub: "npub-new", method: "ncryptsec" }];
+    signerState.active = "newPk";
+    await useAuthStore.getState().init();
+    publish.mockClear();
+    await useAuthStore.getState().createAccount("1".repeat(64), "long password", " Asha ");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().profile?.name).toBe("Asha");
   });
 });

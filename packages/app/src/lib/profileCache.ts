@@ -60,6 +60,12 @@ export function useProfile(pubkey: string | null): NostrProfile | null {
   return pubkey ? (resolved.get(pubkey) ?? null) : null;
 }
 
+/** Use a profile this device just made, which the relays may not have yet. */
+export function rememberProfile(profile: NostrProfile): void {
+  resolved.set(profile.pubkey, profile);
+  for (const notify of listeners) notify();
+}
+
 /**
  * A pubkey's display name, fetched once per session.
  *

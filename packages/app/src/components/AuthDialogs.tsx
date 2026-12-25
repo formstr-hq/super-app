@@ -1,10 +1,12 @@
 import { useAuthStore } from "../stores";
 
 import { LoginDialog } from "./LoginDialog";
+import { RecoveryKeyDialog } from "./RecoveryKeyDialog";
+import { SignOutDialog } from "./SignOutDialog";
 import { UnlockDialog } from "./UnlockDialog";
 
 /**
- * The app's sign-in and unlock dialogs. Mounted once at the root so every
+ * The app's sign-in, unlock, recovery key and sign-out dialogs. Mounted once at the root so every
  * route — including the phone's standalone Connect screen — can open them
  * through `authStore`.
  */
@@ -16,6 +18,10 @@ export function AuthDialogs() {
     <>
       <LoginDialog open={authModalOpen && authModalMode === "login"} onClose={closeAuthModal} />
       <UnlockDialog open={authModalOpen && authModalMode === "unlock"} onClose={closeAuthModal} />
+      {authModalOpen && authModalMode === "recovery" && (
+        <RecoveryKeyDialog onClose={closeAuthModal} />
+      )}
+      {authModalOpen && authModalMode === "signout" && <SignOutDialog onClose={closeAuthModal} />}
     </>
   );
 }

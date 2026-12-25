@@ -369,6 +369,18 @@ installed NIP-55 signer apps (Amber, …) and resume them silently from the cach
 pubkey. Sign-out clears the account; secure-store custody, recovery files and
 device sync remain the later architecture steps.
 
+### Creating an account (branch `feat/karm-create-account`, 25 Dec)
+
+- **Recovery key** = the nsec. It works alone, on any device. The **password** only locks the copy on this device
+  (NIP-49), and can be replaced by signing in with the recovery key again.
+- Sign-up is name (optional, public kind 0) and password, then the key, then typing its last 6 characters. The
+  account is only stored after that check, so nobody ends up with an account they can't get back into.
+- **Signing out** deletes this device's copy, so it says the recovery key is needed and offers to show it. The
+  account menu shows it too, always behind the password.
+- Nostr words appear only under "I already use Nostr". Older `ncryptsec` backups still work.
+- **Known limits**: there's no way to change your name in Karm yet. "Save as a file" is only in the browser; the
+  desktop and phone apps have Copy.
+
 ### Updates (branch `feat/karm-updates`, 23 Dec)
 
 Founder: the app finds, downloads and installs updates by itself; on by default, can be turned off

@@ -9,10 +9,10 @@ interface UnlockDialogProps {
   onClose: () => void;
 }
 
-/** Re-authenticate the locked active account. ncryptsec needs a passphrase;
+/** Re-authenticate the locked active account. ncryptsec needs its password;
  *  extension/nip46 just reconnect. */
 export function UnlockDialog({ open, onClose }: UnlockDialogProps) {
-  const { pubkey, method, unlock } = useAuthStore();
+  const { pubkey, method, unlock, openAuthModal } = useAuthStore();
   const [passphrase, setPassphrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +27,7 @@ export function UnlockDialog({ open, onClose }: UnlockDialogProps) {
       setPassphrase("");
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Wrong passphrase");
+      setError(e instanceof Error ? e.message : "Wrong password.");
     } finally {
       setBusy(false);
     }
@@ -70,7 +70,7 @@ export function UnlockDialog({ open, onClose }: UnlockDialogProps) {
             size="small"
             fullWidth
             type="password"
-            label="Passphrase"
+            label="Password"
             value={passphrase}
             autoFocus
             onChange={(e) => setPassphrase(e.target.value)}
@@ -87,6 +87,19 @@ export function UnlockDialog({ open, onClose }: UnlockDialogProps) {
         >
           {busy ? "Unlocking…" : needsPassphrase ? "Unlock" : "Reconnect signer"}
         </Button>
+        {needsPassphrase && (
+          <Button
+            size="small"
+            color="inherit"
+            onClick={() => {
+              setPassphrase("");
+              setError(null);
+              openAuthModal("login");
+            }}
+          >
+            Forgot it? Use your recovery key
+          </Button>
+        )}
       </DialogContent>
     </Dialog>
   );
