@@ -15,9 +15,17 @@ import type { NostrSigner } from "@formstr/core";
  */
 export type PrivacyMode = "nip44" | "nip59";
 
+/** The two things the transport needs from the network. {@link RelayLinks} is the one to use. */
+export interface TransportRuntime extends Pick<NostrRuntimeContract, "subscribe" | "publish"> {
+  /** Can any of these relays be reached right now? A runtime that can't tell leaves it out. */
+  reachable?(relays: string[]): boolean;
+  /** Called whenever `reachable` changes. Returns a function that stops it. */
+  onReachable?(relays: string[], handler: (up: boolean) => void): () => void;
+}
+
 export interface TransportOptions {
   /** All network I/O flows through this — the universality seam. */
-  runtime: NostrRuntimeContract;
+  runtime: TransportRuntime;
   /** Our own identity; signs outgoing wire events. */
   signer: NostrSigner;
   /** Relays to publish to / subscribe on. */
@@ -44,13 +52,23 @@ export interface NostrDuplex {
   readonly closed: Promise<void>;
   /** Initiate a graceful teardown. */
   close(): Promise<void>;
+  /**
+   * Ask now whether the peer is still there; `closed` resolves if it doesn't
+   * answer within `withinMs` (default 4 s) of being able to reach a relay.
+   */
+  check(withinMs?: number): void;
 }
 
 /** Home-node side: accepts inbound sessions from whitelisted peers. */
 export interface Listener {
   /** Fires once per accepted session. */
   onConnection(handler: (duplex: NostrDuplex) => void): void;
-  /** Stop accepting and tear down all sessions. */
+  /**
+   * Tell these peers that we just started: any session they still have with us
+   * is from before, and they find out now rather than at their next message.
+   */
+  announce(peers: string[]): Promise<void>;
+  /** Stop accepting and tear down all sessions, telling the peers. */
   close(): Promise<void>;
 }
 

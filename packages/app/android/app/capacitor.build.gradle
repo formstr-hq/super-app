@@ -10,6 +10,7 @@ android {
 dependencies {
     implementation project(':capacitor-app')
     implementation project(':nostr-signer-capacitor-plugin')
+    implementation project(':capacitor-network')
 
 }
 

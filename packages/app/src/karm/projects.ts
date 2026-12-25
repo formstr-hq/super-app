@@ -3,6 +3,7 @@
  * on the computer (home-node/src/projects.ts) and shared by every device; the
  * list lives in the agent store and is updated whenever any device changes one.
  */
+import type { Account } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
 import type { ColumnId } from "./boards";
 
@@ -23,6 +24,12 @@ export interface Project {
   /** The folder with your home shown as ~. */
   folderLabel?: string;
   context?: string;
+  /** Docs are published on Formstr Pages; otherwise they stay on the computer. */
+  docs?: "pages";
+  /** The account everything done in it from the computer is recorded as. */
+  account?: Account;
+  /** Shared with other people, and how keeping it in step is going. */
+  shared?: { coordinate: string; waiting: boolean; problem?: string; removed?: boolean };
   conversations: KeptConversation[];
   /** How many cards its board has in each column; missing if its Karm is too old for boards. */
   cards?: Record<ColumnId, number>;
@@ -32,7 +39,7 @@ export interface Project {
 
 export type ProjectFields = Partial<
   Pick<Project, "id" | "name" | "goal" | "status" | "folder" | "context">
->;
+> & { docs?: "computer" | "pages"; account?: Account | null };
 
 export interface ContextFile {
   path: string;

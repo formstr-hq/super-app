@@ -13,14 +13,22 @@ android {
     defaultConfig {
         applicationId "com.formstr.karm"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // Set by CI for each build, so that a newer one counts as an update.
+        versionCode((findProperty("karmVersionCode") ?: "1").toInteger())
+        versionName(findProperty("karmVersionName") ?: "0.1.0")
+        // Only builds published from main update themselves.
+        buildConfigField "boolean", "KARM_UPDATES", (findProperty("karmUpdates") == "true").toString()
+        // Where they come from; another address is only for testing updates.
+        buildConfigField "String", "KARM_RELEASES", "\"${findProperty("karmReleases") ?: "https://github.com/formstr-hq/super-app/releases/download/"}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+    }
+    buildFeatures {
+        buildConfig = true
     }
     buildTypes {
         release {

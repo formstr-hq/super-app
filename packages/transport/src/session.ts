@@ -1,13 +1,20 @@
 import {
+  CHECK_RETRY_MS,
+  CHECK_TIMEOUT_MS,
   COALESCE_MS,
+  CONNECT_TIMEOUT_MS,
   DELAYED_ACK_MS,
   HEARTBEAT_MS,
-  MISSED_PONGS_DEAD,
+  IN_FLIGHT_MS,
+  KEEP_SILENT_MS,
+  MISSED_PINGS_DEAD,
   MTU,
+  RESEND_AFTER_MS,
   RETRANSMIT_ATTEMPTS,
   RTO_INITIAL_MS,
   RTO_MAX_MS,
   SEND_WINDOW,
+  SYN_RETRY_MS,
 } from "./constants";
 import { FrameType, type Frame } from "./frame";
 import type { NostrDuplex } from "./types";
@@ -24,11 +31,18 @@ export interface SessionOptions {
   sessionId: string;
   /** Outbound frame sink. */
   send: FrameSink;
+  /**
+   * Can any of our own relays be reached right now? While not, nothing is sent
+   * and the clocks that would end the session stop. Report changes with
+   * {@link Session.linkChanged}. Default: always.
+   */
+  linkUp?: () => boolean;
 }
 
 interface Unacked {
   frame: Frame;
   attempts: number;
+  sentAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -57,6 +71,7 @@ export class Session {
 
   private readonly role: "initiator" | "responder";
   private readonly sink: FrameSink;
+  private readonly linkUp: () => boolean;
 
   private established = false;
   private dead = false;
@@ -79,7 +94,17 @@ export class Session {
 
   // liveness
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private missedPongs = 0;
+  /** Pings since we last heard anything. */
+  private unanswered = 0;
+  private lastHeardAt = Date.now();
+  /** Since when none of our own relays can be reached. */
+  private downSince: number | null = null;
+  /** Opening: when to give up, and the next Syn. */
+  private openTimer: ReturnType<typeof setTimeout> | null = null;
+  private synTimer: ReturnType<typeof setInterval> | null = null;
+  /** `check()`: how long the peer has to answer, null when not checking. */
+  private checkWithin: number | null = null;
+  private checkTimers: Array<ReturnType<typeof setTimeout>> = [];
 
   // readable side
   private controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -97,6 +122,8 @@ export class Session {
     this.id = opts.sessionId;
     this.role = opts.role;
     this.sink = opts.send;
+    this.linkUp = opts.linkUp ?? (() => true);
+    if (!this.linkUp()) this.downSince = Date.now();
 
     this.establishedPromise = new Promise((res, rej) => {
       this.establishedResolve = res;
@@ -125,13 +152,22 @@ export class Session {
       writable,
       closed: this.closedPromise,
       close: () => this.close(),
+      check: (withinMs) => this.check(withinMs),
     };
   }
 
-  /** Initiator only: send Syn and resolve once the handshake completes. */
+  /**
+   * Initiator only: send Syn until the peer answers; resolves then, or rejects
+   * after {@link CONNECT_TIMEOUT_MS}.
+   */
   start(): Promise<void> {
     if (this.role !== "initiator") throw new Error("only the initiator may start()");
-    this.trackAndSend(this.frame(FrameType.Syn, 0, EMPTY));
+    this.openTimer = setTimeout(
+      () => this.fail(new Error("the peer didn't answer")),
+      CONNECT_TIMEOUT_MS,
+    );
+    this.synTimer = setInterval(() => this.sendSyn(), SYN_RETRY_MS);
+    this.sendSyn();
     return this.establishedPromise;
   }
 
@@ -139,6 +175,10 @@ export class Session {
   deliver(frame: Frame): void {
     if (this.dead) return;
     this.clearAcked(frame.ack);
+    this.heard();
+    // Only a peer that accepted the session sends anything else on it.
+    if (this.role === "initiator" && !this.established && frame.type !== FrameType.Fin)
+      this.markEstablished();
     switch (frame.type) {
       case FrameType.Syn:
         this.onSyn();
@@ -155,8 +195,7 @@ export class Session {
         this.rawSend(this.frame(FrameType.Pong, 0, EMPTY));
         break;
       case FrameType.Pong:
-        this.missedPongs = 0;
-        break;
+        break; // heard() did it all
       case FrameType.Fin:
         this.onFin();
         break;
@@ -168,7 +207,44 @@ export class Session {
     await this.closedPromise;
   }
 
+  /**
+   * Is the peer still there? Ask now, and end the session if it doesn't answer
+   * in time. For when a dead connection is likely, e.g. the device woke up.
+   * The time only counts while we can reach a relay ourselves.
+   */
+  check(withinMs = CHECK_TIMEOUT_MS): void {
+    if (this.dead) return;
+    if (!this.established) return this.sendSyn();
+    // The peer has given up on us by now.
+    if (Date.now() - this.lastHeardAt >= KEEP_SILENT_MS)
+      return this.fail(new Error("silent for too long"));
+    this.unanswered = 0;
+    this.checkWithin = Math.min(this.checkWithin ?? Infinity, withinMs);
+    this.ask();
+  }
+
+  /** Our own way to the relays came back, or went away. */
+  linkChanged(up: boolean): void {
+    if (this.dead) return;
+    if (!up) {
+      this.downSince ??= Date.now();
+      this.stopAsking();
+      return;
+    }
+    this.downSince = null;
+    if (!this.established) return this.sendSyn();
+    this.unanswered = 0;
+    this.resend(0);
+    if (this.checkWithin !== null) this.ask();
+    else this.ping();
+  }
+
   // --- handshake ---------------------------------------------------------
+
+  private sendSyn(): void {
+    if (this.role === "initiator" && !this.established)
+      this.rawSend(this.frame(FrameType.Syn, 0, EMPTY));
+  }
 
   private onSyn(): void {
     if (!this.established) this.markEstablished();
@@ -179,13 +255,13 @@ export class Session {
   }
 
   private onSynAck(): void {
-    if (!this.established) this.markEstablished();
     // Confirm so the responder stops retransmitting its SynAck.
     this.rawSend(this.frame(FrameType.Ack, 0, EMPTY));
   }
 
   private markEstablished(): void {
     this.established = true;
+    this.stopOpening();
     this.establishedResolve();
     this.startHeartbeat();
   }
@@ -277,12 +353,13 @@ export class Session {
     return { session: this.id, type, seq, ack: this.recvNext - 1, payload };
   }
 
+  /** Without a relay there's no point: whatever matters goes out when one is back. */
   private rawSend(frame: Frame): void {
-    if (!this.dead) this.sink(frame);
+    if (!this.dead && this.linkUp()) this.sink(frame);
   }
 
   private trackAndSend(frame: Frame): void {
-    const entry: Unacked = { frame, attempts: 0, timer: null };
+    const entry: Unacked = { frame, attempts: 0, sentAt: Date.now(), timer: null };
     this.unacked.set(frame.seq, entry);
     this.rawSend(frame);
     this.arm(entry);
@@ -292,14 +369,34 @@ export class Session {
     const rto = Math.min(RTO_INITIAL_MS * 2 ** entry.attempts, RTO_MAX_MS);
     entry.timer = setTimeout(() => {
       if (this.dead) return;
+      if (!this.linkUp()) return this.arm(entry); // not the peer's fault
       if (entry.attempts >= RETRANSMIT_ATTEMPTS) {
         this.fail(new Error("peer unresponsive"));
         return;
       }
       entry.attempts++;
+      entry.sentAt = Date.now();
       this.rawSend(entry.frame);
       this.arm(entry);
     }, rto);
+  }
+
+  /**
+   * Start over with everything unconfirmed: send again now what is older than
+   * `olderThanMs`. The rest may be on its way, so it gets the shortest wait,
+   * not the long one it had backed off to.
+   */
+  private resend(olderThanMs: number): void {
+    const now = Date.now();
+    for (const entry of this.unacked.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.attempts = 0;
+      if (now - entry.sentAt >= olderThanMs) {
+        entry.sentAt = now;
+        this.rawSend(entry.frame);
+      }
+      this.arm(entry);
+    }
   }
 
   private clearAcked(ack: number): void {
@@ -332,16 +429,62 @@ export class Session {
 
   // --- liveness ----------------------------------------------------------
 
+  private heard(): void {
+    const silence = Date.now() - this.lastHeardAt;
+    this.lastHeardAt = Date.now();
+    this.unanswered = 0;
+    this.checkWithin = null;
+    this.stopAsking();
+    // It's back after a gap: don't leave it waiting for a slow retransmit.
+    if (silence >= RESEND_AFTER_MS) this.resend(IN_FLIGHT_MS);
+  }
+
+  private ping(): void {
+    this.rawSend(this.frame(FrameType.Ping, 0, EMPTY));
+  }
+
   private startHeartbeat(): void {
     if (this.heartbeatTimer) return;
-    this.heartbeatTimer = setInterval(() => {
-      if (this.missedPongs >= MISSED_PONGS_DEAD) {
-        this.fail(new Error("peer timed out"));
-        return;
-      }
-      this.missedPongs++;
-      this.rawSend(this.frame(FrameType.Ping, 0, EMPTY));
-    }, HEARTBEAT_MS);
+    this.heartbeatTimer = setInterval(() => this.beat(), HEARTBEAT_MS);
+  }
+
+  private beat(): void {
+    const now = Date.now();
+    if (this.role === "responder") {
+      // Phones go quiet for a while (asleep, no signal) and come back.
+      if (now - this.lastHeardAt >= KEEP_SILENT_MS) return this.fail(new Error("peer timed out"));
+    } else if (this.downSince !== null) {
+      if (now - this.downSince >= KEEP_SILENT_MS) this.fail(new Error("no relay for too long"));
+      return;
+    } else if (this.unanswered >= MISSED_PINGS_DEAD) {
+      return this.fail(new Error("peer timed out"));
+    }
+    this.unanswered++;
+    this.ping();
+  }
+
+  /** The asking part of `check()`; starts over whenever a relay comes back. */
+  private ask(): void {
+    this.stopAsking();
+    if (this.checkWithin === null || !this.linkUp()) return;
+    const within = this.checkWithin;
+    this.ping();
+    for (let at = CHECK_RETRY_MS; at < within; at += CHECK_RETRY_MS)
+      this.checkTimers.push(setTimeout(() => this.ping(), at));
+    this.checkTimers.push(
+      setTimeout(() => this.fail(new Error("the peer didn't answer a check")), within),
+    );
+  }
+
+  private stopAsking(): void {
+    for (const t of this.checkTimers) clearTimeout(t);
+    this.checkTimers = [];
+  }
+
+  private stopOpening(): void {
+    if (this.openTimer) clearTimeout(this.openTimer);
+    if (this.synTimer) clearInterval(this.synTimer);
+    this.openTimer = this.synTimer = null;
   }
 
   // --- teardown ----------------------------------------------------------
@@ -353,12 +496,14 @@ export class Session {
   private finish(): void {
     if (this.dead) return;
     this.flushPending(); // best-effort flush of buffered bytes before closing
-    this.rawSend(this.frame(FrameType.Fin, 0, EMPTY));
+    this.sink(this.frame(FrameType.Fin, 0, EMPTY));
     this.teardown();
   }
 
   private fail(err: Error): void {
     if (this.dead) return;
+    // In case the peer is there after all: it needn't keep its half.
+    this.sink(this.frame(FrameType.Fin, 0, EMPTY));
     if (!this.established) this.establishedReject(err);
     if (!this.readableClosed) {
       this.readableClosed = true;
@@ -374,6 +519,9 @@ export class Session {
   private teardown(): void {
     if (this.dead) return;
     this.dead = true;
+    if (!this.established) this.establishedReject(new Error("session closed"));
+    this.stopOpening();
+    this.stopAsking();
     for (const e of this.unacked.values()) if (e.timer) clearTimeout(e.timer);
     this.unacked.clear();
     if (this.ackTimer) clearTimeout(this.ackTimer);

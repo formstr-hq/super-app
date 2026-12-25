@@ -1,0 +1,413 @@
+/**
+ * Projects shared with other people. The board is an encrypted Formstr Kanban
+ * team board; this keeps the copy on this computer and the shared one the same.
+ *
+ * Everything that works on a board (the app, agents, reviews) keeps using the
+ * local one, so it's as fast as before and works offline. After each change,
+ * and whenever someone else changes something, the two are compared with what
+ * they last agreed on: our differences go out, theirs come in, field by field.
+ *
+ * It signs with a key made here for this project. The person allowed it once,
+ * in the app; their own key never comes here. It can only write cards and
+ * comments, and counts only while they're on the project.
+ *
+ * Being on a project gives nobody access to this computer: cards are the only
+ * thing read from it, and nothing on them starts an agent.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+
+import {
+  KanbanSDK,
+  LocalSigner,
+  viewKeyFromNsec,
+  type KanbanBoard,
+  type SubscriptionHandle,
+} from "@formstr/kanban-sdk";
+import { nip19 } from "nostr-tools";
+import WebSocket from "ws";
+
+import type { BoardStore } from "./boards.js";
+import type { ProjectStore } from "./projects.js";
+import {
+  applyRemote,
+  changedFields,
+  commentTags,
+  draftOf,
+  FIELDS,
+  fieldsOf,
+  readRemote,
+  withRanks,
+  type Synced,
+} from "./sharedCards.js";
+
+// The relay library uses the platform's; older Node versions have none.
+(globalThis as { WebSocket?: unknown }).WebSocket ??= WebSocket;
+
+/** How a shared project is doing, for the app. */
+export interface SharedStatus {
+  coordinate: string;
+  /** Not sent yet: it goes out when the relays can be reached. */
+  waiting: boolean;
+  /** Why it isn't up to date, in plain words. */
+  problem?: string;
+  /** We're no longer on it, or this computer isn't. The board stays as it was. */
+  removed?: boolean;
+}
+
+interface State {
+  secret: string;
+  /** What both sides last agreed on, by card. */
+  agreed: Record<string, Synced>;
+  /** The newest change to the board's people or keys we've seen. */
+  lastChange: number;
+}
+
+interface Running {
+  board?: KanbanBoard;
+  sdk: KanbanSDK;
+  watch?: SubscriptionHandle;
+  timer?: NodeJS.Timeout;
+  syncing?: Promise<void>;
+  again: boolean;
+  status: Omit<SharedStatus, "coordinate">;
+}
+
+const SOON_MS = 400;
+/** Also without news: a relay connection can die quietly. */
+const POLL_MS = 60_000;
+/** Relays hand out events by date, a few hundred at a time, so don't write faster than that. */
+const PER_SECOND = 90;
+
+export class TeamBoards {
+  private readonly running = new Map<string, Running>();
+  private readonly poll: NodeJS.Timeout;
+  private stopped = false;
+
+  constructor(
+    private readonly deps: {
+      dir: string;
+      projects: ProjectStore;
+      boards: BoardStore;
+      relays: string[];
+      /** A board, or how sharing is going, changed. */
+      changed: (projectId: string) => void;
+      log?: (line: string) => void;
+    },
+  ) {
+    deps.boards.onChange = (projectId) => this.soon(projectId);
+    this.poll = setInterval(() => {
+      for (const p of deps.projects.list()) if (p.shared) void this.sync(p.id, true);
+    }, POLL_MS);
+    this.poll.unref();
+    for (const p of deps.projects.list()) if (p.shared) this.soon(p.id);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.poll);
+    for (const id of [...this.running.keys()]) this.close(id);
+  }
+
+  status(projectId: string): SharedStatus | undefined {
+    const shared = this.deps.projects.find(projectId).shared;
+    if (!shared) return undefined;
+    const status = this.running.get(projectId)?.status ?? { waiting: true };
+    return { coordinate: shared.coordinate, ...status };
+  }
+
+  /** `_karm/share/*`, from a device. */
+  async request(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const project = this.deps.projects.find(params.projectId);
+    switch (method) {
+      case "_karm/share/computer":
+        return { pubkey: await this.signer(project.id).getPublicKey(), name: hostname() };
+      case "_karm/share/start":
+        return this.start(project.id, params);
+      case "_karm/share/info":
+        if (!project.shared) throw new Error("This project isn't shared.");
+        return { ...this.status(project.id), key: project.shared.key };
+      case "_karm/share/refresh":
+        await this.sync(project.id);
+        return { ...this.status(project.id) };
+      case "_karm/share/stop":
+        this.forget(project.id);
+        this.deps.projects.setShared(project.id, undefined);
+        this.deps.changed(project.id);
+        return {};
+      default:
+        throw new Error("This computer's Karm doesn't know how to do that. Update it there.");
+    }
+  }
+
+  /** The project was deleted here. Others keep the shared board. */
+  forget(projectId: string): void {
+    this.close(projectId);
+    rmSync(this.file(projectId), { force: true });
+  }
+
+  private async start(projectId: string, params: Record<string, unknown>): Promise<unknown> {
+    const coordinate = String(params.coordinate ?? "");
+    const key = String(params.key ?? "");
+    if (!/^32301:[0-9a-f]{64}:[\w-]+$/.test(coordinate))
+      throw new Error("That isn't a shared project.");
+    viewKeyFromNsec(key); // throws if it isn't one
+    const project = this.deps.projects.find(projectId);
+    if (project.shared && project.shared.coordinate !== coordinate)
+      throw new Error("This project is already shared.");
+    if (!this.deps.projects.accountOf(projectId))
+      throw new Error("Choose your account in this project first.");
+    const board = await this.sdk(projectId).openTeam(coordinate, key);
+    if (!board) throw new Error("The shared project can't be reached right now. Try again.");
+    const me = await this.signer(projectId).getPublicKey();
+    const mine = board.team!.computers.find((c) => c.pubkey === me);
+    if (mine?.person !== this.deps.projects.accountOf(projectId)!.pubkey)
+      throw new Error("This computer hasn't been added to the shared project yet. Try again.");
+    this.deps.projects.setShared(projectId, { coordinate, key });
+    await this.sync(projectId);
+    return { ...this.status(projectId) };
+  }
+
+  private soon(projectId: string): void {
+    if (this.stopped || !this.deps.projects.list().some((p) => p.id === projectId && p.shared))
+      return;
+    const run = this.run(projectId);
+    clearTimeout(run.timer);
+    run.timer = setTimeout(() => void this.sync(projectId), SOON_MS);
+  }
+
+  /** Bring both sides together. One at a time per project; asked again meanwhile, once more after. */
+  private async sync(projectId: string, rewatch = false): Promise<void> {
+    const run = this.run(projectId);
+    if (run.syncing) {
+      run.again = true;
+      return run.syncing;
+    }
+    const before = JSON.stringify(run.status);
+    run.syncing = this.syncOnce(projectId, run, rewatch)
+      .catch((e: Error) => {
+        run.status = { ...run.status, waiting: this.unsent(projectId), problem: e.message };
+        this.deps.log?.(`shared project ${projectId}: ${e.message}`);
+      })
+      .finally(() => {
+        run.syncing = undefined;
+        if (JSON.stringify(run.status) !== before) this.deps.changed(projectId);
+        if (run.again) {
+          run.again = false;
+          this.soon(projectId);
+        }
+      });
+    return run.syncing;
+  }
+
+  private async syncOnce(projectId: string, run: Running, rewatch: boolean): Promise<void> {
+    const { projects, boards } = this.deps;
+    const project = projects.find(projectId);
+    if (!project.shared) return;
+    const me = projects.accountOf(projectId);
+    if (!me) throw new Error("Your account in this project was removed from this computer.");
+
+    const { sdk } = run;
+    const state = this.state(projectId);
+    const board = await sdk.openTeam(project.shared.coordinate, project.shared.key);
+    // A relay that can't be reached answers "nothing", which mustn't look like being removed.
+    if (!board || board.team!.lastChange < state.lastChange)
+      throw new Error("The shared project can't be reached right now.");
+
+    const computer = await this.signer(projectId).getPublicKey();
+    if (!board.team!.computers.some((c) => c.pubkey === computer && c.person === me.pubkey)) {
+      run.status = { waiting: false, removed: true };
+      run.watch?.unsub();
+      run.watch = undefined;
+      return;
+    }
+
+    // Who to listen to, and under which keys, comes from the board.
+    if (!run.watch || rewatch || run.board?.team?.lastChange !== board.team!.lastChange) {
+      run.watch?.unsub();
+      run.watch = sdk.watchTeam(board, () => this.soon(projectId));
+    }
+    run.board = board;
+
+    const [cards, comments] = await Promise.all([sdk.fetchCards(board), sdk.fetchComments(board)]);
+    const there = new Map(readRemote(board, cards, comments).map((r) => [r.id, r]));
+    const raw = new Map(cards.map((c) => [c.id, c]));
+
+    const ranked = withRanks(boards.get(projectId).cards);
+    boards.replace(projectId, ranked);
+    const before = ranked;
+
+    let sent = 0;
+    const failed: string[] = [];
+    const send = async (what: string, write: () => Promise<unknown>): Promise<boolean> => {
+      if (++sent % PER_SECOND === 0) await new Promise((r) => setTimeout(r, 1000));
+      try {
+        await write();
+        return true;
+      } catch (e) {
+        failed.push(
+          /too large/.test((e as Error).message)
+            ? `"${what}" is too long to share.`
+            : `"${what}" couldn't be sent.`,
+        );
+        this.deps.log?.(`shared project ${projectId}: ${(e as Error).message}`);
+        return false;
+      }
+    };
+
+    for (const card of before) {
+      const agreed = state.agreed[card.id];
+      const remote = there.get(card.id);
+      const fields = fieldsOf(card);
+      if (!agreed && !remote) {
+        const agent = card.author?.agent;
+        const { extraTags, ...draft } = draftOf(fields, FIELDS, card, me);
+        const ok = await send(card.title, () =>
+          sdk.createCard(board, {
+            ...draft,
+            title: card.title,
+            id: card.id,
+            extraTags: [
+              ...extraTags.filter((t) => t.length > 1),
+              ["karm-created", card.createdAt],
+              ...(agent ? [["karm-author", agent]] : []),
+            ],
+          }),
+        );
+        if (!ok) continue;
+      } else if (remote && !remote.removed) {
+        const changed = changedFields(fields, agreed?.fields ?? remote.fields, remote.fields);
+        if (changed.length > 0)
+          await send(card.title, () =>
+            sdk.updateCard(board, raw.get(card.id)!, draftOf(fields, changed, card, me)),
+          );
+      } else continue; // removed there, or this relay doesn't have it just now
+
+      const known = new Set([
+        ...(agreed?.comments ?? []),
+        ...(remote?.comments ?? []).map((c) => c.id),
+      ]);
+      for (const c of card.comments) {
+        // Only what was written here: other people's came from the board.
+        if (known.has(c.id) || (c.account && c.account.pubkey !== me.pubkey)) continue;
+        await send(card.title, () =>
+          sdk.createComment(board, card.id, {
+            id: c.id,
+            content: c.text,
+            extraTags: commentTags(c, me),
+          }),
+        );
+      }
+    }
+    const here = new Set(before.map((c) => c.id));
+    for (const id of Object.keys(state.agreed)) {
+      const remote = raw.get(id);
+      if (!here.has(id) && remote && !remote.binned)
+        await send(remote.title, () => sdk.binCard(board, remote));
+    }
+
+    // Read again after writing: what's on the board now is what both sides agree on.
+    const [cardsNow, commentsNow] = sent
+      ? await Promise.all([sdk.fetchCards(board), sdk.fetchComments(board)])
+      : [cards, comments];
+    const now = readRemote(board, cardsNow, commentsNow);
+    const next = applyRemote(boards.get(projectId).cards, before, now, me);
+    if (JSON.stringify(next) !== JSON.stringify(boards.get(projectId).cards)) {
+      boards.replace(projectId, next);
+      this.deps.changed(projectId);
+    }
+    const agreed = { ...state.agreed };
+    for (const r of now) {
+      if (r.removed) delete agreed[r.id];
+      else agreed[r.id] = { fields: r.fields, comments: r.comments.map((c) => c.id) };
+    }
+    this.save(projectId, { ...state, agreed, lastChange: board.team!.lastChange });
+    const waiting = this.unsent(projectId);
+    run.status = {
+      waiting,
+      ...(failed.length ? { problem: [...new Set(failed)].slice(0, 3).join(" ") } : {}),
+    };
+    // Something changed here meanwhile. What failed waits for the next change or poll.
+    if (waiting && !failed.length) run.again = true;
+  }
+
+  /** Is there anything here the others don't have yet? */
+  private unsent(projectId: string): boolean {
+    const { agreed } = this.state(projectId);
+    const me = this.deps.projects.accountOf(projectId);
+    const cards = this.deps.boards.get(projectId).cards;
+    const ids = new Set(cards.map((c) => c.id));
+    return (
+      Object.keys(agreed).some((id) => !ids.has(id)) ||
+      cards.some((card) => {
+        const a = agreed[card.id];
+        if (!a) return true;
+        const fields = fieldsOf(card);
+        const known = new Set(a.comments);
+        return (
+          changedFields(fields, a.fields, a.fields).length > 0 ||
+          card.comments.some(
+            (c) => !known.has(c.id) && (!c.account || c.account.pubkey === me?.pubkey),
+          )
+        );
+      })
+    );
+  }
+
+  private run(projectId: string): Running {
+    let run = this.running.get(projectId);
+    if (!run) {
+      run = { sdk: this.sdk(projectId), again: false, status: { waiting: true } };
+      this.running.set(projectId, run);
+    }
+    return run;
+  }
+
+  private sdk(projectId: string): KanbanSDK {
+    return (
+      this.running.get(projectId)?.sdk ??
+      new KanbanSDK({ signer: this.signer(projectId), relays: this.deps.relays })
+    );
+  }
+
+  private close(projectId: string): void {
+    const run = this.running.get(projectId);
+    if (!run) return;
+    clearTimeout(run.timer);
+    run.watch?.unsub();
+    run.sdk.dispose();
+    this.running.delete(projectId);
+  }
+
+  /** This computer's key for a project: a new one each, so relays can't link them. */
+  private signer(projectId: string): LocalSigner {
+    const decoded = nip19.decode(this.state(projectId).secret);
+    if (decoded.type !== "nsec") throw new Error("This project's key is damaged.");
+    return new LocalSigner(decoded.data);
+  }
+
+  private state(projectId: string): State {
+    const file = this.file(projectId);
+    if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")) as State;
+    const state: State = {
+      secret: nip19.nsecEncode(new LocalSigner().getSecretKey()),
+      agreed: {},
+      lastChange: 0,
+    };
+    this.save(projectId, state);
+    return state;
+  }
+
+  private save(projectId: string, state: State): void {
+    mkdirSync(this.deps.dir, { recursive: true, mode: 0o700 });
+    const file = this.file(projectId);
+    writeFileSync(`${file}.tmp`, JSON.stringify(state) + "\n", { mode: 0o600 });
+    renameSync(`${file}.tmp`, file);
+  }
+
+  private file(projectId: string): string {
+    if (!/^[\w-]+$/.test(projectId)) throw new Error("That project no longer exists.");
+    return join(this.deps.dir, `${projectId}.json`);
+  }
+}

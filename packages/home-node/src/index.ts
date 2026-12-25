@@ -1,12 +1,14 @@
 import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
-import { listen } from "@formstr/nostr-transport";
+import { DEFAULT_RELAYS } from "@formstr/kanban-sdk";
 import type { NostrDuplex } from "@formstr/nostr-transport";
+import { listen } from "@formstr/nostr-transport";
 import { getPublicKey, nip19 } from "nostr-tools";
 
+import { AcceptedMessages } from "./acceptedMessages.js";
 import { startAdminServer } from "./admin/server.js";
 import { trackAgents } from "./agents.js";
 import { BoardStore } from "./boards.js";
@@ -16,12 +18,16 @@ import { extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
+import { Owner } from "./owner.js";
+import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
+import { TeamBoards } from "./teamBoards.js";
 import { trashClaudeTranscript } from "./transcripts.js";
+import { watchWake } from "./wake.js";
 
 /**
  * A relay refusing a connection or dropping one must never take the home node
@@ -70,8 +76,12 @@ function main(): void {
     (cmd) => cfg.exposed.some((h) => cmd.includes(h.command)) || cmd.includes("karm-claude"),
   );
   const signer = new LocalSigner(cfg.secretKey);
-  const { runtime, relayStatus } = createNodeRuntime();
   const myPubkey = getPublicKey(cfg.secretKey);
+  const runtime = createNodeRuntime({ signer, myPubkey, privacy: cfg.privacy });
+  const stopWatching = watchWake((why) => {
+    console.log(why === "sleep" ? "woke up: checking relays" : "network changed: checking relays");
+    runtime.wake();
+  });
   const state = new HomeNodeState();
 
   // Our own relay first: devices that can reach this machine use it, the rest
@@ -131,19 +141,37 @@ function main(): void {
   };
   let projects: ProjectStore | undefined;
   try {
-    projects = new ProjectStore(join(dirname(cfg.path), "projects.json"));
+    projects = new ProjectStore(join(dirname(cfg.path), "projects.json"), () => [
+      ...(cfg.owners ?? []),
+    ]);
   } catch (e) {
     // Conversations still work; the file is left as it is to be repaired.
     console.error(`projects.json can't be read: ${(e as Error).message}`);
   }
   const adminHost = resolveAdminHosts(cfg.admin.host).hosts[0];
+  const boards = new BoardStore(join(dirname(cfg.path), "boards"));
   const hub = new AgentHub({
     projects,
-    boards: new BoardStore(join(dirname(cfg.path), "boards")),
+    boards,
+    ...(projects && {
+      team: (changed: (projectId: string) => void) =>
+        new TeamBoards({
+          dir: join(dirname(cfg.path), "shared"),
+          projects,
+          boards,
+          relays: DEFAULT_RELAYS,
+          changed,
+          log: (line) => console.log(line),
+        }),
+    }),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
+    pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
+    accepted: new AcceptedMessages(join(dirname(cfg.path), "accepted-messages.json"), (line) =>
+      console.error(line),
+    ),
     // What you last picked for each agent (the older dashboard "model" setting
     // counts as opencode's).
     defaults: (id) => ({
@@ -162,13 +190,18 @@ function main(): void {
     connectDevice(duplex, hub, state, name);
   });
 
+  const owner = new Owner({ cfg, nodePubkey: myPubkey, state });
+  // Devices still holding a connection from before a restart open a new one now.
+  void listener.announce([...cfg.whitelist].filter((pk) => pk !== myPubkey));
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
   const stopPairing = pairing.start();
   const admin = startAdminServer({
     cfg,
     state,
     myPubkey,
-    relayStatus,
+    relayStatus: () => runtime.status(),
+    busy: () => hub.live().some((s) => s.busy || s.waiting),
+    owner,
     mcp: (token, msg) => hub.mcp(token, msg),
     extraRoutes: pairing.routes,
   });
@@ -180,6 +213,7 @@ function main(): void {
     console.log("\nshutting down…");
     admin.close();
     stopPairing();
+    stopWatching();
     localRelay?.close();
     hub.stop();
     void listener.close().finally(() => process.exit(0));
@@ -195,4 +229,5 @@ function main(): void {
   }
 }
 
-main();
+if (process.argv[2] === PAGES_COMMAND) void runPagesTools(process.argv[3]);
+else main();

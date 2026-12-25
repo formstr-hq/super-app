@@ -27,8 +27,8 @@ same code runs in Node/Deno/RN.
 The core depends on only two `@formstr/core` interfaces, both already
 environment-agnostic:
 
-- `NostrRuntimeContract` — `subscribe / publish / fetchOne / querySync`. All
-  network I/O. Browser passes its relay-pool runtime; Node passes its own.
+- `TransportRuntime` — `subscribe / publish`, the part of `NostrRuntimeContract`
+  the transport uses. All network I/O. Both sides pass a `RelayLinks` (§11).
 - `NostrSigner` — `getPublicKey / signEvent / nip44Encrypt / nip44Decrypt`.
   Identity + crypto. Works with Local/NIP-07/NIP-46 signers unchanged.
 
@@ -108,10 +108,11 @@ wrap  (kind 21059): ephemeral one-time key, [["p", peerPubkey]]
 
 ## 5. Subscription filters
 
-- nip44: `{ kinds:[opts.kind], "#p":[myPubkey], since: connectTime }` — `since`
-  is safe because timestamps are real.
-- nip59: `{ kinds:[21059], "#p":[myPubkey] }` — **no `since`** (or `since = now -
-2 days`) because of the ±2-day jitter. De-dup (§6) absorbs any redelivery.
+- nip44: `{ kinds:[opts.kind], "#p":[myPubkey] }`
+- nip59: `{ kinds:[21059], "#p":[myPubkey] }`
+
+**Never a `since`**, not even after a reconnect: a peer whose clock is behind
+would be filtered out. The kinds are ephemeral, so there is no history to skip.
 
 ## 6. Reliability layer (`Session`)
 
@@ -119,7 +120,8 @@ Nostr gives signed pub/sub but not ordering, delivery, or de-dup. `Session`
 rebuilds a reliable ordered stream on top. TCP-ish but **frame-indexed**, not
 byte-indexed (frames are our retransmit unit).
 
-- **Handshake (2-way)**: initiator → `Syn` (seq=0, session id, params in
+- **Handshake (2-way)**: the initiator sends `Syn` every 1.5 s and gives up after
+  12 s. Initiator → `Syn` (seq=0, session id, params in
   payload); responder checks allowlist → `SynAck` (echoes session id, its ISN).
   First `Data` frame's `ack` confirms the reverse direction (no separate 3rd
   ACK needed).
@@ -136,9 +138,26 @@ byte-indexed (frames are our retransmit unit).
 - **Flow control**: bounded send window of **32 unacked frames**; the
   `WritableStream` applies backpressure when full, so a slow reader can't be
   flooded.
-- **Liveness**: `Ping` every **15 s** idle; **2** missed `Pong`s (~45 s) →
-  dead.
+- **Liveness**: `Ping` every **15 s**. **Any frame** from the peer counts as life,
+  not only a `Pong`. The initiator gives up after **2** unanswered pings in a row
+  (~45 s); the responder keeps a silent peer's session for **2 minutes**, because
+  phones go quiet and come back.
+- **Our own gaps don't count**: while none of our relays can be reached
+  (`TransportRuntime.reachable`) nothing is sent and those clocks stop, for up to 2
+  minutes. When a relay is back, everything unconfirmed goes out again at once.
+- **After a silence** of 5 s or more, the first frame heard makes a side send its
+  unconfirmed frames again, rather than wait out a backed-off retransmit.
+- **`check()`**: ping now, and end the session without an answer in 4 s (counted
+  only while a relay can be reached). For when the device woke up. If the peer was
+  last heard over 2 minutes ago, it ends at once.
+- **Unknown session**: `Data` or `Ping` from an allowed peer for a session the
+  responder doesn't have is answered with `Fin` (at most once a second per session),
+  so the peer reconnects at once. Never in answer to an `Ack` or `Fin`.
+- **`announce()`**: a responder that just started sends its peers a `Ping` with an
+  all-zero session id. A peer with a session checks it, and learns that it's gone.
+  Older peers ignore it.
 - **Teardown**: `Fin` exchange, then `closed` resolves. Either side may initiate.
+  Giving up also sends one. `Listener.close()` waits up to 1.5 s for them to leave.
 - **Multiplexing**: keyed by `(senderPubkey, sessionId)`, so one peer can hold
   several concurrent sessions.
 
@@ -184,6 +203,43 @@ listener.onConnection((duplex) => pipeToAcpHarness(duplex));
 `opts: { runtime, signer, relays, privacy?, kind? }` — all injected, nothing
 platform-specific.
 
+## 11. Relay links (`relayLinks.ts`)
+
+`RelayLinks` holds one socket per relay, shared by all subscriptions. It exists
+because nostr-tools' `SimplePool` stops listening after a dropped socket; its
+`enableReconnect` gives up if the first connection fails and adds `since` to the
+filters afterwards.
+
+- **Reconnect always**: after 1, 2, 4, 8, 15, then every 30 s (±20%), whether the
+  first connection failed, the socket errored, or it closed. The waits start over
+  after 60 s connected. A socket that hasn't opened in 10 s is abandoned.
+- **Every subscription is sent again on every open**, exactly as given. After
+  `CLOSED` it's asked for again with the same waits.
+- **Silence**: after 25 s without a message, a `REQ` that matches nothing. No
+  answer in 10 s: new socket. Subscriptions the relay never confirmed are sent again.
+- **`wake()`**: check every link now (4 s to answer) and skip any wait. The home
+  node calls it when a 5 s timer arrives over 15 s late (it slept) or its network
+  addresses change (`home-node/src/wake.ts`), the app when it's opened or its
+  network changes (`app/src/karm/comeback.ts`). Until a link has answered, it
+  doesn't count as `reachable()`.
+- **Sending**: an event waits up to 10 s for its relay to come back, and is sent
+  again if the socket dropped before the relay answered.
+- **`rate-limited`**: that relay gets nothing for 5 s, doubling up to 60 s.
+- **Self-test**: the home node sends itself a message through each relay after
+  connecting and every 5 minutes. `listening` is true only if it came back on the
+  current connection. It costs one small event per relay per 5 minutes, and shows
+  the relay that the computer is on.
+- **Relays aren't trusted**: events must match the filter and carry a valid
+  signature; copies from other relays are dropped after that check.
+- **Clock**: relays refuse events with a wrong time. `clockProblem` holds the
+  relay's words. Measured 24 Dec 2026 for ephemeral events: relay.formstr.app takes
+  1 h behind to 15 min ahead; relay.primal.net and offchain.pub refuse 60 s
+  behind; relay.nostr.net took 60 s behind but not 10 min. All took 10 min ahead.
+- With no subscriptions and nothing to send, a link closes after a minute.
+
+Pair requests are signed again for every resend: relays and `RelayLinks` drop an
+event id they've seen, so repeating the same event could never recover a lost answer.
+
 ```
 
 ## Default constants (one place to tune)
@@ -198,6 +254,9 @@ platform-specific.
 | RTO initial / max   | 3 s / 30 s     |
 | retransmit attempts | 8              |
 | delayed-ack timer   | 200 ms         |
+| Syn interval / limit | 1.5 s / 12 s  |
 | heartbeat interval  | 15 s           |
-| missed pongs → dead | 2 (~45 s)      |
+| unanswered pings → dead (initiator) | 2 (~45 s) |
+| silent peer kept / own gap allowed | 2 min |
+| `check()` limit     | 4 s            |
 ```

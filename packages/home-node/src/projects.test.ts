@@ -94,4 +94,31 @@ describe("ProjectStore", () => {
     expect(() => new ProjectStore(file)).toThrow();
     expect(readFileSync(file, "utf8")).toBe("{ not json");
   });
+
+  it("keeps docs on this computer until someone chooses Pages", () => {
+    const store = new ProjectStore(join(mkdtempSync(join(tmpdir(), "karm-docs-")), "p.json"));
+    const { id, docs } = store.save({ name: "Launch" });
+    expect(docs).toBeUndefined();
+    expect(store.save({ id, docs: "pages" }).docs).toBe("pages");
+    expect(store.save({ id, name: "Launch 2" }).docs).toBe("pages");
+    expect(() => store.save({ id, docs: "elsewhere" })).toThrow();
+    expect(store.save({ id, docs: "computer" }).docs).toBeUndefined();
+  });
+
+  it("records work as one of this computer's accounts, or none", () => {
+    const [mine, other] = ["a".repeat(64), "b".repeat(64)];
+    let here = [mine];
+    const store = new ProjectStore(file, () => here);
+    const { id } = store.save({ name: "Launch" });
+    expect(store.accountOf(id)).toBeUndefined();
+    expect(() => store.save({ id, account: { pubkey: other } })).toThrow(/isn't on this computer/);
+    expect(() => store.save({ id, account: { pubkey: "nsec1x" } })).toThrow(/isn't an account/);
+    store.save({ id, account: { pubkey: mine, name: "Al\nice" } });
+    expect(store.save({ id, status: "Going" }).account).toEqual({ pubkey: mine, name: "Al ice" });
+    // Removed from the computer: not used, but the project can still be changed.
+    here = [];
+    expect(store.accountOf(id)).toBeUndefined();
+    expect(store.save({ id, name: "L", account: { pubkey: mine } }).account?.name).toBe("Al ice");
+    expect(store.save({ id, account: null }).account).toBeUndefined();
+  });
 });

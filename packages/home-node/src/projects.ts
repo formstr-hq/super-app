@@ -20,6 +20,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { cleanName, type Account } from "./authors.js";
+import { decodePublicKey } from "./config.js";
 import { fileVersion } from "./docs.js";
 
 export interface KeptConversation {
@@ -43,6 +45,15 @@ export interface Project {
   folderLabel?: string;
   /** The file agents read first, relative to the folder. */
   context?: string;
+  /** Where docs are kept: published on Formstr Pages, or (unset) only on this computer. */
+  docs?: "pages";
+  /**
+   * The account everything done here from this computer is recorded as. One of
+   * this computer's accounts; none for a project of your own.
+   */
+  account?: Account;
+  /** Shared with other people: its board's address and first key. Never sent with the project. */
+  shared?: { coordinate: string; key: string };
   /** Conversations someone chose to keep with the project. */
   conversations: KeptConversation[];
   createdAt: string;
@@ -74,7 +85,11 @@ const labelled = (p: Project): Project => {
 export class ProjectStore {
   private projects: Project[] = [];
 
-  constructor(private readonly file: string) {
+  constructor(
+    private readonly file: string,
+    /** The accounts on this computer, as hex public keys, right now. */
+    readonly accounts: () => string[] = () => [],
+  ) {
     if (!existsSync(file)) return;
     // An unreadable file stops here rather than being overwritten by the next save.
     const raw = JSON.parse(readFileSync(file, "utf8")) as { projects?: Project[] };
@@ -88,6 +103,15 @@ export class ProjectStore {
   /** One project; an error in plain words if it's gone. */
   find(id: unknown): Project {
     return this.get(id);
+  }
+
+  /**
+   * The account to record work in a project as. None once it's been taken off
+   * this computer: nothing more is recorded as it from here.
+   */
+  accountOf(id: unknown): Account | undefined {
+    const { account } = this.get(id);
+    return account && this.accounts().includes(account.pubkey) ? account : undefined;
   }
 
   /** Create a project (no id), or change the fields given (with an id). */
@@ -105,6 +129,19 @@ export class ProjectStore {
       else if (value) next[key] = value;
       else delete next[key];
     }
+    if (input.docs !== undefined) {
+      if (input.docs !== "pages" && input.docs !== "computer")
+        throw new Error("Docs can be kept on this computer or on Formstr Pages.");
+      if (input.docs === "pages") next.docs = "pages";
+      else delete next.docs;
+    }
+    if (input.account !== undefined) {
+      const chosen = (input.account as { pubkey?: unknown } | null)?.pubkey;
+      if (existing?.shared && chosen !== existing.account?.pubkey)
+        throw new Error("This project is shared, so your account in it can't be changed.");
+      if (input.account) next.account = this.chosenAccount(input.account, existing?.account);
+      else delete next.account;
+    }
     if (!next.name) throw new Error("Give the project a name.");
     if (next.folder && next.folder !== existing?.folder) next.folder = checkFolder(next.folder);
     if (next.context && (next.context !== existing?.context || next.folder !== existing?.folder)) {
@@ -117,6 +154,14 @@ export class ProjectStore {
       existing ? this.projects.map((p) => (p === existing ? next : p)) : [...this.projects, next],
     );
     return next;
+  }
+
+  /** Share a project's board, or stop. */
+  setShared(id: unknown, shared: Project["shared"]): void {
+    const project = this.get(id);
+    const next: Project = { ...project, shared };
+    if (!shared) delete next.shared;
+    this.write(this.projects.map((p) => (p === project ? next : p)));
   }
 
   /** Forget a project. Its folder and conversations are left alone. */
@@ -177,6 +222,8 @@ export class ProjectStore {
     if (typeof text !== "string") throw new Error("Nothing to save.");
     if (Buffer.byteLength(text) > MAX_CONTEXT_BYTES) throw new Error("That's too long to save.");
     const path = contextPath(this.get(id));
+    // Saved already, but the answer got lost and the device tries again.
+    if (readFileSync(path, "utf8") === text) return this.readContext(id);
     if (fileVersion(path) !== expected)
       throw new Error("This file changed on the computer while you were editing. Reload it first.");
     writeFileSync(path, text);
@@ -187,6 +234,22 @@ export class ProjectStore {
     const found = this.projects.find((p) => p.id === id);
     if (!found) throw new Error("That project no longer exists.");
     return found;
+  }
+
+  /** `{ pubkey, name }` from a device. The name is the one its profile has there. */
+  private chosenAccount(input: unknown, current?: Account): Account {
+    const { pubkey, name } = input as { pubkey?: unknown; name?: unknown };
+    let hex: string;
+    try {
+      hex = decodePublicKey(String(pubkey ?? ""));
+    } catch {
+      throw new Error("That isn't an account.");
+    }
+    // One that was removed from this computer may stay, so other changes can be saved.
+    if (hex !== current?.pubkey && !this.accounts().includes(hex))
+      throw new Error("That account isn't on this computer. Add it under Devices first.");
+    const known = cleanName(name) ?? (hex === current?.pubkey ? current.name : undefined);
+    return known ? { pubkey: hex, name: known } : { pubkey: hex };
   }
 
   private setConversations(project: Project, conversations: KeptConversation[]): Project {

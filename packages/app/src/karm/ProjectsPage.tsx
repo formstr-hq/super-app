@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useAgentStore } from "./agentStore";
 import { savedHomeNode } from "./homeNodeLink";
+import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { ProjectDialog } from "./ProjectDialog";
 
@@ -12,16 +13,18 @@ import { ProjectDialog } from "./ProjectDialog";
 export function ProjectsUnavailable() {
   const status = useAgentStore((s) => s.status);
   const problem = useAgentStore((s) => s.problem);
-  const connect = useAgentStore((s) => s.connect);
+  const retryNow = useAgentStore((s) => s.retryNow);
   const name = savedHomeNode()?.name ?? "your computer";
   if (status === "unpaired") return <ConnectPrompt />;
-  if (status === "offline")
+  if (problem && (status === "offline" || status === "connecting"))
     return (
       <Box sx={{ textAlign: "center", py: 6 }}>
         <Typography color="text.secondary" sx={{ mb: 1.5 }}>
           {problem}
         </Typography>
-        <Button onClick={() => void connect()}>Try again</Button>
+        <Button onClick={retryNow} disabled={status === "connecting"}>
+          {status === "connecting" ? "Trying…" : "Try again"}
+        </Button>
       </Box>
     );
   if (status === "ready" || status === "working")
@@ -77,6 +80,7 @@ export function ProjectsPage() {
         </Typography>
         {projects.length > 0 && newButton}
       </Box>
+      <Invitations projects={projects} onJoined={(id) => navigate(`/projects/${id}`)} />
       {projects.length === 0 ? (
         <Box sx={{ textAlign: "center", py: 6 }}>
           <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No projects yet</Typography>

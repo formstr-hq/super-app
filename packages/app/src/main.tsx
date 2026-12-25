@@ -7,9 +7,11 @@ import { RouterProvider } from "react-router-dom";
 
 import "./index.css";
 import { AuthDialogs } from "./components/AuthDialogs";
+import { watchConnection } from "./karm/agentStore";
 import { listenForPairLinks } from "./karm/deepLinks";
 import { connectToOwnNode } from "./karm/desktopNode";
 import { isDesktopApp } from "./karm/platform";
+import { startUpdates } from "./karm/updates";
 import { router } from "./router";
 import { useAuthStore, useSettingsStore } from "./stores";
 import { getTheme } from "./theme";
@@ -20,6 +22,10 @@ useAuthStore.getState().init();
 if (isDesktopApp()) void connectToOwnNode();
 // In the phone app, pairing links (karm://pair…) open the pairing screen.
 listenForPairLinks((to) => void router.navigate(to));
+// Reconnect as soon as Karm is opened again or the network changes.
+watchConnection();
+// The desktop and phone apps keep themselves up to date.
+void startUpdates();
 
 function ThemedApp() {
   const themeMode = useSettingsStore((s) => s.themeMode);

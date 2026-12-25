@@ -191,6 +191,11 @@ Agent context (founder: "make it easy to manage, it might get out of hand"): one
 per conversation; the context meter suggests Start fresh at 60%; later, a "what the agent knows"
 view of the pinned pages it starts from, and one session per project.
 
+Wording (founder, 24 Dec): any device can connect, not only phones, so the screens say "device". On a computer,
+`/pair` starts with pasting the link instead of the camera. Agents are shown with their computer ("Claude Code on
+studio-pc"). The app still remembers one computer at a time (`homeNodeLink.ts`): pairing with another replaces it, and
+the desktop app always goes back to its own.
+
 Away from home: verified 23 Dec through `relay.formstr.app` only (pair 3.5s, tunnel 4.7s, Claude
 answers ~18s; `NODE_RELAYS=… E2E_PHONE_RELAYS=… test:local`). It had rate-limited us on 22 Dec.
 Known gaps: no in-app Claude sign-in yet
@@ -220,7 +225,7 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   cost next to the context meter.
 - **Connection details** (`connectionStats.ts`, `ConnectionDetails.tsx`): the transport runtime
   records per relay whether it's connected, how fast it accepts sends, failures, and which relay
-  delivered each message first (`pool.trackRelays`/`seenOn`). The status chip says "· direct" or
+  delivered each message first (`RelayLinks` hooks). The status chip says "· direct" or
   "· via relay.formstr.app"; tap for every route and "Copy details" (JSON for bug reports).
 - **Phone browser works without the app**: the QR is now a web link
   (`https://super-app-app.vercel.app/pair?n=…`, `VITE_KARM_WEB_URL`), which the app's scanner also
@@ -328,6 +333,12 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   while the agent works and goes to Review when its turn ends, finished or with a question. "Ask for
   changes" goes to the same conversation, reopened if needed. **Only the person moves a card to
   Done.** Permission questions wait ("needs your OK" on the card) for whoever opens the conversation.
+- **Reviews by another agent**: "Ask for a review" on a card in Doing or Review starts a new conversation
+  (any agent on the computer) with the card, its comments and your instructions, such as "test it
+  yourself" or "record a video". The card stays in Review ("being reviewed"); nothing else can start on
+  it meanwhile, and the reviewer can't move or edit it. Its comments go along with the next "Ask for changes",
+  or by themselves with "Send review to …". Recordings stay on the computer, named in the comment:
+  Karm can't play them yet.
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these
@@ -358,6 +369,71 @@ installed NIP-55 signer apps (Amber, …) and resume them silently from the cach
 pubkey. Sign-out clears the account; secure-store custody, recovery files and
 device sync remain the later architecture steps.
 
+### Updates (branch `feat/karm-updates`, 23 Dec)
+
+Founder: the app finds, downloads and installs updates by itself; on by default, can be turned off
+(Settings → General → Update automatically).
+
+- **Who decides, who does**: `packages/app/src/karm/updates.ts` decides when (at launch, then every 4
+  hours); `src-tauri/src/updates.rs` and Android's `KarmUpdaterPlugin.java` do the work. On the web there's
+  nothing to update.
+- **Desktop** restarts by itself only after 5 minutes without input in Karm, with nothing half-typed, and no agent
+  working or waiting for an answer (`busy` in the home node's `/api/status`; if the node can't say, it waits).
+  Otherwise a line at the top offers "Restart now". AppImage and macOS files are replaced as soon as they're
+  downloaded, so quitting also finishes the update. `.deb`, `.rpm` and `.msi` ask for a password, so those only
+  install when the person presses Update.
+- **Turned off**, nothing is checked, downloaded or replaced by itself. "Check now" only looks; Update installs.
+- **Android** installs 5 s after you leave the app. The first update asks (allow installs from Karm, confirm);
+  after that Android 12+ doesn't. Google Play Protect may still ask about a build it hasn't seen.
+- **Versions**: CI sets `major.minor.<run number>` (0.1.17), Android's version code is the run number. Release
+  tags are `karm-v0.1.17`.
+- **Feed**: small JSON files on the fixed release `karm-updates`, one per platform and installer
+  (`scripts/update-feed.mjs`), so a platform that didn't build keeps its last version. A release now goes out with
+  whatever built: it used to need every platform, and GitHub often had no macOS runner.
+- **Only published builds update** (`KARM_UPDATES`, main only). `tauri dev` and branch builds never replace
+  themselves.
+- **Keys**: desktop updates are signed (`TAURI_SIGNING_PRIVATE_KEY`, from `~/.config/karm/karm-updater.key`;
+  public half in `tauri.conf.json`); Android needs `ANDROID_DEBUG_KEYSTORE_BASE64`. Without these secrets builds
+  still work but don't update. **Back both files up**: if one is lost, everyone has to reinstall by hand.
+- Builds from before this can't update: install once more by hand. On Android, uninstall first (and pair again),
+  because old APKs were signed with throwaway keys.
+
+### Relay connections that recover (branch `feat/karm-relay-links`, 24 Dec)
+
+Step 1 of the connection plan: the computer used to stop listening on a relay after one dropped connection.
+
+- **`RelayLinks`** (`transport/src/relayLinks.ts`, rules in `transport/DESIGN.md` §11) replaces `NostrRuntime`
+  for the transport, in the home node and the app. Core's `NostrRuntime` is unchanged.
+- **Sleep and network changes**: `home-node/src/wake.ts` notices both and checks every relay at once.
+- **Devices** says "Listening on …" only for relays that brought back the computer's own test message
+  (`relayStatus` in `/api/status`), and says so when a wrong clock is the reason.
+- **Default relays**: relay.formstr.app, relay.primal.net, relay.nostr.net. Configs that still had exactly
+  an earlier default list are moved; edited ones aren't. Phones keep the relays from when they were
+  paired (they share relay.formstr.app) until step 3.
+- Pairing recovers from a lost answer: each resend is a new event.
+
+### The phone reconnects at once (branch `feat/karm-instant-reconnect`, 24 Dec)
+
+Step 2 of the connection plan. Android stops a background app's sockets, so the promise is fast recovery on
+opening Karm, not a permanent connection. Session rules are in `transport/DESIGN.md` §6.
+
+- **When to try** (`app/src/karm/comeback.ts`, `watchConnection` in `agentStore.ts`): opening Karm or a network change
+  checks the connection and retries at once. Otherwise after 1, 2, 4, 8, then every 15 s, and never while Karm is out
+  of sight. Gaps under 2 minutes keep the session, so nothing reloads.
+- **Outbox** (`app/src/karm/outbox.ts`, localStorage): a message stays there until the computer confirms it, and shows
+  "Waiting to send" meanwhile. It's sent with an id (`_meta.karm.messageId`); the hub gives each id to the agent once
+  and answers `_karm/accepted`. Ids are kept in `accepted-messages.json` beside the config, so a restart doesn't
+  forget them; never the text.
+- **Asks before sending** a message older than 10 minutes, or one whose conversation is gone.
+- **An older home node** has no ids (`_meta.karm.messageIds` missing from `initialize`): a message that may have arrived
+  gets "Send again", as before.
+- **What's wrong** (`app/src/karm/trouble.ts`): device offline, no relay, wrong clock, or the computer isn't answering.
+  A removed device can't be told apart from a computer that's off, so the text says both.
+- **Edits** to cards and docs stay in their box when saving fails. Saving a doc again with the same text succeeds even
+  if the first try did arrive.
+- **Tests**: `app/test/` runs the app's store against a real relay, transport and hub with a pretend agent.
+- **Known limit**: with the relays fine but the computer suddenly gone, an open conversation takes up to 45 s to say so.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses
@@ -380,3 +456,26 @@ device sync remain the later architecture steps.
 - Default agent host for newcomers: Formstr-hosted (easy) or home node (private)?
 - Rate-limit policy for kinds 20050/21059 on `relay.formstr.app`.
 - Name: Karm. Needs a trademark check before release.
+
+### Pages tools for agents (branch `feat/karm-pages-tools`, 24 Dec)
+
+A project can keep its docs on **Formstr Pages** (Edit project → "Where docs are kept"; `docs: "pages"` in
+`projects.json`, unset = this computer). Its conversations then get `@formstr/mcp` as the MCP server
+`karm-pages`: new, reopened, and started from a card or for a review.
+
+- **No Node or npx:** the MCP is compiled into the home node's own binary, run as
+  `karm-home-node pages-mcp <key file>` (`home-node/src/pagesTools.ts`). Its native keychain library is left
+  out; only stored accounts need it.
+- **Agent key** (`agentKey.ts`): `agent-key.json` beside the config, mode 600, made on first use. Never the
+  account's key or the node's. An unreadable file is an error, not a reason to make a new key: that one
+  couldn't update earlier pages.
+- **The key goes by file path, not in the server's env:** Claude Code puts its MCP config on a command line,
+  which `ps` shows to everyone on the computer.
+- **`BUN_BE_BUN=0` in the server's env matters:** the included Claude Code passes on `BUN_BE_BUN=1`, which
+  would turn our binary into plain Bun.
+- **Not named `formstr`:** someone may have that server themselves, signed in to their own account.
+- **Permissions:** `publish_page` and `read_page` go unasked in Claude Code. opencode allows all tools unless
+  set to ask; then it asks about a piece of code, which Karm doesn't answer for the person.
+- **Vendored build:** `home-node/vendor/` holds the MCP until npm has a version with `publish_page`.
+- **Test:** `build:sidecar`, then `tsx e2e-pages.mts <agent id> [model]` in `packages/home-node`. It gives a
+  real agent a card, publishes a small page to public relays and opens the link under another key.

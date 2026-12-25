@@ -27,7 +27,7 @@ import {
   type ColumnId,
   type ProjectCard,
 } from "./boards";
-import { message, Problem } from "./projectParts";
+import { notSaved, Problem } from "./projectParts";
 
 /** The project's board in the shape Karm's Kanban screens draw. */
 const BOARD: KanbanBoard = {
@@ -75,7 +75,7 @@ export function ActivityLabel({ activity }: { activity: CardActivity }) {
       component="span"
       sx={{ fontSize: 12, fontWeight: 600, color: asking ? "warning.main" : "success.main" }}
     >
-      {asking ? "needs your OK" : "working now"}
+      {asking ? "needs your OK" : activity === "reviewing" ? "being reviewed" : "working now"}
     </Typography>
   );
 }
@@ -131,7 +131,7 @@ function NewCardDialog({
       await addCard(projectId, { title, description, column });
       onClose();
     } catch (e) {
-      setProblem(message(e));
+      setProblem(notSaved(e));
       setSaving(false);
     }
   };

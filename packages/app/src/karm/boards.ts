@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
+import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
 
 export type ColumnId = "todo" | "doing" | "review" | "done";
@@ -20,23 +21,39 @@ export interface CardLink {
   kind: "doc" | "web";
   target: string;
   title?: string;
+  /** Whose link it is, in a project with an account. */
+  account?: Account;
 }
 
 export interface CardComment {
   id: string;
   by: "person" | "agent" | "karm";
   name: string;
+  /** The account it was written as; for an agent or Karm, the one it works for. */
+  account?: Account;
   text: string;
   at: string;
+  /** Written while reviewing the card, in this conversation. */
+  review?: string;
+  /** A review comment that the agent doing the work has been given. */
+  sent?: boolean;
 }
 
 export interface ProjectCard {
   id: string;
   title: string;
   description: string;
+  /** Who added it, if known. */
+  author?: Author;
+  /** Others who changed its title or description since. */
+  editors?: Author[];
   column: ColumnId;
   agent?: string;
   sessionId?: string;
+  /** Who the agent works for on it. */
+  runFor?: Account;
+  /** The latest review of it, by an agent in a conversation of its own. */
+  review?: { agent: string; sessionId: string; account?: Account };
   links: CardLink[];
   comments: CardComment[];
   createdAt: string;
@@ -83,6 +100,17 @@ export const giveCard = (projectId: string, cardId: string, agent?: string) =>
 /** Tell the agent working on a card what to change, in the same conversation. */
 export const replyToCard = (projectId: string, cardId: string, text: string) =>
   board("reply")(projectId, { cardId, text });
+/** Have an agent look at the work on a card, in a new conversation. */
+export const requestReview = (
+  projectId: string,
+  cardId: string,
+  agent: string,
+  instructions: string,
+) => board("review")(projectId, { cardId, agent, instructions });
+
+/** Has a review found something that the agent who did the work hasn't been told? */
+export const hasFindings = (card: ProjectCard): boolean =>
+  card.comments.some((c) => c.review && !c.sent);
 
 export const listDocs = (projectId: string) =>
   karmRequest<{ docs: DocInfo[] }>("docs/list", { projectId }).then((r) => r.docs);
@@ -108,15 +136,25 @@ export function withCardMoved(
   return others;
 }
 
-/** What a card's agent is doing right now. */
-export type CardActivity = "working" | "asking" | null;
+/** What an agent is doing on a card right now. */
+export type CardActivity = "working" | "reviewing" | "asking" | null;
 
 export function useCardActivity(): (card: ProjectCard) => CardActivity {
   const live = useAgentStore((s) => s.live);
   return (card) => {
-    const on = card.sessionId && live.find((l) => l.sessionId === card.sessionId);
-    return !on ? null : on.waiting ? "asking" : on.busy ? "working" : null;
+    const at = (id?: string) => (id ? live.find((l) => l.sessionId === id) : undefined);
+    const work = at(card.sessionId);
+    const review = at(card.review?.sessionId);
+    if (work?.waiting || review?.waiting) return "asking";
+    return work?.busy ? "working" : review?.busy ? "reviewing" : null;
   };
+}
+
+/** Is it the card's reviewer that needs an answer? */
+export function useReviewerAsking(card: ProjectCard): boolean {
+  return useAgentStore((s) =>
+    s.live.some((l) => l.sessionId === card.review?.sessionId && l.waiting),
+  );
 }
 
 /** The board of a project, kept up to date. */

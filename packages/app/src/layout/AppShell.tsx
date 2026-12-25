@@ -8,6 +8,7 @@ import { AIChatPanel } from "../components/ai/AIChatPanel";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
+import { UpdateBar } from "../karm/UpdateBar";
 import { accentVars, moduleForPath } from "../lib/moduleAccent";
 import { useAuthStore, useSettingsStore, useInvitationsStore } from "../stores";
 
@@ -135,6 +136,7 @@ export function AppShell() {
           transition: "margin 200ms ease",
         }}
       >
+        <UpdateBar />
         <Header
           onLoginClick={() => openAuthModal("login")}
           onOpenCommandPalette={() => setPaletteOpen(true)}

@@ -15,11 +15,13 @@ import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
 import { ago } from "./ConversationList";
 import { KarmScreen } from "./KarmScreen";
+import { PeopleDialog } from "./PeopleDialog";
 import { ActivityLabel, ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { ProjectDialog } from "./ProjectDialog";
@@ -225,6 +227,7 @@ export function ProjectPage() {
   const fresh = useNewConversation();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [people, setPeople] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -234,6 +237,7 @@ export function ProjectPage() {
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
   const board = useBoard(id ?? "");
+  const accounts = useComputerAccounts();
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
     setParams({
@@ -286,6 +290,11 @@ export function ProjectPage() {
         >
           {project.name}
         </Typography>
+        {!older && (
+          <Button size="small" onClick={() => setPeople(true)} sx={{ flexShrink: 0, mt: 0.25 }}>
+            {project.shared ? "People" : "Share"}
+          </Button>
+        )}
         <IconButton onClick={() => setEditing(true)} aria-label="Edit project" title="Edit">
           <Pencil size={17} />
         </IconButton>
@@ -313,6 +322,7 @@ export function ProjectPage() {
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
+      {project.shared && <SharedNote shared={project.shared} />}
 
       {view === "board" && board.cards && (
         <ProjectBoard
@@ -345,6 +355,20 @@ export function ProjectPage() {
               sx={{ mt: 0.5, fontSize: 13, color: "text.secondary", wordBreak: "break-all" }}
             >
               {project.folderLabel ?? project.folder}
+            </Typography>
+          )}
+          {project.account && (
+            <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>
+              {accounts && !accounts.includes(project.account.pubkey) ? (
+                <>
+                  <AccountName account={project.account} /> was removed from the computer, so work
+                  here isn’t recorded as it. Edit the project to choose another.
+                </>
+              ) : (
+                <>
+                  Work from this computer is recorded as <AccountName account={project.account} />
+                </>
+              )}
             </Typography>
           )}
           <Button
@@ -413,6 +437,7 @@ export function ProjectPage() {
           onClose={() => go({ tab: "board" })}
         />
       )}
+      {people && <PeopleDialog project={project} onClose={() => setPeople(false)} />}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
       <Dialog open={deleting} onClose={() => setDeleting(false)}>
         <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>
@@ -442,4 +467,18 @@ export function ProjectPage() {
       </Dialog>
     </KarmScreen>
   );
+}
+
+/** Why the shared board may differ from what others see, if it might. */
+function SharedNote({ shared }: { shared: NonNullable<Project["shared"]> }) {
+  const text = shared.removed
+    ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
+    : shared.problem
+      ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
+      : null;
+  return text ? (
+    <Typography role="status" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
+      {text}
+    </Typography>
+  ) : null;
 }
