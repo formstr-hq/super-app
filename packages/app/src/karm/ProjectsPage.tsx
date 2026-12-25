@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useAgentStore } from "./agentStore";
 import { savedHomeNode } from "./homeNodeLink";
+import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { ProjectDialog } from "./ProjectDialog";
 
@@ -79,6 +80,7 @@ export function ProjectsPage() {
         </Typography>
         {projects.length > 0 && newButton}
       </Box>
+      <Invitations projects={projects} onJoined={(id) => navigate(`/projects/${id}`)} />
       {projects.length === 0 ? (
         <Box sx={{ textAlign: "center", py: 6 }}>
           <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No projects yet</Typography>

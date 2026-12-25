@@ -130,15 +130,18 @@ export function ProjectDialog({
             <TextField
               select
               label="Your account in this project"
+              disabled={!!project?.shared}
               value={account}
               onChange={(e) => setAccount(e.target.value)}
               slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
               helperText={
-                removed
-                  ? "This account was removed from the computer, so work here isn't recorded as it. Choose another, or add it again under Devices."
-                  : account
-                    ? "Cards, comments and agents' work from this computer are recorded as this account, whichever one you're signed in with."
-                    : "Only needed for projects you share. Accounts are added under Devices on the computer."
+                project?.shared
+                  ? "This project is shared, so your account in it can't be changed."
+                  : removed
+                    ? "This account was removed from the computer, so work here isn't recorded as it. Choose another, or add it again under Devices."
+                    : account
+                      ? "Cards, comments and agents' work from this computer are recorded as this account, whichever one you're signed in with."
+                      : "Only needed for projects you share. Accounts are added under Devices on the computer."
               }
             >
               <MenuItem value="">None</MenuItem>

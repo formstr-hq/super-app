@@ -27,6 +27,7 @@
     "@formstr/agent": "workspace:*",
     "@formstr/calendar-sdk": "^0.1.0",
     "@formstr/core": "workspace:*",
+    "@formstr/kanban-team": "file:../home-node/vendor/formstr-kanban-sdk-0.3.0.tgz",
     "@formstr/kanban-sdk": "^0.1.1",
     "@formstr/local-relay": "^0.6.1",
     "@formstr/nostr-transport": "workspace:*",

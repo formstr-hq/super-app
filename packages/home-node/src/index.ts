@@ -3,8 +3,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
-import { listen } from "@formstr/nostr-transport";
+import { DEFAULT_RELAYS } from "@formstr/kanban-sdk";
 import type { NostrDuplex } from "@formstr/nostr-transport";
+import { listen } from "@formstr/nostr-transport";
 import { getPublicKey, nip19 } from "nostr-tools";
 
 import { AcceptedMessages } from "./acceptedMessages.js";
@@ -24,6 +25,7 @@ import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
+import { TeamBoards } from "./teamBoards.js";
 import { trashClaudeTranscript } from "./transcripts.js";
 import { watchWake } from "./wake.js";
 
@@ -147,9 +149,21 @@ function main(): void {
     console.error(`projects.json can't be read: ${(e as Error).message}`);
   }
   const adminHost = resolveAdminHosts(cfg.admin.host).hosts[0];
+  const boards = new BoardStore(join(dirname(cfg.path), "boards"));
   const hub = new AgentHub({
     projects,
-    boards: new BoardStore(join(dirname(cfg.path), "boards")),
+    boards,
+    ...(projects && {
+      team: (changed: (projectId: string) => void) =>
+        new TeamBoards({
+          dir: join(dirname(cfg.path), "shared"),
+          projects,
+          boards,
+          relays: DEFAULT_RELAYS,
+          changed,
+          log: (line) => console.log(line),
+        }),
+    }),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
