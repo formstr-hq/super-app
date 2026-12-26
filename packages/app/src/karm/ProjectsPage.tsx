@@ -10,7 +10,9 @@ import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { ProjectDialog } from "./ProjectDialog";
-import { SharedProjects } from "./SharedProjects";
+import type { Project } from "./projects";
+import { SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
+import { coordinateOf } from "./sharing";
 
 /** Why projects can't be shown yet, or null when they can. */
 export function ProjectsUnavailable() {
@@ -54,8 +56,6 @@ export function ProjectsUnavailable() {
 export function ProjectsPage() {
   const projects = useAgentStore((s) => s.projects);
   const connect = useAgentStore((s) => s.connect);
-  const [creating, setCreating] = useState(false);
-  const navigate = useNavigate();
 
   useEffect(() => {
     void connect();
@@ -67,6 +67,23 @@ export function ProjectsPage() {
         <ProjectsUnavailable />
       </KarmScreen>
     );
+  return <ProjectsView projects={projects} />;
+}
+
+/** Projects on this computer, plus the account's shared ones it doesn't have. */
+function ProjectsView({ projects }: { projects: Project[] }) {
+  const [creating, setCreating] = useState(false);
+  const navigate = useNavigate();
+  const shared = useSharedProjects();
+  // A shared project this computer already has is shown once, as a local project.
+  const localShared = new Set(projects.flatMap((p) => (p.shared ? [p.shared.coordinate] : [])));
+  const extraShared = shared.boards?.filter((b) => !localShared.has(coordinateOf(b))) ?? null;
+  const hasExtraShared = !!extraShared?.length;
+  const showShared =
+    hasExtraShared ||
+    !!shared.problem ||
+    shared.missed ||
+    (projects.length === 0 && (shared.pending || shared.locked));
 
   const newButton = (
     <Button
@@ -85,10 +102,10 @@ export function ProjectsPage() {
         <Typography component="h1" variant="h5" sx={{ fontWeight: 600, flex: 1 }}>
           Projects
         </Typography>
-        {projects.length > 0 && newButton}
+        {(projects.length > 0 || showShared) && newButton}
       </Box>
       <Invitations projects={projects} onJoined={(id) => navigate(`/projects/${id}`)} />
-      {projects.length === 0 ? (
+      {projects.length === 0 && !showShared ? (
         <Box sx={{ textAlign: "center", py: 6 }}>
           <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No projects yet</Typography>
           <Typography color="text.secondary" sx={{ mb: 2.5, maxWidth: 380, mx: "auto" }}>
@@ -97,7 +114,7 @@ export function ProjectsPage() {
           </Typography>
           {newButton}
         </Box>
-      ) : (
+      ) : projects.length > 0 ? (
         <Box sx={{ borderTop: 1, borderColor: "divider" }}>
           {[...projects]
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -135,6 +152,18 @@ export function ProjectsPage() {
                 <ChevronRight size={16} />
               </ButtonBase>
             ))}
+        </Box>
+      ) : null}
+      {showShared && (
+        <Box sx={{ mt: projects.length > 0 ? 4 : 0 }}>
+          <Typography
+            component="h2"
+            variant="subtitle1"
+            sx={{ fontWeight: 600, mb: 1.5, color: "text.secondary" }}
+          >
+            Shared projects
+          </Typography>
+          <SharedProjectsList state={shared} exclude={localShared} />
         </Box>
       )}
       {creating && (

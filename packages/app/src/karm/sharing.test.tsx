@@ -379,3 +379,48 @@ describe("signed in on a device that isn't connected to a computer", () => {
     expect(screen.getByRole("button", { name: "Connect to my computer" })).toBeTruthy();
   });
 });
+
+describe("on a computer that doesn't have the shared projects yet", () => {
+  const visit = () => {
+    render(
+      <MemoryRouter initialEntries={["/projects"]}>
+        <Routes>
+          <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/projects/shared/:id" element={<SharedProjectPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  };
+
+  it("lists the account's shared projects next to the computer's own", async () => {
+    (await share()).unmount();
+    as(owner);
+    // A new computer: its home node has no projects of its own yet.
+    agent.useAgentStore.setState({ projects: [], status: "ready" });
+    visit();
+    const sharedButton = await screen.findByRole("button", { name: /^Karm/ });
+    expect(screen.queryByText("No projects yet")).toBeNull();
+    fireEvent.click(sharedButton);
+    expect(
+      await screen.findByText(/Agents, docs and conversations are on your computer/),
+    ).toBeTruthy();
+  });
+
+  it("shows a shared project this computer already has only as a local project", async () => {
+    (await share()).unmount();
+    as(owner);
+    const local = project({
+      id: "local-1",
+      name: "Karm at home",
+      shared: { coordinate: shared!.coordinate, waiting: false },
+    });
+    agent.useAgentStore.setState({ projects: [local], status: "ready" });
+    const lists = vi.spyOn(teamSdk, "fetchBoardLists");
+    visit();
+    expect(screen.getByText("Karm at home")).toBeTruthy();
+    await waitFor(() => expect(lists).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "Shared projects" })).toBeNull();
+    expect(screen.queryByText("Karm")).toBeNull();
+    lists.mockRestore();
+  });
+});
