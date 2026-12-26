@@ -90,7 +90,7 @@ export const peopleOn = (board: KanbanBoard): Person[] => {
 export const mayRemove = (me: Role | undefined, them: Person) =>
   them.role !== "owner" && (me === "owner" || me === "admin");
 
-const coordinateOf = (board: KanbanBoard) => `32301:${board.pubkey}:${board.id}`;
+export const coordinateOf = (board: KanbanBoard) => `32301:${board.pubkey}:${board.id}`;
 
 /** The signed-in account, which has to be the one the project uses. */
 async function meIn(project: Project): Promise<string> {
