@@ -538,3 +538,8 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
   ("Claude Code on steam-deck", "opencode on drogon"); switching remembers each computer's open conversation.
   The desktop app still starts and whitelists its own bundled node, but doesn't take over if another computer
   is selected.
+- **Shared boards work on any connected computer** (`SharedProjectPage.tsx`, `sharing.ts`): opening a shared
+  board on a device connected to a computer creates a local project linked to that board there (if it isn't
+  already), adds the computer to the board as the signed-in member (members can add their own computer, not
+  only admins), and opens the local project. Agents, docs and AI Review then work from any computer, and
+  TeamBoards keeps the local and shared boards in step.

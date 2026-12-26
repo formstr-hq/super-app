@@ -136,12 +136,17 @@ export function ProjectCardDialog({
   onMove,
   onOpenDoc,
   onClose,
+  onGive: customGive,
+  onAskReview: customAskReview,
 }: {
   project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
   onMove: (column: ColumnId) => Promise<unknown>;
   onOpenDoc: (path: string) => void;
   onClose: () => void;
+  /** Run on the connected computer when this card is only on a shared board here. */
+  onGive?: (agent?: string) => Promise<unknown>;
+  onAskReview?: (agent: string, instructions: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
   const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, away } =
@@ -195,7 +200,7 @@ export function ProjectCardDialog({
   };
   const give = (agent?: string) => {
     setChoosing(null);
-    void attempt(() => giveCard(project.id, card.id, agent));
+    void attempt(() => (customGive ? customGive(agent) : giveCard(project.id, card.id, agent)));
   };
 
   const findings = hasFindings(card);
@@ -322,7 +327,7 @@ export function ProjectCardDialog({
                 Accept, move to Done
               </Button>
             )}
-            {!away && !activity && card.column !== "done" && !reviewing && (
+            {(!away || !!customGive) && !activity && card.column !== "done" && !reviewing && (
               <Button
                 variant={card.sessionId ? "outlined" : "contained"}
                 disabled={busy || agents.length === 0}
@@ -335,15 +340,17 @@ export function ProjectCardDialog({
                     : "Give to an agent"}
               </Button>
             )}
-            {!away && !activity && (card.column === "review" || card.column === "doing") && (
-              <Button
-                variant="outlined"
-                disabled={busy || agents.length === 0}
-                onClick={() => setAskingReview(true)}
-              >
-                {card.review ? "Ask for another review" : "Ask for a review"}
-              </Button>
-            )}
+            {(!away || !!customAskReview) &&
+              !activity &&
+              (card.column === "review" || card.column === "doing") && (
+                <Button
+                  variant="outlined"
+                  disabled={busy || agents.length === 0}
+                  onClick={() => setAskingReview(true)}
+                >
+                  {card.review ? "Ask for another review" : "Ask for a review"}
+                </Button>
+              )}
             <Menu anchorEl={choosing} open={!!choosing} onClose={() => setChoosing(null)}>
               {agents.map((a) => (
                 <MenuItem key={a.id} onClick={() => give(a.id)} sx={{ fontSize: 14 }}>
@@ -481,7 +488,12 @@ export function ProjectCardDialog({
         </DialogContent>
 
         {askingReview && (
-          <ReviewDialog projectId={project.id} card={card} onClose={() => setAskingReview(false)} />
+          <ReviewDialog
+            projectId={project.id}
+            card={card}
+            onAsk={customAskReview}
+            onClose={() => setAskingReview(false)}
+          />
         )}
         {linking && (
           <LinkDialog
