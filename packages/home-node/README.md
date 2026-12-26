@@ -37,11 +37,14 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
    - `whitelist`: the npub of **each** edge device that may connect. Nothing else
      can open a session.
    - `owner` (optional): accounts on this computer, public keys only (npubs or
-     hex). Manage them from the desktop app's Devices screen. Adding any
-     account, including the first, takes a request signed by that account and a
-     yes on the computer; removing one happens on the computer too. The list
-     never changes the device allowlist, so paired devices keep working, and
-     being on the list gives no access by itself.
+     hex). Manage them from the desktop app's Devices screen; signing in on the
+     computer that runs Karm adds that account automatically. Adding an account
+     takes a request signed by it (and a yes on the computer, unless it's the
+     desktop app signing in on this computer); removing one happens on the
+     computer too. A signed-in device whose account is on this list may connect
+     without a QR code (kind 27235 grant bound to the node and the device's
+     transport key), and the node then adds that device to its allowlist. Paired
+     devices keep working as before.
    - **`harness` is optional.** If omitted, the daemon **auto-detects** installed
      ACP agents on `PATH` (opencode → `opencode acp`, Claude Code →
      `claude-code-acp`, Gemini → `gemini --experimental-acp`) and exposes them

@@ -164,6 +164,25 @@ export class ProjectStore {
     this.write(this.projects.map((p) => (p === project ? next : p)));
   }
 
+  /**
+   * Find the project already linked to a shared board, or make one and link it
+   * (synchronously, so two devices opening the same board at once get one).
+   */
+  linkShared(
+    input: Record<string, unknown>,
+    shared: { coordinate: string; key: string },
+  ): { project: Project; created: boolean } {
+    if (!/^32301:[0-9a-f]{64}:[\w-]+$/.test(shared.coordinate))
+      throw new Error("That isn't a shared project.");
+    if (!shared.key) throw new Error("The shared project's key is missing.");
+    const existing = this.projects.find((p) => p.shared?.coordinate === shared.coordinate);
+    if (existing) return { project: existing, created: false };
+    const saved = this.save(input);
+    const next: Project = { ...saved, shared };
+    this.write(this.projects.map((p) => (p.id === saved.id ? next : p)));
+    return { project: labelled(next), created: true };
+  }
+
   /** Forget a project. Its folder and conversations are left alone. */
   remove(id: unknown): void {
     const project = this.get(id);

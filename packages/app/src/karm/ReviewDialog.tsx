@@ -42,10 +42,13 @@ export function ReviewDialog({
   projectId,
   card,
   onClose,
+  onAsk,
 }: {
   projectId: string;
   card: ProjectCard;
   onClose: () => void;
+  /** Use a computer's project when this card is on a shared board without one locally. */
+  onAsk?: (agent: string, instructions: string) => Promise<void>;
 }) {
   const agents = useAgentStore((s) => s.agents);
   const [agent, setAgent] = useState(() => suggested(agents, card.agent));
@@ -56,7 +59,8 @@ export function ReviewDialog({
     setStarting(true);
     setProblem(null);
     try {
-      await requestReview(projectId, card.id, agent, instructions);
+      if (onAsk) await onAsk(agent, instructions);
+      else await requestReview(projectId, card.id, agent, instructions);
       onClose();
     } catch (e) {
       setProblem(message(e));

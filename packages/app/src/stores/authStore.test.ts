@@ -174,6 +174,7 @@ vi.mock("@formstr/agent/services/profile", () => ({
 
 import * as profileService from "@formstr/agent/services/profile";
 
+import { setSignOutHandler } from "../karm/signOut";
 import { useAuthStore } from "./authStore";
 
 beforeEach(() => {
@@ -374,6 +375,21 @@ describe("authStore bridge", () => {
     signerState.active = "bPk";
     emit({ type: "login" });
     expect(sessions.watched.at(-1)).toBe("bPk");
+  });
+
+  it("tells Karm's home-node connection when the account signs out", async () => {
+    signerState.accounts = [localAccount("aPk")];
+    signerState.active = "aPk";
+    signerState.unlocked = true;
+    await useAuthStore.getState().init();
+    const signedOut = vi.fn();
+    const clear = setSignOutHandler(signedOut);
+
+    signerState.accounts = [];
+    signerState.active = null;
+    emit({ type: "logout" });
+    expect(signedOut).toHaveBeenCalledTimes(1);
+    clear();
   });
 
   it("stops live sync on logout", async () => {

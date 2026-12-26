@@ -97,6 +97,18 @@ describe("DevicesPage", () => {
     expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(2);
   });
 
+  it("says accounts on the list can connect their devices without a QR code", async () => {
+    auth.pubkey = OTHER_HEX;
+    auth.profile = { displayName: "Bob" };
+    connectToOwnNode.mockResolvedValue(status({ owner: [OWNER_NPUB] }));
+    adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB] }));
+    render(<DevicesPage />);
+    expect(
+      await screen.findByText(/connect their own devices without a QR code/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/gives no device access/i)).toBeNull();
+  });
+
   it("asks to sign in when there is no account", async () => {
     auth.pubkey = "";
     auth.profile = null;

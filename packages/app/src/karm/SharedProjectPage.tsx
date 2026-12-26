@@ -2,12 +2,14 @@ import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import { ArrowLeft } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { CardWritesContext } from "./boards";
+import { useAgentStore } from "./agentStore";
+import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
+import { attachSharedProject, findSharedProject } from "./sharing";
 import { SyncLine } from "./SyncLine";
 import { useSharedProject } from "./useSharedProject";
 
@@ -19,6 +21,20 @@ export function SharedProjectPage() {
   const { opened, writes, move, problem, failedMove, current, saving, again, pubkey, locked } =
     useSharedProject(id);
   const card = opened?.cards.find((c) => c.id === params.get("card"));
+  const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const hasAgents = useAgentStore((s) => s.agents.length > 0);
+  const onComputer = connected && hasAgents;
+  const localProject = async () => {
+    if (!opened) throw new Error("The board isn't open yet. Try again.");
+    return attachSharedProject(opened.board, await findSharedProject(id));
+  };
+  const runOnComputer = async (what: "give" | "review", agent?: string, instructions?: string) => {
+    const projectId = await localProject();
+    if (!card) return;
+    if (what === "give") await giveCard(projectId, card.id, agent);
+    else await requestReview(projectId, card.id, agent ?? "", instructions ?? "");
+    navigate(`/projects/${projectId}?tab=board&card=${card.id}`);
+  };
 
   return (
     <KarmScreen wide>
@@ -68,6 +84,12 @@ export function SharedProjectPage() {
               onMove={(column) => move(card.id, column)}
               onOpenDoc={() => {}}
               onClose={() => setParams({})}
+              onGive={onComputer ? (agent) => runOnComputer("give", agent) : undefined}
+              onAskReview={
+                onComputer
+                  ? (agent, instructions) => runOnComputer("review", agent, instructions)
+                  : undefined
+              }
             />
           )}
         </CardWritesContext.Provider>

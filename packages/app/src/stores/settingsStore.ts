@@ -6,6 +6,30 @@ export type CloudProvider = "anthropic" | "openai" | "gemini";
 export type ApiKeys = { anthropic?: string; openai?: string; gemini?: string };
 export type FormsView = "grid" | "list";
 
+/** An agent (ACP harness) a home node exposes. */
+export interface HomeNodeAgent {
+  id: string;
+  name: string;
+}
+
+/** One computer running Karm's home node, as this device knows it. */
+export interface HomeNodeLink {
+  npub: string;
+  relays: string[];
+  name: string;
+  cwd: string;
+  agents?: HomeNodeAgent[];
+  /** The home node bundled with this desktop app. */
+  own?: boolean;
+  /** This device is already allowed at that computer (paired, own, or access granted). */
+  trusted?: boolean;
+  /** Relays other devices can use when `relays` are local-only (this computer's own node). */
+  remoteRelays?: string[];
+  /** Opaque id of this computer's account-directory record (never its npub). */
+  directorySlot?: string;
+  updatedAt?: number;
+}
+
 /** A reusable AI-panel prompt, inserted by typing `/keyword` in the chat input. */
 export interface SavedPrompt {
   id: string;
@@ -108,6 +132,44 @@ applyTheme(storedTheme);
 migrateAISettings();
 const _ai = readAISettings();
 
+interface StoredHomeNodes {
+  nodes: HomeNodeLink[];
+  active: string | null;
+}
+
+/** Read the saved computers, migrating the old single-computer settings. */
+function readStoredHomeNodes(): StoredHomeNodes {
+  const raw = parseJson<StoredHomeNodes | null>(localStorage.getItem("karm:home-nodes"), null);
+  if (raw && Array.isArray(raw.nodes)) {
+    const nodes = raw.nodes.filter(
+      (n) => n && typeof n.npub === "string" && n.npub.startsWith("npub1"),
+    );
+    const active = nodes.some((n) => n.npub === raw.active) ? raw.active : (nodes[0]?.npub ?? null);
+    return { nodes, active };
+  }
+  // One computer, in the old settings.
+  const npub = localStorage.getItem("formstr:home-node-npub") ?? "";
+  if (npub.startsWith("npub1")) {
+    const node: HomeNodeLink = {
+      npub,
+      relays: parseJson<string[]>(localStorage.getItem("formstr:home-node-relays"), []),
+      name: localStorage.getItem("karm:home-node-name") || "your computer",
+      cwd: localStorage.getItem("formstr:home-node-cwd") ?? ".",
+      trusted: true, // it was connected before this device remembered its access
+    };
+    return { nodes: [node], active: npub };
+  }
+  return { nodes: [], active: null };
+}
+
+function persistHomeNodes(nodes: HomeNodeLink[], active: string | null): void {
+  localStorage.setItem("karm:home-nodes", JSON.stringify({ nodes, active }));
+  if (active) localStorage.setItem("karm:active-home-node", active);
+  else localStorage.removeItem("karm:active-home-node");
+}
+
+const _home = readStoredHomeNodes();
+
 interface SettingsStore {
   themeMode: ThemeMode;
   sidebarOpen: boolean;
@@ -133,6 +195,10 @@ interface SettingsStore {
   /** Relays to reach the home node on (must overlap the daemon's). Empty = app defaults. */
   homeNodeRelays: string[];
 
+  /** Every computer/home node this device knows (own, paired, or synced from the account). */
+  homeNodes: HomeNodeLink[];
+  activeHomeNodeNpub: string | null;
+
   toggleTheme(): void;
   toggleSidebar(): void;
   setSidebarOpen(open: boolean): void;
@@ -146,6 +212,12 @@ interface SettingsStore {
   setCompatConfig(config: { baseUrl?: string; key?: string | null }): void;
   setAIPanelOpen(open: boolean): void;
   setHomeNode(config: { enabled?: boolean; npub?: string; cwd?: string; relays?: string[] }): void;
+  /** Add or update a computer; make it the one in use unless `activate` is false. */
+  upsertHomeNode(link: HomeNodeLink, opts?: { activate?: boolean }): void;
+  /** Forget one computer (default: the one in use). */
+  removeHomeNode(npub?: string): void;
+  setActiveHomeNode(npub: string | null): void;
+  setHomeNodeAgents(npub: string, agents: HomeNodeAgent[]): void;
   /** Returns false (and does nothing) when the normalized keyword is empty or taken. */
   addSavedPrompt(keyword: string, prompt: string): boolean;
   updateSavedPrompt(id: string, patch: Partial<Pick<SavedPrompt, "keyword" | "prompt">>): void;
@@ -177,6 +249,8 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
   homeNodeNpub: localStorage.getItem("formstr:home-node-npub") ?? "",
   homeNodeCwd: localStorage.getItem("formstr:home-node-cwd") ?? ".",
   homeNodeRelays: parseJson<string[]>(localStorage.getItem("formstr:home-node-relays"), []),
+  homeNodes: _home.nodes,
+  activeHomeNodeNpub: _home.active,
 
   toggleTheme() {
     set((state) => {
@@ -267,7 +341,121 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       localStorage.setItem("formstr:home-node-npub", next.homeNodeNpub);
       localStorage.setItem("formstr:home-node-cwd", next.homeNodeCwd);
       localStorage.setItem("formstr:home-node-relays", JSON.stringify(next.homeNodeRelays));
-      return next;
+      // Keep the list of computers in step with the settings form.
+      let nodes = state.homeNodes;
+      let active = state.activeHomeNodeNpub;
+      if (next.homeNodeNpub.startsWith("npub1")) {
+        const existing = nodes.find((n) => n.npub === next.homeNodeNpub);
+        const link: HomeNodeLink = {
+          ...existing,
+          npub: next.homeNodeNpub,
+          relays: next.homeNodeRelays,
+          name: existing?.name ?? localStorage.getItem("karm:home-node-name") ?? "your computer",
+          cwd: next.homeNodeCwd,
+        };
+        nodes = existing ? nodes.map((n) => (n.npub === link.npub ? link : n)) : [...nodes, link];
+        if (!active) active = link.npub;
+        persistHomeNodes(nodes, active);
+      }
+      return { ...next, homeNodes: nodes, activeHomeNodeNpub: active };
+    });
+  },
+
+  upsertHomeNode(link, opts) {
+    set((state) => {
+      const existing = state.homeNodes.find((n) => n.npub === link.npub);
+      const merged: HomeNodeLink = { ...existing, ...link };
+      const nodes = existing
+        ? state.homeNodes.map((n) => (n.npub === link.npub ? merged : n))
+        : [...state.homeNodes, merged];
+      const active =
+        opts?.activate ||
+        !state.activeHomeNodeNpub ||
+        !nodes.some((n) => n.npub === state.activeHomeNodeNpub)
+          ? link.npub
+          : state.activeHomeNodeNpub;
+      persistHomeNodes(nodes, active);
+      const current = nodes.find((n) => n.npub === active) ?? null;
+      localStorage.setItem("karm:home-node-name", current?.name ?? "");
+      if (current) {
+        localStorage.setItem("formstr:home-node-enabled", "true");
+        localStorage.setItem("formstr:home-node-npub", current.npub);
+        localStorage.setItem("formstr:home-node-cwd", current.cwd);
+        localStorage.setItem("formstr:home-node-relays", JSON.stringify(current.relays));
+      }
+      return {
+        homeNodes: nodes,
+        activeHomeNodeNpub: active,
+        homeNodeEnabled: !!current,
+        homeNodeNpub: current?.npub ?? "",
+        homeNodeCwd: current?.cwd ?? ".",
+        homeNodeRelays: current?.relays ?? [],
+      };
+    });
+  },
+
+  removeHomeNode(npub) {
+    set((state) => {
+      const target = npub ?? state.activeHomeNodeNpub;
+      if (!target) return state;
+      const nodes = state.homeNodes.filter((n) => n.npub !== target);
+      const active =
+        state.activeHomeNodeNpub === target ? (nodes[0]?.npub ?? null) : state.activeHomeNodeNpub;
+      persistHomeNodes(nodes, active);
+      const current = nodes.find((n) => n.npub === active) ?? null;
+      localStorage.setItem("karm:home-node-name", current?.name ?? "");
+      localStorage.setItem("formstr:home-node-enabled", String(!!current));
+      localStorage.setItem("formstr:home-node-npub", current?.npub ?? "");
+      localStorage.setItem("formstr:home-node-cwd", current?.cwd ?? ".");
+      localStorage.setItem("formstr:home-node-relays", JSON.stringify(current?.relays ?? []));
+      return {
+        homeNodes: nodes,
+        activeHomeNodeNpub: active,
+        homeNodeEnabled: !!current,
+        homeNodeNpub: current?.npub ?? "",
+        homeNodeCwd: current?.cwd ?? ".",
+        homeNodeRelays: current?.relays ?? [],
+      };
+    });
+  },
+
+  setActiveHomeNode(npub) {
+    set((state) => {
+      const active = npub && state.homeNodes.some((n) => n.npub === npub) ? npub : null;
+      const current = state.homeNodes.find((n) => n.npub === active) ?? null;
+      persistHomeNodes(state.homeNodes, active);
+      localStorage.setItem("karm:home-node-name", current?.name ?? "");
+      if (current) {
+        localStorage.setItem("formstr:home-node-enabled", "true");
+        localStorage.setItem("formstr:home-node-npub", current.npub);
+        localStorage.setItem("formstr:home-node-cwd", current.cwd);
+        localStorage.setItem("formstr:home-node-relays", JSON.stringify(current.relays));
+      } else {
+        localStorage.setItem("formstr:home-node-enabled", "false");
+      }
+      return {
+        activeHomeNodeNpub: active,
+        homeNodeEnabled: !!current,
+        homeNodeNpub: current?.npub ?? "",
+        homeNodeCwd: current?.cwd ?? ".",
+        homeNodeRelays: current?.relays ?? [],
+      };
+    });
+  },
+
+  setHomeNodeAgents(npub, agents) {
+    set((state) => {
+      const existing = state.homeNodes.find((n) => n.npub === npub);
+      if (!existing) return state;
+      const same =
+        existing.agents?.length === agents.length &&
+        existing.agents.every((a, i) => a.id === agents[i]?.id && a.name === agents[i]?.name);
+      if (same) return state;
+      const nodes = state.homeNodes.map((n) =>
+        n.npub === npub ? { ...n, agents, updatedAt: Date.now() } : n,
+      );
+      persistHomeNodes(nodes, state.activeHomeNodeNpub);
+      return { homeNodes: nodes };
     });
   },
 

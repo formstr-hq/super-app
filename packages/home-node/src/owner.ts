@@ -2,8 +2,9 @@
  * Accounts on this computer. The config stores their public keys only.
  *
  * Adding an account takes a Nostr event signed by that account and a yes on
- * this computer. Removing one happens on this computer too. The list gives no
- * access by itself: paired devices keep working as before.
+ * this computer. Removing one happens on this computer too. An account on the
+ * list may connect its signed-in devices here without a QR code (a short-lived
+ * grant adds each device to the allowlist); paired devices keep working too.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
@@ -90,6 +91,58 @@ export function verifyOwnerRequest(
     ok = false;
   }
   if (!ok) throw new Error("the request's signature is not valid");
+  return { pubkey: e.pubkey.toLowerCase() };
+}
+
+/** A device asking to connect because an account on this computer signed this. */
+export const DEVICE_ACCESS_PATH = "/api/device-access";
+export const DEVICE_ACCESS_ACTION = "add-device";
+
+/**
+ * An account on this computer lets a device connect without a QR code: the
+ * event is bound to this node (`p`) and the device's transport key (`d`), to
+ * this action, and expires quickly. Returns the signing account's public key.
+ */
+export function verifyDeviceGrant(
+  value: unknown,
+  nodePubkey: string,
+  devicePubkey: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): { pubkey: string } {
+  if (!value || typeof value !== "object") throw new Error("a signed grant is required");
+  const e = value as Record<string, unknown>;
+  if (e.kind !== OWNER_EVENT_KIND) throw new Error("not a device grant");
+  if (typeof e.pubkey !== "string" || !/^[0-9a-f]{64}$/i.test(e.pubkey))
+    throw new Error("the grant has no valid account public key");
+  if (typeof e.created_at !== "number" || !Number.isInteger(e.created_at))
+    throw new Error("the grant has no timestamp");
+  if (typeof e.content !== "string" || typeof e.id !== "string" || typeof e.sig !== "string")
+    throw new Error("the grant is not a signed event");
+  if (
+    !Array.isArray(e.tags) ||
+    !e.tags.every((tag) => Array.isArray(tag) && tag.every((part) => typeof part === "string"))
+  )
+    throw new Error("the grant has invalid tags");
+  if (Math.abs(nowSeconds - e.created_at) > OWNER_REQUEST_MAX_AGE_SECONDS)
+    throw new Error("the signed grant expired");
+  const tags = e.tags as string[][];
+  const hasTag = (key: string, value: string) =>
+    tags.some((tag) => tag[0] === key && tag[1] === value);
+  if (
+    !hasTag("u", DEVICE_ACCESS_PATH) ||
+    !hasTag("method", "POST") ||
+    !hasTag("action", DEVICE_ACCESS_ACTION) ||
+    !hasTag("p", nodePubkey) ||
+    !hasTag("d", devicePubkey)
+  )
+    throw new Error("this grant is for a different node, device or action");
+  let ok = false;
+  try {
+    ok = verifyEvent(e as Parameters<typeof verifyEvent>[0]);
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new Error("the grant's signature is not valid");
   return { pubkey: e.pubkey.toLowerCase() };
 }
 

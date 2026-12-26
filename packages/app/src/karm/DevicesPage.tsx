@@ -22,6 +22,7 @@ import {
 } from "./desktopNode";
 import { KarmAccount } from "./KarmAccount";
 import { signOwnerRequest } from "./ownerRequest";
+import { clearOwnerRemoved, markOwnerRemoved } from "./ownerRemoval";
 import { isDesktopApp, webPairLink } from "./platform";
 import { reachability } from "./relayStatus";
 
@@ -263,6 +264,7 @@ export function DevicesPage() {
           return;
         }
       }
+      clearOwnerRemoved(status.node.npub, pubkey);
       await refresh();
     } catch (e) {
       setOwnerError(e instanceof Error ? e.message : "Couldn't add the account.");
@@ -291,6 +293,7 @@ export function DevicesPage() {
     setOwnerError(null);
     try {
       const result = await adminApiRaw<OwnerResult>("/api/owner/remove", { npub: removeAccount });
+      if (result.ok && status) markOwnerRemoved(status.node.npub, removeAccount);
       if (!result.ok) setOwnerError(result.error ?? "Couldn't remove the account.");
       setRemoveAccount(null);
       await refresh();
@@ -352,7 +355,7 @@ export function DevicesPage() {
           alreadyAdded
             ? "This account is already on the list. Switch to the account you want to add."
             : accounts.length > 0
-              ? "Everyone on this list is fully trusted on this computer. The list gives no device access by itself."
+              ? "Accounts on this list can use this computer and connect their own devices without a QR code. Devices stay listed below until you remove them."
               : "Add the accounts you use here. You can remove them on this computer too."
         }
         action={
@@ -679,8 +682,8 @@ export function DevicesPage() {
               {accountName}
             </Typography>
             <Typography color="text.secondary" sx={{ mt: 1 }}>
-              Add {accountName} to this computer? Everyone on the list is fully trusted here. This
-              does not give any device access by itself.
+              Add {accountName} to this computer? This account can use this computer and connect its
+              devices here without a QR code.
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
               Karm will ask this account to sign the request before adding it here.
@@ -771,8 +774,9 @@ export function DevicesPage() {
               {removingName}
             </Typography>
             <Typography color="text.secondary" sx={{ mt: 1 }}>
-              Remove {removingName} from this computer? It will no longer be listed here. Paired
-              devices are not affected.
+              Remove {removingName} from this computer? It will no longer be listed here and won’t
+              be added back when Karm reopens. Devices already connected are not affected; remove
+              them below.
             </Typography>
             <Box sx={{ display: "flex", gap: 1, mt: 2.5 }}>
               <Button

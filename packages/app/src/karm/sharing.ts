@@ -11,13 +11,18 @@ import {
   type Copies,
 } from "@formstr/core";
 import {
+  blindedPointer,
+  boardCoordinate,
   boardPointer,
+  encryptWithViewKey,
   isTeamBoard,
   KANBAN_KINDS,
   KanbanSDK,
+  viewKeyFromNsec,
   type BoardInvitation,
   type BoardListRef,
   type KanbanBoard,
+  type NostrRuntime,
 } from "@formstr/kanban-team";
 
 import { localCache } from "../lib/localRelay/cache";
@@ -121,19 +126,109 @@ async function setAccount(project: Project, me: string): Promise<void> {
   });
 }
 
+/** The runtime the SDK instance really uses (tests replace it; production shares `teamRelays`). */
+function sdkRuntime(sdk: KanbanSDK): NostrRuntime {
+  return (sdk as unknown as { ctx: { runtime: NostrRuntime } }).ctx.runtime;
+}
+
+/**
+ * Add a computer to a board as the signed-in member. The SDK's changeTeam
+ * only lets admins add computers; the board itself accepts a member's own
+ * computer row, so a participant can bring their computer too.
+ */
+async function addComputerToBoard(
+  board: KanbanBoard,
+  computer: { pubkey: string; name: string },
+): Promise<KanbanBoard> {
+  const team = board.team;
+  const me = await signer.getPublicKey();
+  if (!team) throw new Error("This board isn't shared.");
+  if (!peopleOn(board).some((p) => p.pubkey === me))
+    throw new Error("You're not on this shared project.");
+  if (team.computers.some((c) => c.pubkey === computer.pubkey)) return board;
+  const pointer = blindedPointer(viewKeyFromNsec(team.firstKey).pubkey, boardCoordinate(board));
+  const rows: string[][] = [
+    ["a", boardCoordinate(board)],
+    ["computer", computer.pubkey, computer.name],
+  ];
+  // A board that has rotated its key hands the extra keys to the new computer.
+  for (const nsec of team.keys) {
+    if (nsec === team.firstKey) continue;
+    rows.push([
+      "key",
+      viewKeyFromNsec(nsec).pubkey,
+      computer.pubkey,
+      await signer.nip44Encrypt(computer.pubkey, nsec),
+    ]);
+  }
+  const runtime = sdkRuntime(teamSdk);
+  const previous = await runtime.querySync(
+    [team.relay],
+    { kinds: [KANBAN_KINDS.teamChange], "#b": [pointer] },
+    5_000,
+  );
+  const createdAt = Math.max(
+    Math.floor(Date.now() / 1000),
+    ...previous.map((e) => e.created_at + 1),
+  );
+  const signed = await signer.signEvent({
+    kind: KANBAN_KINDS.teamChange,
+    created_at: createdAt,
+    tags: [
+      ["b", pointer],
+      ["relay", team.relay],
+    ],
+    content: await encryptWithViewKey(team.firstKey, JSON.stringify(rows)),
+  });
+  await runtime.publish([team.relay], signed);
+  return (await teamSdk.openTeam(boardCoordinate(board), team.firstKey)) ?? board;
+}
+
 /** Let the computer work on the shared board, and start keeping it in step. */
 async function connectComputer(projectId: string, board: KanbanBoard): Promise<KanbanBoard> {
   const computer = await karmRequest<{ pubkey: string; name: string }>("share/computer", {
     projectId,
   });
   const known = board.team!.computers.some((c) => c.pubkey === computer.pubkey);
-  const next = known ? board : await teamSdk.changeTeam(board, { addComputers: [computer] });
+  const next = known ? board : await addComputerToBoard(board, computer);
   await karmRequest("share/start", {
     projectId,
     coordinate: coordinateOf(next),
     key: next.team!.firstKey,
   });
   return next;
+}
+
+/**
+ * Give the connected computer a local project for a shared board, so its
+ * agents can work on this board's cards from any computer. Reuses one that is
+ * already linked; otherwise makes it and adds this computer to the board.
+ */
+export async function attachSharedProject(board: KanbanBoard, saved: SavedBoard): Promise<string> {
+  const me = await signer.getPublicKey();
+  const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
+  if (!accounts.includes(me))
+    throw new Error("Add your account to the computer first: on the computer, open Devices.");
+  const called = profileName(me);
+  const { project, created } = await karmRequest<{ project: Project; created: boolean }>(
+    "projects/link_shared",
+    {
+      coordinate: saved.coordinate,
+      key: saved.viewKey,
+      project: {
+        name: board.title,
+        goal: board.description || undefined,
+        account: { pubkey: me, name: called === formatNpub(me) ? undefined : called },
+      },
+    },
+  );
+  try {
+    await connectComputer(project.id, board);
+  } catch (e) {
+    if (created) await karmRequest("projects/delete", { id: project.id }).catch(() => {});
+    throw e;
+  }
+  return project.id;
 }
 
 // If it stops part-way, trying again carries on instead of starting a second one.
@@ -215,7 +310,7 @@ const withKey = async (board: KanbanBoard, me: string) =>
       teamSdk.renewTeamKey(board).catch(() => board)
     : board;
 
-type SavedBoard = Pick<BoardListRef, "coordinate" | "viewKey">;
+export type SavedBoard = Pick<BoardListRef, "coordinate" | "viewKey">;
 
 /**
  * The shared projects of the signed-in account, found without any computer:

@@ -522,3 +522,47 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
 - **Vendored build:** `home-node/vendor/` holds the MCP until npm has a version with `publish_page`.
 - **Test:** `build:sidecar`, then `tsx e2e-pages.mts <agent id> [model]` in `packages/home-node`. It gives a
   real agent a card, publishes a small page to public relays and opens the link under another key.
+
+### Several computers, found on sign-in (branch `feat/karm-multi-home-node`, 26 Dec)
+
+- **Account directory** (`app/src/karm/homeNodeDirectory.ts`): each computer is a NIP-78 event (kind 30078,
+  `d=karm:home-node:<random opaque slot>` — never its npub in the clear), self-encrypted with NIP-44 and
+  signed by the account, kept on the main relays. It holds the node's npub, relays, name, work folder and
+  agents. `homeNodeSync.ts` reads it when a signed-in account is unlocked, merges what it finds, publishes
+  this desktop's own node when it changes, and connects. Relays still see the account's pubkey and update
+  timing, and how many records the account has.
+- **No QR for a signed-in device that has access** (`transport/src/pairing.ts`, `home-node/src/pairing.ts`,
+  `app/src/karm/nodeAccess.ts`): the account signs a short-lived kind 27235 grant bound to the node and the
+  device's transport key (`u=/api/device-access`, `action=add-device`); the device sends it encrypted to the
+  node on kind 20052. The node allows the device when the signing account is in `owner`; no one at the computer
+  confirms. Devices without an account on the computer still pair with the QR code. The grant is refused if
+  the node has no owner accounts.
+- **Signing in on this desktop adds its account** to the computer's own node automatically (signed request +
+  local confirm, `desktopNode.ts: ensureOwnNodeHasAccount`), since the person is already at the computer.
+  Removing the account under Devices remembers the removal (`ownerRemoval.ts`), so reopening Karm doesn't add
+  it back; adding it by hand clears that mark. The Devices copy now says accounts on the list can connect
+  their own devices without a QR code.
+- **Several home nodes** (`settingsStore.ts`, `homeNodeLink.ts`): a list of computers with one active.
+  Connection details lists them (Use / Forget); New conversation lists agents from all known computers
+  ("Claude Code on steam-deck", "opencode on drogon"); switching remembers each computer's open conversation.
+  The desktop app still starts and whitelists its own bundled node, but doesn't take over if another computer
+  is selected. If the picked computer is asleep, switching falls back to the previous one (and New
+  conversation tries another known computer, using its own work folder). A folder from the conversation on
+  screen is only passed to the same computer, never to another one.
+- **Forget and sign-out**: `homeNodeLink.ts` remembers forgotten computers so the account directory doesn't
+  bring them back on reopen; forgetting the active one keeps the other computer's saved conversation
+  (`disconnect({ keepSession: true })` before switching). Signing out disconnects the home-node device
+  (`karm/signOut.ts`).
+- **Publishing the directory**: `homeNodeDirectory.ts` publishes through `SharedRelays`, so `publishNodeRecord`
+  only reports success when a relay really accepted it; failures retry online/every 15 s, and the published
+  marker is keyed by account + node npub so a second account on the same desktop publishes too. Duplicate
+  records for one computer keep the newest (`mergeAccountNodes`), and QR-pairing a known computer reuses its
+  saved directory slot instead of adding another record.
+- **Shared boards work on any connected computer** (`SharedProjectPage.tsx`, `sharing.ts`): viewing a shared
+  board no longer creates anything on the computer. Giving a card or asking for a review on a connected
+  computer links one local project to that board (`projects/link_shared`, atomic on the home node so two
+  devices get one project), adds the computer to the board as the signed-in member (members can add their
+  own computer, not only admins), and opens the local project. Agents, docs and AI Review then work from any
+  computer, and TeamBoards keeps the local and shared boards in step. `addComputerToBoard` uses the SDK's
+  runtime so the sharing tests replace it as intended, and the branch includes main's share-progress/relay
+  changes (#70).

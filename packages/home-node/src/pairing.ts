@@ -13,16 +13,18 @@ import {
   PAIR_KIND,
   buildPairLink,
   newPairSecret,
-  openPairEvent,
+  openPairMessage,
   pairPictures,
+  sendDeviceAccessResult,
   sendPairResult,
-  type PairRequest,
+  type DeviceAccessRequest,
   type TransportRuntime,
 } from "@formstr/nostr-transport";
 import { nip19, type Event } from "nostr-tools";
 
 import { json, readJson } from "./admin/server.js";
 import { rememberDevice, updateWhitelist, type ResolvedConfig } from "./config.js";
+import { verifyDeviceGrant } from "./owner.js";
 import type { HomeNodeState } from "./state.js";
 
 const OFFER_MS = 10 * 60_000;
@@ -120,8 +122,13 @@ export class Pairing {
   }
 
   private async onRequest(devicePubkey: string, event: Event) {
-    const req = await openPairEvent<PairRequest>(this.deps.signer, event, "pair-request");
+    const req = await openPairMessage(this.deps.signer, event);
     if (!req) return;
+    if (req.type === "access-request") {
+      await this.onAccess(devicePubkey, req);
+      return;
+    }
+    if (req.type !== "pair-request") return;
     // The answer got lost and the device is asking again: answer again.
     if (this.lastPaired?.devicePubkey === devicePubkey && this.lastPaired.secret === req.secret) {
       await this.answer(devicePubkey, true);
@@ -140,14 +147,62 @@ export class Pairing {
     this.deps.state.emit("change");
   }
 
+  private agents(): Array<{ id: string; name: string }> {
+    return (this.deps.cfg.exposed ?? []).map((h) => ({ id: h.id, name: h.name }));
+  }
+
   private async answer(devicePubkey: string, ok: boolean): Promise<void> {
     await sendPairResult(
       { runtime: this.deps.runtime, signer: this.deps.signer, relays: this.deps.relays },
       devicePubkey,
       ok
-        ? { ok, nodeName: hostname(), cwd: this.deps.cfg.harness.cwd ?? this.deps.cfg.raw.cwd }
+        ? {
+            ok,
+            nodeName: hostname(),
+            cwd: this.deps.cfg.harness.cwd ?? this.deps.cfg.raw.cwd,
+            agents: this.agents(),
+          }
         : { ok, reason: "declined" },
     ).catch(() => {});
+  }
+
+  /**
+   * A signed-in device asks to connect without a QR code. Allow it only when
+   * the grant is signed by an account already on this computer; the account's
+   * key is the authorization, so there is nobody to ask here.
+   */
+  private async onAccess(devicePubkey: string, req: DeviceAccessRequest): Promise<void> {
+    const { cfg, runtime, signer, myPubkey, relays } = this.deps;
+    const refuse = (reason: string) =>
+      sendDeviceAccessResult({ runtime, signer, relays }, devicePubkey, {
+        ok: false,
+        reason,
+      }).catch(() => {});
+    let ownerPubkey: string;
+    try {
+      ownerPubkey = verifyDeviceGrant(req.grant, myPubkey, devicePubkey).pubkey;
+    } catch {
+      await refuse("invalid-grant");
+      return;
+    }
+    if (!cfg.owners?.has(ownerPubkey)) {
+      await refuse("not-owner");
+      return;
+    }
+    const npub = nip19.npubEncode(devicePubkey);
+    updateWhitelist(cfg, npub, "add");
+    rememberDevice(cfg, npub, {
+      name: (req.name || "A device").slice(0, 60),
+      platform: req.platform?.slice(0, 20),
+      addedAt: new Date().toISOString(),
+    });
+    this.deps.state.emit("change");
+    await sendDeviceAccessResult({ runtime, signer, relays }, devicePubkey, {
+      ok: true,
+      nodeName: hostname(),
+      cwd: cfg.harness.cwd ?? cfg.raw.cwd,
+      agents: this.agents(),
+    }).catch(() => {});
   }
 
   /** The person confirmed (or declined) on the computer. */
