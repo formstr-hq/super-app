@@ -91,8 +91,8 @@ describe("DevicesPage", () => {
     connectToOwnNode.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
     adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
     render(<DevicesPage />);
-    expect(await screen.findByText("Accounts on this computer")).toBeInTheDocument();
-    expect(screen.getByText("Alice (this account)")).toBeInTheDocument();
+    expect(await screen.findByText("Alice (this account)")).toBeInTheDocument();
+    expect(screen.getByText("Accounts on this computer")).toBeInTheDocument();
     expect(screen.getByText("Bob")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Remove" })).toHaveLength(2);
   });
