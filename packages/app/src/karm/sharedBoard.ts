@@ -1,0 +1,220 @@
+/**
+ * A shared project's cards, straight from and to the relays, for a device that
+ * can't reach a computer. The same tags as home-node/src/sharedCards.ts: a
+ * change there belongs here too. Here the person's own key signs, and their
+ * computers take the changes in like anyone else's.
+ *
+ * Nothing on the board is trusted to say who wrote it: accounts come from the
+ * signature, never from the text.
+ */
+import {
+  personOf,
+  type KanbanBoard,
+  type KanbanCard,
+  type KanbanComment,
+} from "@formstr/kanban-team";
+
+import { formatNpub } from "../lib/npub";
+import { profileName } from "../lib/profileCache";
+
+import type { Account, Author } from "./accounts";
+import {
+  COLUMNS,
+  type CardComment,
+  type CardLink,
+  type CardWrites,
+  type ColumnId,
+  type ProjectCard,
+} from "./boards";
+import { teamSdk } from "./sharing";
+
+const HEX = /^[0-9a-f]{64}$/;
+const isoOf = (seconds: number) => new Date(seconds * 1000).toISOString();
+const tagOf = (tags: string[][], name: string) => tags.find((t) => t[0] === name);
+/** Names are other people's text: one line, and not too long. */
+const nameOf = (text: string | undefined) =>
+  text
+    ?.replace(/[\p{Cc}\p{Zl}\p{Zp}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, " ")
+    .trim()
+    .slice(0, 80) || undefined;
+
+/** A date someone wrote, unless it's nonsense or later than the event it's in. */
+function claimed(at: string | undefined, seconds: number): string {
+  const ms = Date.parse(at ?? "");
+  return ms > 0 && ms <= seconds * 1000 ? new Date(ms).toISOString() : isoOf(seconds);
+}
+
+export function readCards(
+  board: KanbanBoard,
+  cards: KanbanCard[],
+  comments: KanbanComment[],
+): ProjectCard[] {
+  // People's names, only as their own computers give them.
+  const names = new Map<string, string>();
+  const nameIt = (signer: string, name: string | undefined) => {
+    const clean = nameOf(name);
+    if (clean) names.set(personOf(board, signer), clean);
+  };
+  for (const c of cards) nameIt(c.pubkey, tagOf(c.rawTags, "karm-name")?.[1]);
+  for (const c of comments) if (!c.rotated) nameIt(c.pubkey, tagOf(c.rawTags, "karm-by")?.[3]);
+  const account = (signer: string): Account => {
+    const pubkey = personOf(board, signer);
+    return { pubkey, name: names.get(pubkey) };
+  };
+
+  const said = new Map<string, CardComment[]>();
+  for (const c of comments) {
+    if (!c.content.trim()) continue;
+    const [, kind, name, , at] = tagOf(c.rawTags, "karm-by") ?? [];
+    const by = kind === "agent" || kind === "karm" ? kind : "person";
+    const comment: CardComment = {
+      id: c.id,
+      by,
+      name: by === "karm" ? "Karm" : (nameOf(name) ?? "An agent"),
+      account: account(c.authorPubkey),
+      text: c.content.trim(),
+      at: claimed(at, c.createdAt),
+    };
+    said.set(c.cardId, [...(said.get(c.cardId) ?? []), comment]);
+  }
+
+  return cards
+    .filter((c) => !c.binned)
+    .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : 1))
+    .map((c): ProjectCard => {
+      const agent = nameOf(tagOf(c.rawTags, "karm-author")?.[1]);
+      const author: Author = { agent, account: account(c.authorPubkey) };
+      const worker = tagOf(c.rawTags, "karm-agent");
+      const links = c.rawTags.flatMap(([name, id, kind, target, title, pubkey]): CardLink[] => {
+        if (name !== "karm-link" || !id || !target) return [];
+        if (kind !== "doc" && !(kind === "web" && /^https?:\/\//i.test(target))) return [];
+        const by = HEX.test(pubkey ?? "") ? { pubkey, name: names.get(pubkey) } : undefined;
+        return [{ id, kind, target, title: title || undefined, account: by }];
+      });
+      return {
+        id: c.id,
+        title: c.title,
+        description: c.description,
+        author,
+        column: COLUMNS.find((x) => x.id === c.status)?.id ?? "todo",
+        agent: worker?.[1] || undefined,
+        links,
+        comments: (said.get(c.id) ?? []).sort((a, b) => a.at.localeCompare(b.at)),
+        createdAt: claimed(tagOf(c.rawTags, "karm-created")?.[1], c.firstCreatedAt ?? c.createdAt),
+        updatedAt: isoOf(c.createdAt),
+      };
+    });
+}
+
+export interface SharedBoard {
+  board: KanbanBoard;
+  /** As the SDK has them, to change them. */
+  raw: KanbanCard[];
+  cards: ProjectCard[];
+}
+
+export async function fetchShared(board: KanbanBoard): Promise<SharedBoard> {
+  const [raw, comments] = await Promise.all([
+    teamSdk.fetchCards(board),
+    teamSdk.fetchComments(board),
+  ]);
+  return { board, raw, cards: readCards(board, raw, comments) };
+}
+
+// What a computer keeps (home-node/src/boards.ts). It would cut off anything longer.
+const MAX = { title: 200, description: 20_000, comment: 8000, target: 2000 };
+const MAX_LINKS = 50;
+function text(value: string, field: keyof typeof MAX): string {
+  const v = value.trim();
+  if (v.length > MAX[field]) throw new Error(`That ${field} is too long.`);
+  if (!v && field !== "description") throw new Error(`The ${field} can't be empty.`);
+  return v;
+}
+
+/** Changes to a shared board, signed by the person `me`. `changed` runs after each one. */
+export function sharedWrites(
+  { board, raw }: SharedBoard,
+  me: string,
+  changed: () => Promise<void>,
+): CardWrites & { move: (cardId: string, column: ColumnId, index?: number) => Promise<void> } {
+  const called = profileName(me);
+  const myName = called && called !== formatNpub(me) ? called : "";
+  const signed = ["karm-name", myName];
+  const find = (id: string) => {
+    const card = raw.find((c) => c.id === id && !c.binned);
+    if (!card) throw new Error("That card is no longer on the board.");
+    return card;
+  };
+  const change = async (id: string, draft: Parameters<typeof teamSdk.updateCard>[2]) => {
+    await teamSdk.updateCard(board, find(id), {
+      ...draft,
+      extraTags: [...(draft.extraTags ?? []), signed],
+    });
+    await changed();
+  };
+  const linkTags = (id: string) =>
+    find(id).rawTags.filter((t) => t[0] === "karm-link" && t.length > 1);
+  // The bare one says "none left" when there are no others.
+  const setLinks = (id: string, links: string[][]) =>
+    change(id, { extraTags: [["karm-link"], ...links] });
+
+  return {
+    away: true,
+    async addCard(_, { title, description = "", column = "todo" }) {
+      await teamSdk.createCard(board, {
+        title: text(title, "title"),
+        description: text(description, "description"),
+        status: column,
+        extraTags: [["karm-created", new Date().toISOString()], signed],
+      });
+      await changed();
+    },
+    // The empty names say a person wrote it, not an agent.
+    updateCard: async (_, id, { title, description }) =>
+      change(id, {
+        ...(title === undefined ? {} : { title: text(title, "title") }),
+        ...(description === undefined ? {} : { description: text(description, "description") }),
+        extraTags: [
+          ...(title === undefined ? [] : [["karm-title-by", ""]]),
+          ...(description === undefined ? [] : [["karm-text-by", ""]]),
+        ],
+      }),
+    async commentOnCard(_, id, said) {
+      const at = new Date().toISOString();
+      await teamSdk.createComment(board, find(id).id, {
+        content: text(said, "comment"),
+        extraTags: [["karm-by", "person", myName, myName, at]],
+      });
+      await changed();
+    },
+    async linkToCard(_, id, address, title = "") {
+      const target = text(address, "target");
+      if (!/^https?:\/\//i.test(target) || !URL.canParse(target))
+        throw new Error("That isn't a web address. It starts with https://");
+      const links = linkTags(id);
+      if (links.some((t) => t[2] === "web" && t[3] === target)) return;
+      if (links.length >= MAX_LINKS) throw new Error("This card has too many links.");
+      const name = title.trim().slice(0, MAX.title);
+      await setLinks(id, [
+        ...links,
+        ["karm-link", crypto.randomUUID(), "web", target, name, me, myName],
+      ]);
+    },
+    unlinkFromCard: async (_, id, linkId) =>
+      setLinks(
+        id,
+        linkTags(id).filter((t) => t[1] !== linkId),
+      ),
+    async deleteCard(_, id) {
+      await teamSdk.binCard(board, find(id));
+      await changed();
+    },
+    async move(id, column, index) {
+      find(id);
+      const live = raw.filter((c) => !c.binned);
+      const last = live.filter((c) => c.status === column && c.id !== id).length;
+      await teamSdk.moveCard(board, live, id, column, index ?? last);
+      await changed();
+    },
+  };
+}

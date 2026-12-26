@@ -1,0 +1,118 @@
+import { signerManager } from "@formstr/core";
+import type { KanbanBoard } from "@formstr/kanban-team";
+import { Box, Button, ButtonBase, CircularProgress, Typography } from "@mui/material";
+import { ChevronRight } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { useAuthStore } from "../stores";
+
+import { isDesktopApp } from "./platform";
+import { message, Problem } from "./projectParts";
+import { mySharedProjects } from "./sharing";
+
+/** The account's shared projects, for a device that can't reach a computer. */
+export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const locked = useAuthStore((s) => s.locked);
+  const navigate = useNavigate();
+  const [boards, setBoards] = useState<KanbanBoard[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  // Only the latest look counts: the account can be switched during one.
+  const latest = useRef(0);
+  const look = useCallback(async () => {
+    const mine = ++latest.current;
+    setBusy(true);
+    setProblem(null);
+    try {
+      const found = await mySharedProjects();
+      if (mine === latest.current) setBoards(found);
+    } catch (e) {
+      if (mine === latest.current) setProblem(message(e));
+    } finally {
+      if (mine === latest.current) setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setBoards(null);
+    setBusy(false);
+    // The unlock dialog mustn't open by itself.
+    if (pubkey && !locked && signerManager.getSignerIfAvailable()) void look();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a counter, not an element
+    return () => void latest.current++;
+  }, [pubkey, locked, look]);
+
+  return (
+    <>
+      <Typography component="h1" variant="h5" sx={{ fontWeight: 600, mb: 2.5 }}>
+        Shared projects
+      </Typography>
+      {boards && boards.length > 0 && (
+        <Box sx={{ borderTop: 1, borderColor: "divider" }}>
+          {boards.map((b) => (
+            <ButtonBase
+              key={`${b.pubkey}:${b.id}`}
+              onClick={() => navigate(`/projects/shared/${b.id}`)}
+              sx={{
+                display: "flex",
+                width: "100%",
+                textAlign: "left",
+                gap: 1,
+                px: 1,
+                py: 1.5,
+                borderBottom: 1,
+                borderColor: "divider",
+                "&:hover": { bgcolor: "action.hover" },
+              }}
+            >
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography noWrap sx={{ fontWeight: 600 }}>
+                  {b.title}
+                </Typography>
+                {b.description && (
+                  <Typography noWrap sx={{ fontSize: 14, color: "text.secondary" }}>
+                    {b.description}
+                  </Typography>
+                )}
+              </Box>
+              <ChevronRight size={16} />
+            </ButtonBase>
+          ))}
+        </Box>
+      )}
+      {boards?.length === 0 && (
+        <Typography color="text.secondary">No shared projects found for this account.</Typography>
+      )}
+      {!boards && busy && <CircularProgress size={22} aria-label="Looking for shared projects" />}
+      <Problem text={problem} />
+      {!busy && (
+        <Button
+          size={locked ? "medium" : "small"}
+          variant={locked ? "contained" : "text"}
+          color={locked ? "primary" : "inherit"}
+          sx={{ mt: 1 }}
+          onClick={() => void look()}
+        >
+          {locked ? "Unlock to see them" : "Look again"}
+        </Button>
+      )}
+      {unpaired && (
+        <Box sx={{ mt: 4 }}>
+          <Typography color="text.secondary" sx={{ fontSize: 14, mb: 1.5 }}>
+            Projects you haven’t shared are only on your computer. Connect to it to see those and
+            use your agent.
+          </Typography>
+          <Button
+            variant="outlined"
+            onClick={() => navigate(isDesktopApp() ? "/devices" : "/pair")}
+          >
+            Connect to my computer
+          </Button>
+        </Box>
+      )}
+    </>
+  );
+}

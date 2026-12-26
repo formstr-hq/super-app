@@ -14,26 +14,23 @@ import {
   useTheme,
 } from "@mui/material";
 import { FileText, Globe, Trash2, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import {
+  CardWritesContext,
   COLUMNS,
-  commentOnCard,
-  deleteCard,
   giveCard,
   hasFindings,
-  linkToCard,
   listDocs,
   replyToCard,
-  unlinkFromCard,
-  updateCard,
   useCardActivity,
   useReviewerAsking,
   type CardLink,
+  type CardWrites,
   type ColumnId,
   type DocInfo,
   type ProjectCard,
@@ -58,16 +55,18 @@ function LinkDialog({
   onLink,
   onClose,
 }: {
-  project: Project;
+  project: Pick<Project, "id"> & Partial<Project>;
   onLink: (target: string, title?: string) => Promise<unknown>;
   onClose: () => void;
 }) {
+  const { away } = useContext(CardWritesContext);
   const [docs, setDocs] = useState<DocInfo[]>([]);
   const [address, setAddress] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
+    if (away) return;
     listDocs(project.id).then(setDocs, (e) => setProblem(message(e)));
-  }, [project.id]);
+  }, [project.id, away]);
   const pick = (target: string, title?: string) =>
     onLink(target, title).then(onClose, (e) => setProblem(message(e)));
   return (
@@ -138,13 +137,15 @@ export function ProjectCardDialog({
   onOpenDoc,
   onClose,
 }: {
-  project: Project;
+  project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
   onMove: (column: ColumnId) => Promise<unknown>;
   onOpenDoc: (path: string) => void;
   onClose: () => void;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
+  const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, away } =
+    useContext(CardWritesContext);
   const navigate = useNavigate();
   const agents = useAgentStore((s) => s.agents);
   const openConversation = useAgentStore((s) => s.openConversation);
@@ -180,7 +181,7 @@ export function ProjectCardDialog({
     if (!next || next === card.title) return setTitle(null);
     if (await attempt(() => updateCard(project.id, card.id, { title: next }))) setTitle(null);
   };
-  const say = async (send: typeof commentOnCard) => {
+  const say = async (send: CardWrites["commentOnCard"]) => {
     const said = text.trim() || (send === replyToCard && findings ? FIX_FINDINGS : "");
     if (!said) return box.current?.focus();
     if (await attempt(() => send(project.id, card.id, said))) setText("");
@@ -306,7 +307,7 @@ export function ProjectCardDialog({
                 Accept, move to Done
               </Button>
             )}
-            {!activity && card.column !== "done" && !reviewing && (
+            {!away && !activity && card.column !== "done" && !reviewing && (
               <Button
                 variant={card.sessionId ? "outlined" : "contained"}
                 disabled={busy || agents.length === 0}
@@ -319,7 +320,7 @@ export function ProjectCardDialog({
                     : "Give to an agent"}
               </Button>
             )}
-            {!activity && (card.column === "review" || card.column === "doing") && (
+            {!away && !activity && (card.column === "review" || card.column === "doing") && (
               <Button
                 variant="outlined"
                 disabled={busy || agents.length === 0}
@@ -340,7 +341,11 @@ export function ProjectCardDialog({
           <EditableText
             title="Details"
             text={card.description}
-            empty="No details. If you give this card to an agent, they’re its task."
+            empty={
+              away
+                ? "No details."
+                : "No details. If you give this card to an agent, they’re its task."
+            }
             onSave={(description) => updateCard(project.id, card.id, { description })}
           />
 
@@ -356,7 +361,11 @@ export function ProjectCardDialog({
               <Box key={l.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5 }}>
                 {l.kind === "doc" ? <FileText size={16} /> : <Globe size={16} />}
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  {l.kind === "doc" ? (
+                  {l.kind === "doc" && away ? (
+                    <Typography sx={{ fontSize: 14.5, overflowWrap: "anywhere" }}>
+                      {l.title ?? l.target}
+                    </Typography>
+                  ) : l.kind === "doc" ? (
                     <Link
                       component="button"
                       onClick={() => onOpenDoc(l.target)}
@@ -375,7 +384,7 @@ export function ProjectCardDialog({
                     </Link>
                   )}
                   <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
-                    {linkSource(l)}
+                    {l.kind === "doc" && away ? "This doc is on the computer" : linkSource(l)}
                     {l.account && (
                       <>
                         {" · added by "}
@@ -450,7 +459,7 @@ export function ProjectCardDialog({
                 disabled={busy || !text.trim()}
                 onClick={() => void say(commentOnCard)}
               >
-                Just comment
+                {away ? "Comment" : "Just comment"}
               </Button>
             </Box>
           </Section>

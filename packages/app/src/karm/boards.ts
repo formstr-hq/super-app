@@ -3,7 +3,7 @@
  * boards.ts and docs.ts); the app fetches the board it's showing and fetches
  * it again whenever any device or agent changes it.
  */
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useEffect, useState } from "react";
 
 import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
@@ -107,6 +107,28 @@ export const requestReview = (
   agent: string,
   instructions: string,
 ) => board("review")(projectId, { cardId, agent, instructions });
+
+/** What anyone on a project can do to its cards. */
+export interface CardWrites {
+  addCard: typeof addCard;
+  updateCard: typeof updateCard;
+  commentOnCard: typeof commentOnCard;
+  linkToCard: typeof linkToCard;
+  unlinkFromCard: typeof unlinkFromCard;
+  deleteCard: typeof deleteCard;
+  /** There's no computer: no agents, docs or conversations. */
+  away?: boolean;
+}
+
+/** Where changes to cards go: the computer, unless the board is open without one (sharedBoard.ts). */
+export const CardWritesContext = createContext<CardWrites>({
+  addCard,
+  updateCard,
+  commentOnCard,
+  linkToCard,
+  unlinkFromCard,
+  deleteCard,
+});
 
 /** Has a review found something that the agent who did the work hasn't been told? */
 export const hasFindings = (card: ProjectCard): boolean =>

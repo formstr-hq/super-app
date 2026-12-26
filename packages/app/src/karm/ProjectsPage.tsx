@@ -3,29 +3,36 @@ import { ChevronRight, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAuthStore } from "../stores";
+
 import { useAgentStore } from "./agentStore";
 import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { ProjectDialog } from "./ProjectDialog";
+import { SharedProjects } from "./SharedProjects";
 
 /** Why projects can't be shown yet, or null when they can. */
 export function ProjectsUnavailable() {
   const status = useAgentStore((s) => s.status);
   const problem = useAgentStore((s) => s.problem);
   const retryNow = useAgentStore((s) => s.retryNow);
+  const signedIn = useAuthStore((s) => !!s.pubkey);
   const name = savedHomeNode()?.name ?? "your computer";
-  if (status === "unpaired") return <ConnectPrompt />;
+  if (status === "unpaired") return signedIn ? <SharedProjects unpaired /> : <ConnectPrompt />;
   if (problem && (status === "offline" || status === "connecting"))
     return (
-      <Box sx={{ textAlign: "center", py: 6 }}>
-        <Typography color="text.secondary" sx={{ mb: 1.5 }}>
-          {problem}
-        </Typography>
-        <Button onClick={retryNow} disabled={status === "connecting"}>
-          {status === "connecting" ? "Trying…" : "Try again"}
-        </Button>
-      </Box>
+      <>
+        <Box sx={{ textAlign: "center", py: 6 }}>
+          <Typography color="text.secondary" sx={{ mb: 1.5 }}>
+            {problem}
+          </Typography>
+          <Button onClick={retryNow} disabled={status === "connecting"}>
+            {status === "connecting" ? "Trying…" : "Try again"}
+          </Button>
+        </Box>
+        {signedIn && <SharedProjects />}
+      </>
     );
   if (status === "ready" || status === "working")
     return (
