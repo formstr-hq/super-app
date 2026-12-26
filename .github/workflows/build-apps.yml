@@ -16,7 +16,11 @@ name: Build apps
 # - ANDROID_DEBUG_KEYSTORE_BASE64: see the android job.
 #
 # Every build has its own version: major.minor from tauri.conf.json, then the
-# run number (0.1.17). No code signing for macOS or Windows yet.
+# run number (0.1.17). No Windows code signing yet. macOS apps are signed ad hoc
+# (tauri.conf.json: identity "-"), with no Apple account: enough for macOS to
+# offer "Open Anyway" instead of calling the app damaged. The hardened runtime is
+# off because the bundled Bun programs need JIT; notarising will need it on, with
+# an entitlements file that allows JIT.
 
 on:
   push:
@@ -122,6 +126,10 @@ jobs:
             src-tauri/tauri.conf.json > "$RUNNER_TEMP/build.json"
           cat "$RUNNER_TEMP/build.json"
           pnpm tauri build --target ${{ matrix.target }} --config "$RUNNER_TEMP/build.json"
+
+      - name: Check the macOS app
+        if: runner.os == 'macOS'
+        run: node scripts/check-macos-app.mjs packages/app/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
 
       # Both Macs' update files are called Karm.app.tar.gz; name them like the rest.
       - name: Name the macOS update
@@ -254,9 +262,10 @@ jobs:
           updates itself (Settings → General). A platform missing below didn't build
           this time.
 
-          **These builds are unsigned.** macOS will say the app can't be checked
-          (right-click → Open, or System Settings → Privacy & Security → Open
-          Anyway); Windows SmartScreen will warn (More info → Run anyway).
+          **These builds aren't signed by a registered developer yet.** macOS will
+          say it can't verify Karm: try to open it once, then go to System
+          Settings → Privacy & Security → Open Anyway. Windows SmartScreen will
+          warn (More info → Run anyway).
 
           | Platform | File |
           |---|---|

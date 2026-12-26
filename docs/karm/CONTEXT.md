@@ -131,7 +131,7 @@ cd packages/home-node && E2E_DEBUG=1 E2E_RELAYS=ws://127.0.0.1:7777 pnpm exec ts
   push to main (everything, then a **GitHub pre-release** `karm-v<version>-build.<run>` with all
   files, only if every platform built); manual runs for any branch with a platforms choice; PR
   labels `build-apps` / `build-desktop` / `build-android` (the founder prefers label-triggered PR
-  builds). Unsigned. Android needs Node 24 (Capacitor 9 CLI). All five builds verified on PR #48.
+  builds). macOS is signed ad hoc (no Apple account), Windows unsigned. Android needs Node 24 (Capacitor 9 CLI). All five builds verified on PR #48.
 - **Vercel** builds with only `pnpm run build` in `packages/app`; core and the transport are built
   through TypeScript project references (`tsc -b`). Keep new workspace packages the app imports in
   those references. The repo is also connected to a second Vercel project in Abhay's personal
