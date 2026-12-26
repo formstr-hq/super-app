@@ -12,6 +12,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { getTransportRuntime, usableRelays } from "../ai/acp/homeNode";
 import { getTransportIdentity } from "../ai/acp/transportIdentity";
+import { useAuthStore } from "../stores";
 
 import { useAgentStore } from "./agentStore";
 import { saveHomeNode } from "./homeNodeLink";
@@ -153,6 +154,7 @@ export function PairPage() {
   const [step, setStep] = useState<Step>({ name: "welcome" });
   const [pasted, setPasted] = useState("");
   const navigate = useNavigate();
+  const signedIn = useAuthStore((s) => !!s.pubkey);
   const [params] = useSearchParams();
 
   const pair = async (link: PairLink) => {
@@ -270,6 +272,11 @@ export function PairPage() {
           >
             Connect to my computer
           </Button>
+          {signedIn && (
+            <Button sx={{ mt: 1 }} onClick={() => navigate("/projects")}>
+              See my shared projects
+            </Button>
+          )}
           <Button sx={{ mt: 1 }} onClick={() => navigate("/forms")}>
             Use Karm without a computer
           </Button>

@@ -3,6 +3,8 @@ import { FolderKanban, MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { useAuthStore } from "../stores";
+
 import { KarmAccount } from "./KarmAccount";
 import { KarmMark } from "./KarmMark";
 import { isDesktopApp } from "./platform";
@@ -74,6 +76,7 @@ export function KarmScreen({ children, wide }: { children: ReactNode; wide?: boo
 /** Shown until this device is connected to a computer. */
 export function ConnectPrompt() {
   const navigate = useNavigate();
+  const signedIn = useAuthStore((s) => !!s.pubkey);
   return (
     <Box sx={{ maxWidth: 440, mx: "auto", px: 3, py: 8, textAlign: "center" }}>
       <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 1 }}>
@@ -95,6 +98,15 @@ export function ConnectPrompt() {
       >
         Connect to my computer
       </Button>
+      {signedIn ? (
+        <Button sx={{ display: "block", mx: "auto", mt: 1 }} onClick={() => navigate("/projects")}>
+          See my shared projects
+        </Button>
+      ) : (
+        <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>
+          Projects you’ve shared or joined open without a computer. Sign in to see them.
+        </Typography>
+      )}
       {!isDesktopApp() && (
         <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>
           Karm isn’t on your computer yet?{" "}

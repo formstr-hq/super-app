@@ -14,13 +14,13 @@ import {
   useTheme,
 } from "@mui/material";
 import { MessageSquare, Paperclip, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 
 import { BoardView } from "../components/kanban/BoardView";
 
 import { useAgentName } from "./AgentMenu";
 import {
-  addCard,
+  CardWritesContext,
   COLUMNS,
   useCardActivity,
   type CardActivity,
@@ -121,6 +121,7 @@ function NewCardDialog({
   column: ColumnId;
   onClose: () => void;
 }) {
+  const { addCard, away } = useContext(CardWritesContext);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
@@ -154,7 +155,7 @@ function NewCardDialog({
           />
           <TextField
             label="Details (optional)"
-            helperText="If you give the card to an agent, this is its task."
+            helperText={away ? undefined : "If you give the card to an agent, this is its task."}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             multiline

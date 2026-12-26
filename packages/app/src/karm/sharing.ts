@@ -134,12 +134,47 @@ export async function openShared(project: Project): Promise<{ board: KanbanBoard
   const { coordinate, key } = await karmRequest<{ coordinate: string; key: string }>("share/info", {
     projectId: project.id,
   });
-  let board = await teamSdk.openTeam(coordinate, key);
+  const board = await teamSdk.openTeam(coordinate, key);
   if (!board) throw new Error("The shared project can't be reached right now. Try again.");
-  // Two people were removed at once, or someone withdrew a computer: an admin's app finishes it.
-  if (board.team!.needsKey && (board.pubkey === me || board.admins.includes(me)))
-    board = await teamSdk.renewTeamKey(board);
-  return { board, me };
+  return { board: await withKey(board, me), me };
+}
+
+/** Two people were removed at once, or someone withdrew a computer: an admin's app finishes it. */
+const withKey = async (board: KanbanBoard, me: string) =>
+  board.team!.needsKey && (board.pubkey === me || board.admins.includes(me))
+    ? teamSdk.renewTeamKey(board)
+    : board;
+
+/**
+ * The shared projects of the signed-in account, found without any computer:
+ * where each board is and its key are in the account's own encrypted list.
+ */
+const savedBoards = async () => {
+  const all = (await teamSdk.fetchBoardLists()).flatMap((l) => l.boards);
+  return [...new Map(all.filter((b) => b.viewKey).map((b) => [b.coordinate, b])).values()];
+};
+
+async function openSaved(coordinate: string, key: string): Promise<KanbanBoard | null> {
+  const me = await signer.getPublicKey();
+  const board = await teamSdk.openTeam(coordinate, key);
+  // Kanban's own boards are in the same list, and people get removed.
+  const mine = board && isTeamBoard(board) && peopleOn(board).some((p) => p.pubkey === me);
+  return mine ? board : null;
+}
+
+export async function mySharedProjects(): Promise<KanbanBoard[]> {
+  const boards = await Promise.all(
+    (await savedBoards()).map((b) => openSaved(b.coordinate, b.viewKey!).catch(() => null)),
+  );
+  return boards.filter((b) => b !== null).sort((a, b) => a.title.localeCompare(b.title));
+}
+
+export async function mySharedProject(id: string): Promise<KanbanBoard> {
+  const saved = (await savedBoards()).find((b) => b.coordinate.endsWith(`:${id}`));
+  const board = saved && (await openSaved(saved.coordinate, saved.viewKey!));
+  if (!board)
+    throw new Error("This shared project can’t be opened. You may be offline, or no longer on it.");
+  return withKey(board, await signer.getPublicKey());
 }
 
 export async function changePeople(

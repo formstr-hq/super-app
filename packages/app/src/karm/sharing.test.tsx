@@ -2,6 +2,7 @@ import type * as KanbanTeam from "@formstr/kanban-team";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Event, Filter } from "nostr-tools";
 import { nip19 } from "nostr-tools";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /** The real SDK over a relay in memory, and two people who take turns being signed in. */
@@ -45,7 +46,8 @@ vi.mock("@formstr/core", async (original) => ({
   signerManager: { getSigner: async () => world.signer, getSignerIfAvailable: () => world.signer },
 }));
 vi.mock("../stores", () => ({
-  useAuthStore: (pick: (s: object) => unknown) => pick({ pubkey: "someone", locked: false }),
+  useAuthStore: (pick: (s: object) => unknown = (s) => s) =>
+    pick({ pubkey: "someone", locked: false }),
 }));
 vi.mock("../lib/profileCache", () => ({ useProfileName: () => "", profileName: () => "" }));
 
@@ -55,6 +57,9 @@ import * as agent from "./agentStore";
 import { Invitations } from "./Invitations";
 import { PeopleDialog } from "./PeopleDialog";
 import type { Project } from "./projects";
+import { ProjectsPage } from "./ProjectsPage";
+import { fetchShared, sharedWrites } from "./sharedBoard";
+import { SharedProjectPage } from "./SharedProjectPage";
 import { teamSdk } from "./sharing";
 
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
@@ -198,5 +203,107 @@ describe("sharing a project", () => {
     });
     expect(screen.getByText(/already on this project/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Invite" })).toHaveProperty("disabled", true);
+  });
+});
+
+describe("signed in on a device that isn't connected to a computer", () => {
+  const visit = () => {
+    // Another device: it has none of what sharing left in the store.
+    agent.useAgentStore.setState({ projects: null, status: "unpaired" });
+    render(
+      <MemoryRouter initialEntries={["/projects"]}>
+        <Routes>
+          <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/projects/shared/:id" element={<SharedProjectPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  };
+
+  it("opens the whole board of a shared project", async () => {
+    (await share()).unmount();
+    const board = (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
+    const friendKey = await friend.getPublicKey();
+    const card = await teamSdk.createCard(board, {
+      title: "Pick a date",
+      description: "Before spring",
+      status: "review",
+      extraTags: [
+        ["karm-link", "l1", "web", "https://example.com/plan", "The plan", friendKey, ""],
+        ["karm-link", "l2", "web", "javascript:alert(1)", "Not a link", "", ""],
+      ],
+    });
+    await teamSdk.createComment(board, card.id, {
+      content: "Checked the hall",
+      extraTags: [["karm-by", "agent", "Claude Code", "Asha", "2026-01-01T00:00:00.000Z"]],
+    });
+    const gone = await teamSdk.createCard(board, { title: "Dropped", status: "todo" });
+    await teamSdk.binCard(board, gone);
+    request.mockClear();
+
+    visit();
+    fireEvent.click(await screen.findByRole("button", { name: /^Karm/ }));
+    fireEvent.click(await screen.findByText("Pick a date"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Before spring")).toBeTruthy();
+    expect(within(dialog).getByRole("link", { name: "The plan" })).toBeTruthy();
+    expect(within(dialog).queryByText("Not a link")).toBeNull();
+    expect(within(dialog).getByText("Checked the hall")).toBeTruthy();
+    expect(within(dialog).getByText(/Claude Code for/)).toBeTruthy();
+    expect(screen.queryByText("Dropped")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /agent|review/i })).toBeNull();
+    // Nothing was asked of a computer.
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("changes cards the way a computer does", async () => {
+    (await share()).unmount();
+    const me = await owner.getPublicKey();
+    const team = (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
+    const now = () => fetchShared(team);
+    const changed = vi.fn(async () => {});
+    const writes = async () => sharedWrites(await now(), me, changed);
+
+    await (await writes()).addCard("p", { title: " First ", column: "todo" });
+    await (await writes()).addCard("p", { title: "Second", description: "Do it", column: "todo" });
+    const [first, second] = (await now()).cards;
+    expect([first.title, second.title]).toEqual(["First", "Second"]);
+    expect(first.author?.agent).toBeUndefined();
+    expect(first.author?.account?.pubkey).toBe(me);
+
+    await (await writes()).move(second.id, "todo", 0);
+    expect((await now()).cards.map((c) => c.title)).toEqual(["Second", "First"]);
+    await (await writes()).move(second.id, "review");
+    await (await writes()).updateCard("p", second.id, { title: "Renamed" });
+    await (await writes()).commentOnCard("p", second.id, "Looks good");
+    await (await writes()).linkToCard("p", second.id, "https://example.com/a", "A");
+    await (await writes()).linkToCard("p", second.id, "https://example.com/b");
+    const read = async () => (await now()).cards.find((c) => c.id === second.id)!;
+    await (await writes()).unlinkFromCard("p", second.id, (await read()).links[0].id);
+    const card = await read();
+    expect(card).toMatchObject({ title: "Renamed", description: "Do it", column: "review" });
+    expect(card.comments).toMatchObject([{ by: "person", text: "Looks good" }]);
+    expect(card.links.map((l) => l.target)).toEqual(["https://example.com/b"]);
+    await (await writes()).unlinkFromCard("p", second.id, card.links[0].id);
+    expect((await read()).links).toEqual([]);
+
+    await (await writes()).deleteCard("p", first.id);
+    expect((await now()).cards.map((c) => c.title)).toEqual(["Renamed"]);
+
+    changed.mockClear();
+    const { addCard, linkToCard } = await writes();
+    await expect(addCard("p", { title: "x".repeat(201) })).rejects.toThrow(/too long/);
+    await expect(linkToCard("p", second.id, "javascript:alert(1)")).rejects.toThrow(/web address/);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("doesn't list projects someone was only invited to, and still offers to connect", async () => {
+    const view = await share();
+    await invite();
+    view.unmount();
+    as(friend);
+    visit();
+    expect(await screen.findByText(/No shared projects found/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Connect to my computer" })).toBeTruthy();
   });
 });
