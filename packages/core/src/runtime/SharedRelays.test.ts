@@ -8,9 +8,12 @@ import {
   type Filter,
 } from "nostr-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 
 import { NotSentError, RelaysUnreachableError, SharedRelays } from "./SharedRelays";
+
+// Node 20 has none of its own.
+(globalThis as { WebSocket?: unknown }).WebSocket ??= WebSocket;
 
 const key = generateSecretKey();
 let clock = 1_700_000_000;
