@@ -5,6 +5,7 @@ export { NostrRuntime, defaultNostrRuntime } from "./NostrRuntime";
 export { nostrRuntime, setNostrRuntime, getNostrRuntime, resetNostrRuntime } from "./installed";
 export type { NostrRuntimeContract, SubscribeOptions } from "./contract";
 export {
+  mainRelays,
   SharedRelays,
   RelaysUnreachableError,
   NotSentError,

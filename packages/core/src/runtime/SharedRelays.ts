@@ -13,10 +13,12 @@ export interface EventCache {
 export interface SharedRelaysOptions {
   relays: string[];
   /**
-   * Kinds that are read from one relay, and copied to the others. They're only
+   * Kinds that belong on one relay, and are copied to the others. They're only
    * read from the others while that one doesn't answer.
    */
   copied?: number[];
+  /** Copied kinds are always read from these as well, and saved once one of them has it. */
+  main?: string[];
   cache?: EventCache;
 }
 
@@ -54,6 +56,11 @@ export class NotSentError extends Error {
 }
 
 export const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : url);
+
+const MAIN_HOSTS = ["relay.formstr.app", "relay.primal.net"];
+/** Where who's on a shared board is kept: on both, so one can be out of reach. */
+export const mainRelays = (relays: string[]) =>
+  relays.filter((url) => MAIN_HOSTS.includes(hostOf(url)));
 
 const CONNECT_MS = 4000;
 const LONGEST_MS = 60_000;
@@ -115,7 +122,8 @@ export class SharedRelays implements NostrRuntimeContract {
   private readonly links = new Map<string, Link>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<() => void>();
-  private readonly copiedIds = new Set<string>();
+  /** Which relay has, or is being sent, which event. */
+  private readonly copies = new Set<string>();
   private own: { event: Event; at: number }[] = [];
   private current: RelaysStatus;
   private stopped = false;
@@ -153,7 +161,9 @@ export class SharedRelays implements NostrRuntimeContract {
   }
 
   async querySync(relays: string[], filter: Filter, timeoutMs = ANSWER_MS): Promise<Event[]> {
-    const urls = [...new Set(relays)];
+    const copied = this.isCopied(filter);
+    const asked = this.known(relays);
+    const urls = copied ? this.known([...relays, ...(this.options.main ?? [])]) : asked;
     const answers = await Promise.all(
       urls.map((url) => this.ask(url, filter, timeoutMs).catch(() => null)),
     );
@@ -164,15 +174,19 @@ export class SharedRelays implements NostrRuntimeContract {
     const failed = answers.includes(null);
     if (failed) found = found.concat(await this.cached(filter));
 
-    if (this.isCopied(filter)) {
+    if (copied) {
       if (failed || !heard.length) {
         const others = this.options.relays.filter((url) => !urls.includes(url));
         const copies = await Promise.all(
           others.map((url) => this.ask(url, filter, timeoutMs).catch(() => [])),
         );
         found = found.concat(copies.flat());
-      } else this.copy(heard, urls);
-      if (failed && !found.length) throw new RelaysUnreachableError(urls);
+      }
+      urls.forEach((url, i) => answers[i]?.forEach((e) => this.copies.add(`${url} ${e.id}`)));
+      this.copy(heard);
+      // Only the relay it belongs on can say there's nothing: others may not have it yet.
+      if (!found.length && asked.some((url) => answers[urls.indexOf(url)] === null))
+        throw new RelaysUnreachableError(asked);
     } else if (urls.length > 1 && !found.length && answers.every((a) => a === null))
       throw new RelaysUnreachableError(urls);
 
@@ -190,18 +204,19 @@ export class SharedRelays implements NostrRuntimeContract {
 
   /** Settles as soon as one relay has it. The others get it on the side, tried again if need be. */
   async publish(relays: string[], event: Event): Promise<void> {
-    const urls = [...new Set(relays)];
+    const copied = this.isCopied({ kinds: [event.kind] });
+    const urls = this.known(copied ? [...relays, ...(this.options.main ?? [])] : relays);
     const accepted: string[] = [];
-    const extra = this.isCopied({ kinds: [event.kind] })
-      ? this.options.relays.filter((url) => !urls.includes(url))
-      : [];
+    const extra = copied ? this.options.relays.filter((url) => !urls.includes(url)) : [];
     const asked = urls.length + extra.length;
     const has = (url: string) => {
       accepted.push(url);
       this.update({ sent: { accepted: [...accepted], asked } });
     };
     const again = (url: string, e: unknown, tries = 0) => {
-      if (FINAL.test(reasonOf(e)) || tries >= RETRY_MS.length) return;
+      if (FINAL.test(reasonOf(e))) return;
+      // The next read that finds it elsewhere tries again.
+      if (tries >= RETRY_MS.length) return void this.copies.delete(`${url} ${event.id}`);
       this.later(RETRY_MS[tries], () => {
         this.send(url, event).then(
           () => has(url),
@@ -224,7 +239,7 @@ export class SharedRelays implements NostrRuntimeContract {
         () => has(url),
         (e) => again(url, e),
       );
-    this.copiedIds.add(event.id);
+    if (copied) for (const url of [...urls, ...extra]) this.copies.add(`${url} ${event.id}`);
     this.own.push({ event, at: Date.now() });
     this.options.cache?.write([event]);
   }
@@ -235,7 +250,7 @@ export class SharedRelays implements NostrRuntimeContract {
     filters: Filter[],
     options: SubscribeOptions = {},
   ): SubscriptionHandle {
-    const urls = [...new Set(relays)];
+    const urls = this.known(relays);
     const seen = new Set<string>();
     const waiting = new Set(urls);
     const open = new Map<string, { close(): void }>();
@@ -295,18 +310,25 @@ export class SharedRelays implements NostrRuntimeContract {
     return (await this.options.cache?.read(rest).catch(() => [])) ?? [];
   }
 
-  /** Give the other relays what only one has, once. */
-  private copy(events: Event[], from: string[]): void {
-    for (const event of events) {
-      if (this.copiedIds.has(event.id)) continue;
-      this.copiedIds.add(event.id);
-      for (const url of this.options.relays)
-        if (!from.includes(url))
-          this.send(url, event).catch((e) => {
-            // The next read tries again.
-            if (!FINAL.test(reasonOf(e))) this.copiedIds.delete(event.id);
-          });
-    }
+  /** Give every relay what it doesn't have, once. */
+  private copy(events: Event[]): void {
+    for (const event of events)
+      for (const url of this.options.relays) {
+        const copy = `${url} ${event.id}`;
+        if (this.copies.has(copy)) continue;
+        this.copies.add(copy);
+        this.send(url, event).catch((e) => {
+          // The next read tries again.
+          if (!FINAL.test(reasonOf(e))) this.copies.delete(copy);
+        });
+      }
+  }
+
+  /** Boards may spell a relay differently (a slash at the end): that's one connection, not two. */
+  private known(urls: string[]): string[] {
+    const same = (url: string) => (URL.canParse(url) ? new URL(url).href : url);
+    const ours = (url: string) => this.options.relays.find((r) => same(r) === same(url)) ?? url;
+    return [...new Map(urls.map((url) => [same(url), ours(url)])).values()];
   }
 
   private async ask(url: string, filter: Filter, timeoutMs: number): Promise<Event[]> {

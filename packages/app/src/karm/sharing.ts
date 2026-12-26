@@ -3,7 +3,7 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { signerManager, SharedRelays } from "@formstr/core";
+import { mainRelays, signerManager, SharedRelays } from "@formstr/core";
 import {
   DEFAULT_RELAYS,
   isTeamBoard,
@@ -44,16 +44,10 @@ const NO_ENCRYPTION = "This way of signing in can't share projects. Sign in anot
 export const teamRelays = new SharedRelays({
   relays: DEFAULT_RELAYS,
   copied: [KANBAN_KINDS.teamChange],
+  main: mainRelays(DEFAULT_RELAYS),
   cache: localCache,
 });
 export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: DEFAULT_RELAYS });
-
-/**
- * Where a new board keeps who's on it. That's written into the board and can't be
- * changed later, so it's the first that answers now, Primal's before the rest.
- */
-const isPrimal = (url: string) => new URL(url).host === "relay.primal.net";
-const MAIN_RELAYS = [...DEFAULT_RELAYS].sort((a, b) => Number(isPrimal(b)) - Number(isPrimal(a)));
 
 /** Only what this device already has, at once. Not for writing: it may be out of date. */
 export const cachedSdk = new KanbanSDK({
@@ -151,7 +145,8 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
   let board = begun ? await teamSdk.openTeam(begun[0], begun[1]) : null;
   if (!board || board.pubkey !== me) {
     teamRelays.wake();
-    const mainRelay = await teamRelays.firstToAnswer(MAIN_RELAYS);
+    // Both keep who's on it. The board names one of them, and that one has to answer now.
+    const mainRelay = await teamRelays.firstToAnswer(mainRelays(DEFAULT_RELAYS));
     board = await teamSdk.createTeamBoard(
       {
         title: project.name,

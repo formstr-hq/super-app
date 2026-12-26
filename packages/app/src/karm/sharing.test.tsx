@@ -178,16 +178,16 @@ describe("sharing a project", () => {
     expect(board!.team!.hasCurrentKey).toBe(false);
   }, 20_000);
 
-  it("keeps who's on a new board on Primal's relay, or the next that answers", async () => {
+  it("names Formstr's relay in a new board, or Primal's when that one doesn't answer", async () => {
     const opened = async () => {
       await share();
       return (await teamSdk.openTeam(shared!.coordinate, shared!.key))!.team!.relay;
     };
-    expect(await opened()).toBe("wss://relay.primal.net/");
+    expect(await opened()).toBe("wss://relay.formstr.app");
     cleanup();
     localStorage.clear();
     pickRelay.mockImplementation(async ([, second]) => second);
-    expect(await opened()).toBe("wss://relay.formstr.app");
+    expect(await opened()).toBe("wss://relay.primal.net/");
   });
 
   it("carries on with the same board when the computer couldn't be connected", async () => {

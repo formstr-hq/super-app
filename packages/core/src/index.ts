@@ -33,6 +33,7 @@ export {
   resetNostrRuntime,
   EventStore,
   SubscriptionManager,
+  mainRelays,
   SharedRelays,
   RelaysUnreachableError,
   NotSentError,

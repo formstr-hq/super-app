@@ -461,10 +461,10 @@ and without the list of who's on the board every card signed by a computer looks
 - **`SharedRelays`** (`core/src/runtime`) does the networking for shared boards, in the app and the home node: one
   connection per relay, and a relay that refuses or stays silent is never taken for an empty one. It's skipped until it
   answers again.
-- **Who's on a board** (kind 2307) is still read from the board's main relay. Copies go to the others, and are read only
-  while that one doesn't answer. Older boards get copies the first time anything reads them from the main relay.
-- **New boards** use Primal's relay as their main one, or the next that answers when the board is made. It's written into
-  the board, so existing ones stay on `relay.formstr.app`.
+- **Who's on a board** (kind 2307) is kept on `relay.formstr.app` and `relay.primal.net`, for new and existing boards:
+  both are always read, and a change is saved once one has it. Every read gives each relay what it's missing. The
+  other relays get copies too, read only while one of those two doesn't answer.
+- The board itself names one relay (the SDK has room for one). Only that one can say there's nobody on the board.
 - **Cached** in the account's local relay (`lib/localRelay/cache.ts`), so a board shows at once. That copy is never
   written from: its key may be one that people who were removed still have.
 - **Saved** means one relay has it. The rest are sent on the side. `SyncLine` says which relays have it.

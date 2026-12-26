@@ -51,7 +51,7 @@ async function relay(mode: Mode = "works") {
       }
       if (type === "EVENT") {
         const ok = state.mode !== "rejects";
-        if (ok) state.events.push(a);
+        if (ok && !state.events.some((e) => e.id === a.id)) state.events.push(a);
         ws.send(JSON.stringify(["OK", a.id, ok, ok ? "" : "blocked: not you"]));
         if (ok)
           for (const [id, s] of subs)
@@ -196,6 +196,41 @@ describe("SharedRelays", () => {
     main.mode = "works";
     await relays.publish([main.url], event(7));
     await vi.waitFor(() => expect(other.events).toHaveLength(1));
+  });
+
+  it("keeps copied kinds on both main relays, and works with either", async () => {
+    const [a, b, c] = [await relay(), await relay(), await relay()];
+    const make = () => shared({ relays: [a.url, b.url, c.url], copied: [7], main: [a.url, b.url] });
+    const [first, second] = [event(7), event(7)];
+    a.mode = "refuses";
+    await make().publish([a.url], first);
+    expect(ids(b.events)).toEqual([first.id]);
+    // Whoever reads next gives the other one what it missed.
+    a.mode = "works";
+    a.events.push(second);
+    expect(ids(await make().querySync([a.url], { kinds: [7] }))).toEqual(ids([first, second]));
+    for (const r of [a, b, c])
+      await vi.waitFor(() => expect(ids(r.events)).toEqual(ids([first, second])));
+    b.mode = "refuses";
+    b.drop();
+    expect(await make().querySync([a.url], { kinds: [7] })).toHaveLength(2);
+  });
+
+  it("only believes there's nothing from the relay it belongs on", async () => {
+    const [a, b] = [await relay("refuses"), await relay()];
+    const options = { relays: [a.url, b.url], copied: [7], main: [a.url, b.url] };
+    await expect(shared(options).querySync([a.url], { kinds: [7] })).rejects.toThrow(/Can't reach/);
+    expect(await shared(options).querySync([b.url], { kinds: [7] })).toEqual([]);
+  });
+
+  it("uses one connection for a relay that's spelled differently", async () => {
+    const a = await relay();
+    const relays = shared({ relays: [a.url.replace(/\/$/, "")], copied: [7] });
+    a.events.push(event(7));
+    await relays.querySync([a.url], { kinds: [7] });
+    await relays.publish([a.url], event());
+    expect(a.connections).toBe(1);
+    expect(a.events).toHaveLength(2);
   });
 
   it("subscribes again after a drop, and doesn't report our own changes", async () => {

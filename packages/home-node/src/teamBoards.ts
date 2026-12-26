@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { SharedRelays } from "@formstr/core";
+import { mainRelays, SharedRelays } from "@formstr/core";
 import {
   KANBAN_KINDS,
   KanbanSDK,
@@ -389,7 +389,11 @@ export class TeamBoards {
     let run = this.running.get(projectId);
     if (!run) {
       const { relays: urls } = this.deps;
-      const relays = new SharedRelays({ relays: urls, copied: [KANBAN_KINDS.teamChange] });
+      const relays = new SharedRelays({
+        relays: urls,
+        copied: [KANBAN_KINDS.teamChange],
+        main: mainRelays(urls),
+      });
       const sdk = new KanbanSDK({ signer: this.signer(projectId), runtime: relays, relays: urls });
       run = { sdk, relays, again: false, status: { waiting: true } };
       this.running.set(projectId, run);
