@@ -11,7 +11,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const TIMEOUT_MS = 60_000;
+// Generous: Intel programs take most of a minute to start on an Apple Silicon
+// runner, which translates them first.
+const TIMEOUT_MS = 240_000;
 const { generateSecretKey, nip19 } = createRequire(
   new URL("../packages/home-node/package.json", import.meta.url),
 )("nostr-tools");
