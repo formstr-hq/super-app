@@ -1,33 +1,25 @@
-import { hostOf, type RelayState } from "@formstr/core";
+import type { KanbanBoard } from "@formstr/kanban-team";
 import { Box, Link, Typography } from "@mui/material";
 import { useState, useSyncExternalStore } from "react";
 
+import { RelayCopies } from "./RelayCopies";
 import { teamRelays } from "./sharing";
 
-const howIs = ({ ok, problem }: RelayState) =>
-  ok === undefined
-    ? "not tried yet"
-    : ok
-      ? "answers"
-      : problem === "didn't answer" || problem === "connection timed out"
-        ? "doesn’t answer"
-        : problem === "connection failed" || problem === "websocket closed"
-          ? "can’t connect (down, or refusing connections)"
-          : (problem ?? "doesn’t work");
-
-/** Whether what you see and what you changed is on the relays. Tap for each relay. */
+/** Whether what you see and what you changed is on the relays. Details say what each relay has. */
 export function SyncLine({
   current,
   saving,
   problem,
+  board,
 }: {
   /** The relays have answered: this is the board as it is now. */
   current: boolean;
   saving: boolean;
   problem: string | null;
+  board: KanbanBoard;
 }) {
   const [open, setOpen] = useState(false);
-  const { relays, sent } = useSyncExternalStore(teamRelays.onStatus, teamRelays.status);
+  const { sent } = useSyncExternalStore(teamRelays.onStatus, teamRelays.status);
   const text = saving
     ? "Saving…"
     : problem
@@ -42,35 +34,42 @@ export function SyncLine({
     <Box
       sx={{ my: 1, py: 0.5, position: "sticky", top: 0, zIndex: 2, bgcolor: "background.default" }}
     >
-      <Typography
-        sx={{ fontSize: 13, color: problem && !saving ? "warning.main" : "text.secondary" }}
-      >
-        <span role="status">{text}</span>
-        {" · "}
-        <Link
-          component="button"
-          color="inherit"
-          onClick={() => setOpen(!open)}
-          aria-expanded={open}
-          sx={{ fontSize: "inherit", verticalAlign: "baseline" }}
-        >
-          {open ? "Hide details" : "Details"}
-        </Link>
-      </Typography>
-      {open && (
-        <Box component="ul" aria-label="Relays" sx={{ m: 0, mt: 0.5, p: 0, listStyle: "none" }}>
-          {relays.map((r) => (
-            <Typography
-              key={r.url}
-              component="li"
-              sx={{ fontSize: 13, color: "text.secondary", overflowWrap: "anywhere" }}
-            >
-              {hostOf(r.url)}: {howIs(r)}
-              {sent?.accepted.includes(r.url) && ", has your last change"}
-            </Typography>
-          ))}
-        </Box>
-      )}
+      <StatusLine
+        text={text}
+        warn={!!problem && !saving}
+        open={open}
+        onToggle={() => setOpen(!open)}
+      />
+      {open && <RelayCopies openBoard={async () => board} />}
     </Box>
+  );
+}
+
+/** A line that says how sharing is going, with the relays behind "Details". */
+export function StatusLine({
+  text,
+  warn = false,
+  open,
+  onToggle,
+}: {
+  text: string;
+  warn?: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Typography sx={{ fontSize: 13, color: warn ? "warning.main" : "text.secondary" }}>
+      <span role="status">{text}</span>
+      {" · "}
+      <Link
+        component="button"
+        color="inherit"
+        onClick={onToggle}
+        aria-expanded={open}
+        sx={{ fontSize: "inherit", verticalAlign: "baseline" }}
+      >
+        {open ? "Hide details" : "Details"}
+      </Link>
+    </Typography>
   );
 }

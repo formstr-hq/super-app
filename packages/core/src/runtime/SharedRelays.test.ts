@@ -32,7 +32,14 @@ const REFUSAL = {
   "too old": "rejected: created_at is more than 3600 seconds in the past",
 };
 async function relay(mode: Mode = "works") {
-  const state = { mode, events: [] as Event[], connections: 0, offered: 0, got: [] as string[] };
+  const state = {
+    mode,
+    events: [] as Event[],
+    connections: 0,
+    offered: 0,
+    got: [] as string[],
+    most: Infinity,
+  };
   const subs = new Map<string, { ws: WebSocket; filters: Filter[] }>();
   const server = new WebSocketServer({
     port: 0,
@@ -50,8 +57,9 @@ async function relay(mode: Mode = "works") {
       if (type === "REQ") {
         if (state.mode === "closes") return ws.send(JSON.stringify(["CLOSED", a, "error: busy"]));
         subs.set(a, { ws, filters: rest });
-        for (const e of state.events)
-          if (matchFilters(rest, e)) ws.send(JSON.stringify(["EVENT", a, e]));
+        const found = state.events.filter((e) => matchFilters(rest, e));
+        found.sort((x, y) => y.created_at - x.created_at);
+        for (const e of found.slice(0, state.most)) ws.send(JSON.stringify(["EVENT", a, e]));
         ws.send(JSON.stringify(["EOSE", a]));
       }
       if (type === "EVENT") {
@@ -267,5 +275,46 @@ describe("SharedRelays", () => {
     await vi.advanceTimersByTimeAsync(6000);
     await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
     sub.unsub();
+  });
+
+  it("compares what each relay really has, however much, and says which couldn't be asked", async () => {
+    const [a, b, c] = [await relay(), await relay(), await relay("refuses")];
+    const all = Array.from({ length: 250 }, () => event());
+    a.events.push(...all);
+    b.events.push(...all.slice(0, 9));
+    a.most = 100;
+    const cache = { read: vi.fn(async () => all), write: vi.fn() };
+    const relays = shared({ relays: [a.url, b.url, c.url], cache });
+    const { events, relays: copies } = await relays.compare([{ kinds: [1] }]);
+    expect(ids(events)).toEqual(ids(all));
+    expect(copies.map((r) => r.missing?.length)).toEqual([0, 241, undefined]);
+    expect(copies[2].problem).toBeTruthy();
+    expect(cache.read).not.toHaveBeenCalled();
+  });
+
+  it("counts an older version of something as missing", async () => {
+    const [a, b] = [await relay(), await relay()];
+    const [old, now] = [event(32302, [["d", "x"]]), event(32302, [["d", "x"]])];
+    a.events.push(old);
+    b.events.push(now);
+    const { events, relays: copies } = await shared({ relays: [a.url, b.url] }).compare([
+      { kinds: [32302] },
+    ]);
+    expect(ids(events)).toEqual([now.id]);
+    expect(copies.map((r) => r.missing?.length)).toEqual([1, 0]);
+  });
+
+  it("sends each relay what it's missing, and says why one didn't take it", async () => {
+    const [a, b, c] = [await relay(), await relay(), await relay("too old")];
+    a.events.push(event(), event(), event());
+    const relays = shared({ relays: [a.url, b.url, c.url] });
+    const progress = vi.fn();
+    const problems = await relays.resend(await relays.compare([{ kinds: [1] }]), progress);
+    expect(ids(b.events)).toEqual(ids(a.events));
+    expect(c.offered).toBe(1); // the others are older still
+    expect([...problems]).toEqual([[c.url, expect.stringMatching(/in the past/)]]);
+    expect(progress).toHaveBeenLastCalledWith(6, 6);
+    const after = await relays.compare([{ kinds: [1] }]);
+    expect(after.relays.map((r) => r.missing?.length)).toEqual([0, 0, 3]);
   });
 });

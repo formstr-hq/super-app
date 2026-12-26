@@ -163,6 +163,35 @@ describe("a shared project", () => {
     }
   }, 20_000);
 
+  it("sends the cards before the comments, and says how far it is", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const account = { pubkey: a.pubkey, name: "Asha" };
+    for (let i = 0; i < 4; i++) {
+      const card = a.boards.add(a.id, { title: `Card ${i}` });
+      a.boards.comment(a.id, card.id, "person", "Asha", "Hello", account);
+    }
+    a.team.stop();
+    const said: unknown[] = [];
+    a.team = new TeamBoards({
+      dir: join(a.dir, "shared"),
+      projects: a.projects,
+      boards: a.boards,
+      relays: [relay.url],
+      changed: () => said.push(a.team.status(a.id)!.progress),
+    });
+    open.push(a.team);
+    await shared(a, b);
+    expect(said[0]).toEqual({ done: 0, total: 8 });
+    expect(a.team.status(a.id)).toMatchObject({ waiting: false });
+    expect(a.team.status(a.id)!.progress).toBeUndefined();
+    const kinds = [...relay.events.values()].map((e) => e.kind).filter((k) => k > 32301);
+    expect(kinds.filter((k) => k === 32302 || k === 32304)).toEqual([
+      ...Array(4).fill(32302),
+      ...Array(4).fill(32304),
+    ]);
+    expect(cards(b).map((c) => c.comments.length)).toEqual([1, 1, 1, 1]);
+  });
+
   it("stops for someone who was removed, and keeps their board as it was", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     a.boards.add(a.id, { title: "Plan" });
@@ -283,6 +312,39 @@ describe("withRanks", () => {
 });
 
 describe("when relays are in trouble", () => {
+  it("gives a relay that's new to a board everything that was on it, once", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    a.boards.comment(a.id, card.id, "person", "Asha", "Hello", { pubkey: a.pubkey });
+    await shared(a, b);
+    a.team.stop();
+    const added = await testRelay();
+    open.push({ stop: () => void added.stop() });
+    const again = () => {
+      const team = new TeamBoards({
+        dir: join(a.dir, "shared"),
+        projects: a.projects,
+        boards: a.boards,
+        relays: [relay.url, added.url],
+        changed: () => {},
+      });
+      open.push(team);
+      return team;
+    };
+    const filled = () =>
+      JSON.parse(readFileSync(join(a.dir, "shared", `${a.id}.json`), "utf8")).filled;
+    const first = again();
+    await until(() => filled()?.length === 2);
+    const kinds = [...added.events.values()].map((e) => e.kind);
+    for (const kind of [32301, 32302, 32304, 2307]) expect(kinds).toContain(kind);
+    first.stop();
+
+    added.events.clear();
+    await again().request("_karm/share/refresh", { projectId: a.id });
+    await new Promise((r) => setTimeout(r, 300));
+    expect([...added.events.values()].some((e) => e.kind === 32302)).toBe(false);
+  });
+
   it("copies who's on the project to the other relays, so its cards don't become strangers'", async () => {
     const other = await testRelay();
     open.push({ stop: () => void other.stop() });

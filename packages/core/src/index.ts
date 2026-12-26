@@ -33,7 +33,9 @@ export {
   resetNostrRuntime,
   EventStore,
   SubscriptionManager,
+  isFinal,
   mainRelays,
+  SHARED_BOARD_RELAYS,
   SharedRelays,
   RelaysUnreachableError,
   NotSentError,
@@ -44,6 +46,8 @@ export type {
   NostrRuntimeContract,
   SubscribeOptions,
   EventCache,
+  Copies,
+  RelayCopy,
   RelayState,
   RelaysStatus,
 } from "./runtime";

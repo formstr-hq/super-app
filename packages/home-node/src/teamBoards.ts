@@ -18,8 +18,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { mainRelays, SharedRelays } from "@formstr/core";
+import { isFinal, mainRelays, SharedRelays, type RelayCopy } from "@formstr/core";
 import {
+  boardPointer,
   KANBAN_KINDS,
   KanbanSDK,
   LocalSigner,
@@ -52,6 +53,8 @@ export interface SharedStatus {
   coordinate: string;
   /** Not sent yet: it goes out when the relays can be reached. */
   waiting: boolean;
+  /** While a lot is being sent: how much of it a relay has taken. */
+  progress?: { done: number; total: number };
   /** Why it isn't up to date, in plain words. */
   problem?: string;
   /** We're no longer on it, or this computer isn't. The board stays as it was. */
@@ -64,6 +67,8 @@ interface State {
   agreed: Record<string, Synced>;
   /** The newest change to the board's people or keys we've seen. */
   lastChange: number;
+  /** Relays that were given everything already on the board, once. */
+  filled?: string[];
 }
 
 interface Running {
@@ -74,6 +79,8 @@ interface Running {
   timer?: NodeJS.Timeout;
   syncing?: Promise<void>;
   again: boolean;
+  /** When relays new to this board were last given what's on it. */
+  filledAt?: number;
   status: Omit<SharedStatus, "coordinate">;
   /** The status devices were last told. */
   told?: string;
@@ -84,6 +91,12 @@ const SOON_MS = 400;
 const POLL_MS = 60_000;
 /** Relays hand out events by date, a few hundred at a time, so don't write faster than that. */
 const PER_SECOND = 90;
+/** Fewer changes than this are over before anyone could read a count. */
+const WORTH_COUNTING = 5;
+/** Every device is told, over relays, so not for each card. */
+const TELL_MS = 1000;
+/** A relay that couldn't be given what's on a board is tried again after this. */
+const FILL_AGAIN_MS = 30 * 60_000;
 
 export class TeamBoards {
   private readonly running = new Map<string, Running>();
@@ -217,7 +230,8 @@ export class TeamBoards {
     }
     run.syncing = this.syncOnce(projectId, run, rewatch)
       .catch((e: Error) => {
-        run.status = { ...run.status, waiting: this.unsent(projectId), problem: e.message };
+        const { progress: _, ...status } = run.status;
+        run.status = { ...status, waiting: this.unsent(projectId), problem: e.message };
         this.deps.log?.(`shared project ${projectId}: ${e.message}`);
       })
       .finally(() => {
@@ -268,50 +282,41 @@ export class TeamBoards {
     boards.replace(projectId, ranked);
     const before = ranked;
 
-    let sent = 0;
     const failed: string[] = [];
-    const send = async (what: string, write: () => Promise<unknown>): Promise<boolean> => {
-      if (++sent % PER_SECOND === 0) await new Promise((r) => setTimeout(r, 1000));
-      try {
-        await write();
-        return true;
-      } catch (e) {
-        failed.push(
-          /too large/.test((e as Error).message)
-            ? `"${what}" is too long to share.`
-            : `"${what}" couldn't be sent.`,
-        );
-        this.deps.log?.(`shared project ${projectId}: ${(e as Error).message}`);
-        return false;
-      }
-    };
-
+    const writes: { card: string; title: string; write: () => Promise<unknown> }[] = [];
+    // Comments wait for the cards: those are what others look for first.
+    const later: typeof writes = [];
     for (const card of before) {
       const agreed = state.agreed[card.id];
       const remote = there.get(card.id);
       const fields = fieldsOf(card);
+      const { id, title } = card;
       if (!agreed && !remote) {
         const agent = card.author?.agent;
         const { extraTags, ...draft } = draftOf(fields, FIELDS, card, me);
-        const ok = await send(card.title, () =>
-          sdk.createCard(board, {
-            ...draft,
-            title: card.title,
-            id: card.id,
-            extraTags: [
-              ...extraTags.filter((t) => t.length > 1),
-              ["karm-created", card.createdAt],
-              ...(agent ? [["karm-author", agent]] : []),
-            ],
-          }),
-        );
-        if (!ok) continue;
+        writes.push({
+          card: id,
+          title,
+          write: () =>
+            sdk.createCard(board, {
+              ...draft,
+              title,
+              id,
+              extraTags: [
+                ...extraTags.filter((t) => t.length > 1),
+                ["karm-created", card.createdAt],
+                ...(agent ? [["karm-author", agent]] : []),
+              ],
+            }),
+        });
       } else if (remote && !remote.removed) {
         const changed = changedFields(fields, agreed?.fields ?? remote.fields, remote.fields);
         if (changed.length > 0)
-          await send(card.title, () =>
-            sdk.updateCard(board, raw.get(card.id)!, draftOf(fields, changed, card, me)),
-          );
+          writes.push({
+            card: id,
+            title,
+            write: () => sdk.updateCard(board, raw.get(id)!, draftOf(fields, changed, card, me)),
+          });
       } else continue; // removed there, or this relay doesn't have it just now
 
       const known = new Set([
@@ -321,24 +326,53 @@ export class TeamBoards {
       for (const c of card.comments) {
         // Only what was written here: other people's came from the board.
         if (known.has(c.id) || (c.account && c.account.pubkey !== me.pubkey)) continue;
-        await send(card.title, () =>
-          sdk.createComment(board, card.id, {
-            id: c.id,
-            content: c.text,
-            extraTags: commentTags(c, me),
-          }),
-        );
+        later.push({
+          card: id,
+          title,
+          write: () =>
+            sdk.createComment(board, id, {
+              id: c.id,
+              content: c.text,
+              extraTags: commentTags(c, me),
+            }),
+        });
       }
     }
     const here = new Set(before.map((c) => c.id));
     for (const id of Object.keys(state.agreed)) {
       const remote = raw.get(id);
       if (!here.has(id) && remote && !remote.binned)
-        await send(remote.title, () => sdk.binCard(board, remote));
+        writes.push({ card: id, title: remote.title, write: () => sdk.binCard(board, remote) });
+    }
+    writes.push(...later);
+
+    const total = writes.length;
+    const notCreated = new Set<string>();
+    let told = 0;
+    for (const [done, { card, title, write }] of writes.entries()) {
+      if (total >= WORTH_COUNTING && Date.now() - told >= TELL_MS) {
+        told = Date.now();
+        run.status = { ...run.status, waiting: true, progress: { done, total } };
+        this.tell(projectId, run);
+      }
+      // Its comments go next time, with the card.
+      if (notCreated.has(card)) continue;
+      if ((done + 1) % PER_SECOND === 0) await new Promise((r) => setTimeout(r, 1000));
+      try {
+        await write();
+      } catch (e) {
+        if (!state.agreed[card] && !there.has(card)) notCreated.add(card);
+        failed.push(
+          /too large/.test((e as Error).message)
+            ? `"${title}" is too long to share.`
+            : `"${title}" couldn't be sent.`,
+        );
+        this.deps.log?.(`shared project ${projectId}: ${(e as Error).message}`);
+      }
     }
 
     // Read again after writing: what's on the board now is what both sides agree on.
-    const [cardsNow, commentsNow] = sent
+    const [cardsNow, commentsNow] = total
       ? await Promise.all([sdk.fetchCards(board), sdk.fetchComments(board)])
       : [cards, comments];
     const now = readRemote(board, cardsNow, commentsNow);
@@ -352,7 +386,16 @@ export class TeamBoards {
       if (r.removed) delete agreed[r.id];
       else agreed[r.id] = { fields: r.fields, comments: r.comments.map((c) => c.id) };
     }
-    this.save(projectId, { ...state, agreed, lastChange: board.team!.lastChange });
+    // Left or deleted meanwhile: its file must stay gone.
+    if (this.running.get(projectId) !== run) return;
+    this.save(projectId, {
+      ...this.state(projectId),
+      agreed,
+      lastChange: board.team!.lastChange,
+    });
+    void this.fill(projectId, run, board).catch((e: Error) =>
+      this.deps.log?.(`shared project ${projectId}: ${e.message}`),
+    );
     const waiting = this.unsent(projectId);
     run.status = {
       waiting,
@@ -360,6 +403,36 @@ export class TeamBoards {
     };
     // Something changed here meanwhile. What failed waits for the next change or poll.
     if (waiting && !failed.length) run.again = true;
+  }
+
+  /**
+   * Changes only go to the relays in use when they're made. Give ones that came
+   * later what was on the board before, so it doesn't depend on the old ones.
+   */
+  private async fill(projectId: string, run: Running, board: KanbanBoard): Promise<void> {
+    const filled = this.state(projectId).filled ?? [];
+    if (this.deps.relays.every((url) => filled.includes(url))) return;
+    if (run.filledAt && Date.now() - run.filledAt < FILL_AGAIN_MS) return;
+    run.filledAt = Date.now();
+    const pointers = board.team!.keys.map((key) => boardPointer(board, key));
+    const authors = [
+      board.pubkey,
+      ...board.admins,
+      ...board.participants,
+      ...board.team!.computers.map((c) => c.pubkey),
+    ];
+    const copies = await run.relays.compare([
+      { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
+      { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
+      { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+    ]);
+    const relays = copies.relays.filter((r: RelayCopy) => r.missing && !filled.includes(r.url));
+    const problems = await run.relays.resend({ ...copies, relays });
+    const done = relays
+      .map((r: RelayCopy) => r.url)
+      .filter((url: string) => !problems.has(url) || isFinal(problems.get(url)!));
+    if (!done.length || this.running.get(projectId) !== run) return;
+    this.save(projectId, { ...this.state(projectId), filled: [...filled, ...done] });
   }
 
   /** Is there anything here the others don't have yet? */
