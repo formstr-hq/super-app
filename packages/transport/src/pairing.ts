@@ -172,16 +172,41 @@ export interface PairResult {
   nodeName?: string;
   /** The computer's default work folder (absolute); agent sessions start there. */
   cwd?: string;
+  /** Agents the computer exposes (Claude Code, opencode, …). */
+  agents?: Array<{ id: string; name: string }>;
   reason?: string;
 }
 
+/**
+ * A device that is signed in as an account the computer already trusts asks to
+ * connect without a QR code: the account signs a short-lived grant bound to
+ * this device's transport key and the node, and the node allows the device.
+ */
+export interface DeviceAccessRequest {
+  type: "access-request";
+  /** Shown on the computer, e.g. "Pixel 9". */
+  name: string;
+  platform?: string;
+  /** Kind 27235, signed by the owner account. */
+  grant: Event;
+}
+
+export interface DeviceAccessResult {
+  type: "access-result";
+  ok: boolean;
+  nodeName?: string;
+  cwd?: string;
+  agents?: Array<{ id: string; name: string }>;
+  reason?: string;
+}
+
+export type PairMessage = PairRequest | PairResult | DeviceAccessRequest | DeviceAccessResult;
+
+const MESSAGE_TYPES = new Set(["pair-request", "pair-result", "access-request", "access-result"]);
+
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-async function sealed(
-  signer: NostrSigner,
-  peer: string,
-  body: PairRequest | PairResult,
-): Promise<Event> {
+async function sealed(signer: NostrSigner, peer: string, body: PairMessage): Promise<Event> {
   const template: EventTemplate = {
     kind: PAIR_KIND,
     created_at: nowSec(),
@@ -205,6 +230,19 @@ export async function openPairEvent<T extends PairRequest | PairResult>(
   }
 }
 
+/** Decrypt any pairing or device-access message addressed to us. */
+export async function openPairMessage(
+  signer: NostrSigner,
+  event: Event,
+): Promise<PairMessage | null> {
+  try {
+    const body = JSON.parse(await nip44Decrypt(signer, event.pubkey, event.content)) as PairMessage;
+    return body && MESSAGE_TYPES.has(body.type) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Node side: send the result of a pair request back to the device. */
 export async function sendPairResult(
   opts: { runtime: TransportRuntime; signer: NostrSigner; relays: string[] },
@@ -213,6 +251,71 @@ export async function sendPairResult(
 ): Promise<void> {
   const event = await sealed(opts.signer, devicePubkey, { type: "pair-result", ...result });
   await opts.runtime.publish(opts.relays, event);
+}
+
+/** Node side: answer a device's access request. */
+export async function sendDeviceAccessResult(
+  opts: { runtime: TransportRuntime; signer: NostrSigner; relays: string[] },
+  devicePubkey: string,
+  result: Omit<DeviceAccessResult, "type">,
+): Promise<void> {
+  const event = await sealed(opts.signer, devicePubkey, { type: "access-result", ...result });
+  await opts.runtime.publish(opts.relays, event);
+}
+
+/**
+ * Device side: ask the node in `link` to allow this device because an account
+ * it trusts signed `grant`. Resends every few seconds until answered (relays
+ * may drop ephemeral events). No QR code and no one at the computer needed.
+ */
+export async function requestDeviceAccess(opts: {
+  runtime: TransportRuntime;
+  signer: NostrSigner;
+  link: { pubkey: string; relays: string[] };
+  grant: Event;
+  name: string;
+  platform?: string;
+  timeoutMs?: number;
+}): Promise<DeviceAccessResult> {
+  const { runtime, signer, link } = opts;
+  const me = await signer.getPublicKey();
+  const request = () =>
+    sealed(signer, link.pubkey, {
+      type: "access-request",
+      name: opts.name,
+      platform: opts.platform,
+      grant: opts.grant,
+    });
+  return new Promise<DeviceAccessResult>((resolve) => {
+    let done = false;
+    const finish = (r: DeviceAccessResult) => {
+      if (done) return;
+      done = true;
+      clearInterval(resend);
+      clearTimeout(timer);
+      handle.unsub();
+      resolve(r);
+    };
+    const handle = runtime.subscribe(
+      link.relays,
+      [{ kinds: [PAIR_KIND], authors: [link.pubkey], "#p": [me] }],
+      {
+        onEvent: (event) => {
+          void openPairMessage(signer, event).then((r) => r?.type === "access-result" && finish(r));
+        },
+      },
+    );
+    const send = () =>
+      void request()
+        .then((event) => runtime.publish(link.relays, event))
+        .catch(() => {});
+    send();
+    const resend = setInterval(send, 4000);
+    const timer = setTimeout(
+      () => finish({ type: "access-result", ok: false, reason: "timeout" }),
+      opts.timeoutMs ?? 10_000,
+    );
+  });
 }
 
 /**

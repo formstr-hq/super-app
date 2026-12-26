@@ -28,9 +28,11 @@ import {
 import { connectHomeNode, getTransportRuntime, homeNodeRelays } from "../ai/acp/homeNode";
 import { ConnectionLost, JsonRpcError } from "../ai/acp/jsonrpc";
 import { uuid } from "../lib/uuid";
+import { useSettingsStore } from "../stores/settingsStore";
 
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
-import { savedHomeNode } from "./homeNodeLink";
+import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
+import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
 import { diagnose, troubleText, type Trouble } from "./trouble";
@@ -122,6 +124,15 @@ interface AgentState {
   stop(): void;
   /** A new conversation, in the computer's work folder or `cwd`, with an agent (else the default). */
   newConversation(cwd?: string, agent?: string, about?: AboutProject): Promise<void>;
+  /** Use another computer: disconnect from the current one, then connect to this one. */
+  switchNode(npub: string): Promise<void>;
+  /** A new conversation on a particular computer, switching to it if needed. */
+  newConversationOn(
+    nodeNpub: string,
+    cwd?: string,
+    agent?: string,
+    about?: AboutProject,
+  ): Promise<void>;
   /** Kept for "Start fresh" (same as a new conversation). */
   startFresh(): Promise<void>;
   openConversation(sessionId: string, cwd?: string, agent?: string): Promise<void>;
@@ -129,7 +140,8 @@ interface AgentState {
   /** Delete a conversation for good. Rejects with the reason if it can't. */
   deleteConversation(sessionId: string, agent?: string): Promise<void>;
   setOption(configId: string, value: string): Promise<void>;
-  disconnect(): void;
+  /** Stop and forget the connection. `keepSession` leaves the computer's saved conversation as it was. */
+  disconnect(opts?: { keepSession?: boolean }): void;
 }
 
 let client: AcpClient | null = null;
@@ -176,9 +188,14 @@ export function karmRequest<T>(method: string, params: Record<string, unknown> =
 }
 
 const SESSION_KEY = "karm:session";
+/** Each computer keeps its own open conversation; switching back restores it. */
+function sessionKey(): string {
+  const npub = savedHomeNode()?.npub;
+  return npub ? `${SESSION_KEY}:${npub}` : SESSION_KEY;
+}
 function savedSession(): { id: string; cwd?: string; agent?: string } | null {
   try {
-    return JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
+    return JSON.parse(localStorage.getItem(sessionKey()) ?? "null");
   } catch {
     return null;
   }
@@ -186,10 +203,10 @@ function savedSession(): { id: string; cwd?: string; agent?: string } | null {
 function saveSession(id: string | null, cwd?: string | null, agent?: string | null): void {
   if (id)
     localStorage.setItem(
-      SESSION_KEY,
+      sessionKey(),
       JSON.stringify({ id, cwd: cwd ?? undefined, agent: agent ?? undefined }),
     );
-  else localStorage.removeItem(SESSION_KEY);
+  else localStorage.removeItem(sessionKey());
 }
 
 /** Karm's own board tools in plain words; other tools keep their title. */
@@ -478,6 +495,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
       const attempt = (async () => {
         let duplex: NostrDuplex | undefined;
         try {
+          // A signed-in device asks a computer that trusts its account to let
+          // it in, so connecting on another computer needs no QR code.
+          await ensureNodeAccess(node);
+          if (mine !== generation) return;
           duplex = await connectHomeNode({ npub: node.npub, relays: node.relays });
           if (mine !== generation) return void duplex.close();
           tunnel = duplex;
@@ -629,6 +650,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
               push({ kind: "user", id: m.id, text: m.text });
           client = c;
           readyAt = Date.now();
+          rememberNodeAccess(node);
+          useSettingsStore.getState().setHomeNodeAgents(
+            node.npub,
+            c.agents.map((a) => ({ id: a.id, name: a.name })),
+          );
           set({ status: "ready", problem: null });
           flush();
           void get().refreshSessions();
@@ -749,6 +775,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
       return get().newConversation(get().cwd ?? undefined, get().agent ?? undefined);
     },
 
+    async switchNode(npub) {
+      if (savedHomeNode()?.npub === npub) {
+        if (!client) await get().connect();
+        return;
+      }
+      get().disconnect({ keepSession: true });
+      setActiveHomeNode(npub);
+      await get().connect();
+    },
+
+    async newConversationOn(nodeNpub, cwd, agent, about) {
+      if (savedHomeNode()?.npub !== nodeNpub) await get().switchNode(nodeNpub);
+      else if (connecting) await connecting;
+      else if (!client) await get().connect();
+      if (!client) return;
+      await get().newConversation(cwd, agent, about);
+    },
+
     async openConversation(sessionId, cwd, agent) {
       if (!client || sessionId === get().sessionId) return;
       try {
@@ -793,7 +837,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }
     },
 
-    disconnect() {
+    disconnect(opts) {
       const c = client;
       const t = tunnel;
       generation++;
@@ -805,7 +849,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       stopWatchingRelays?.();
       void c?.close();
       void t?.close();
-      saveSession(null);
+      if (!opts?.keepSession) saveSession(null);
       set({
         problem: null,
         trouble: null,

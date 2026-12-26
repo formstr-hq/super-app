@@ -2,12 +2,15 @@
  * The desktop app talks to its own home node (the bundled sidecar) through the
  * node's admin API, with the token the app generated at launch.
  */
+import { signerManager } from "@formstr/core";
 import type { RelayLinkStatus } from "@formstr/nostr-transport";
 import { invoke } from "@tauri-apps/api/core";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
+import { npubToHex } from "../lib/npub";
 
-import { saveHomeNode, savedHomeNode } from "./homeNodeLink";
+import { rememberHomeNode, savedHomeNode } from "./homeNodeLink";
+import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp } from "./platform";
 
 interface HomeNodeInfo {
@@ -26,6 +29,8 @@ export interface NodeStatus {
     npub: string;
     name: string;
     cwd: string | null;
+    /** Public relays the node listens on (for other devices). */
+    relays?: string[];
     localRelay: string | null;
     exposed: Array<{
       id: string;
@@ -123,17 +128,58 @@ export async function connectToOwnNode(): Promise<NodeStatus | null> {
         if (d.npub !== me && d.platform === "desktop" && d.name === "This computer")
           await adminApi("/api/whitelist", { npub: d.npub, action: "remove" }).catch(() => {});
       const current = savedHomeNode();
-      if (current?.npub !== status.node.npub || current.relays[0] !== node.localRelay)
-        saveHomeNode({
+      const localRelay = node.localRelay ?? status.node.localRelay ?? "";
+      rememberHomeNode(
+        {
           npub: status.node.npub,
-          relays: [node.localRelay],
+          relays: localRelay ? [localRelay] : (status.node.relays ?? []),
+          remoteRelays: status.node.relays ?? [],
           name: status.node.name,
           cwd: status.node.cwd ?? ".",
-        });
+          agents: status.node.exposed.map((h) => ({ id: h.id, name: h.name })),
+          own: true,
+          updatedAt: Date.now(),
+        },
+        !current, // first computer: use it; otherwise keep whichever one was chosen
+      );
       return status;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
     }
   }
   return null;
+}
+
+/**
+ * Signing in on the computer that runs Karm means that account is used here:
+ * add it to this computer's own home node (signed by the account, confirmed on
+ * this computer because this app is on it). It never touches device access.
+ */
+export async function ensureOwnNodeHasAccount(pubkey: string): Promise<boolean> {
+  if (!isDesktopApp() || !pubkey) return false;
+  if (!signerManager.getSignerIfAvailable()) return false;
+  let status: NodeStatus;
+  try {
+    status = await adminApi<NodeStatus>("/api/status");
+  } catch {
+    return false;
+  }
+  const owners = new Set((status.owner ?? []).map((npub) => npubToHex(npub)).filter(Boolean));
+  if (owners.has(pubkey.toLowerCase())) return true;
+  try {
+    const event = await signOwnerRequest(status.node.npub);
+    const result = await adminApiRaw<OwnerResult>("/api/owner", { event });
+    if (!result.ok) return false;
+    if (result.needsConfirmation) {
+      if (!result.pending?.npub) return false;
+      const confirmed = await adminApiRaw<OwnerResult>("/api/owner/confirm", {
+        accept: true,
+        npub: result.pending.npub,
+      });
+      return confirmed.ok;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }

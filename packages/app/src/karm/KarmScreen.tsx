@@ -99,12 +99,22 @@ export function ConnectPrompt() {
         Connect to my computer
       </Button>
       {signedIn ? (
-        <Button sx={{ display: "block", mx: "auto", mt: 1 }} onClick={() => navigate("/projects")}>
-          See my shared projects
-        </Button>
+        <>
+          <Typography sx={{ mt: 2, fontSize: 14, color: "text.secondary" }}>
+            Signed in with the same account as your computer? Karm will find it and connect
+            automatically.
+          </Typography>
+          <Button
+            sx={{ display: "block", mx: "auto", mt: 1 }}
+            onClick={() => navigate("/projects")}
+          >
+            See my shared projects
+          </Button>
+        </>
       ) : (
         <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>
-          Projects you’ve shared or joined open without a computer. Sign in to see them.
+          Projects you’ve shared or joined open without a computer. Sign in with the account you use
+          on your computer to find it automatically.
         </Typography>
       )}
       {!isDesktopApp() && (

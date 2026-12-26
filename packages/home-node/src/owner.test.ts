@@ -15,7 +15,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startAdminServer, type AdminServer } from "./admin/server.js";
 import { resolveConfig, type HomeNodeConfig, type ResolvedConfig } from "./config.js";
-import { Owner, ownerRequestTemplate, verifyOwnerRequest } from "./owner.js";
+import {
+  DEVICE_ACCESS_ACTION,
+  DEVICE_ACCESS_PATH,
+  Owner,
+  ownerRequestTemplate,
+  verifyDeviceGrant,
+  verifyOwnerRequest,
+} from "./owner.js";
 import { HomeNodeState } from "./state.js";
 
 const cleanups: Array<() => void> = [];
@@ -356,5 +363,74 @@ describe("accounts admin API", () => {
     expect((await status()).devices.map((d) => d.npub)).toEqual([deviceNpub]);
     expect((await status()).whitelist).toEqual([deviceNpub]);
     expect(cfg.whitelist.has(nip19.decode(deviceNpub).data as string)).toBe(true);
+  });
+});
+
+describe("device access grants", () => {
+  const grantTemplate = (
+    nodePubkey: string,
+    devicePubkey: string,
+    createdAt = Math.floor(Date.now() / 1000),
+  ): EventTemplate => ({
+    kind: 27235,
+    created_at: createdAt,
+    tags: [
+      ["u", DEVICE_ACCESS_PATH],
+      ["method", "POST"],
+      ["action", DEVICE_ACCESS_ACTION],
+      ["p", nodePubkey],
+      ["d", devicePubkey],
+    ],
+    content: "",
+  });
+
+  it("accepts a fresh grant bound to this node, device and action", () => {
+    const { nodePubkey, deviceHex } = makeNode();
+    const alice = account();
+    const event = sign(alice.sk, grantTemplate(nodePubkey, deviceHex));
+    expect(verifyDeviceGrant(event, nodePubkey, deviceHex)).toEqual({ pubkey: alice.pubkey });
+  });
+
+  it("rejects grants for another node, another device, a wrong action, or a bad signature", () => {
+    const { nodePubkey, deviceHex } = makeNode();
+    const alice = account();
+    const otherNode = getPublicKey(generateSecretKey());
+    const otherDevice = getPublicKey(generateSecretKey());
+    expect(() =>
+      verifyDeviceGrant(sign(alice.sk, grantTemplate(otherNode, deviceHex)), nodePubkey, deviceHex),
+    ).toThrow(/different node, device or action/i);
+    expect(() =>
+      verifyDeviceGrant(
+        sign(alice.sk, grantTemplate(nodePubkey, otherDevice)),
+        nodePubkey,
+        deviceHex,
+      ),
+    ).toThrow(/different node, device or action/i);
+    const wrongAction = {
+      ...grantTemplate(nodePubkey, deviceHex),
+      tags: [
+        ["u", DEVICE_ACCESS_PATH],
+        ["method", "POST"],
+        ["action", "something-else"],
+        ["p", nodePubkey],
+        ["d", deviceHex],
+      ],
+    };
+    expect(() => verifyDeviceGrant(sign(alice.sk, wrongAction), nodePubkey, deviceHex)).toThrow(
+      /different node, device or action/i,
+    );
+    const valid = sign(alice.sk, grantTemplate(nodePubkey, deviceHex));
+    const bad = { ...valid, sig: (valid.sig[0] === "0" ? "1" : "0") + valid.sig.slice(1) };
+    expect(() => verifyDeviceGrant(bad, nodePubkey, deviceHex)).toThrow(/signature/i);
+  });
+
+  it("rejects expired grants", () => {
+    const { nodePubkey, deviceHex } = makeNode();
+    const alice = account();
+    const old = sign(alice.sk, {
+      ...grantTemplate(nodePubkey, deviceHex),
+      created_at: Math.floor(Date.now() / 1000) - 60 * 60,
+    });
+    expect(() => verifyDeviceGrant(old, nodePubkey, deviceHex)).toThrow(/expired/i);
   });
 });

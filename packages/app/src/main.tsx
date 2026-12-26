@@ -10,6 +10,7 @@ import { AuthDialogs } from "./components/AuthDialogs";
 import { watchConnection } from "./karm/agentStore";
 import { listenForPairLinks } from "./karm/deepLinks";
 import { connectToOwnNode } from "./karm/desktopNode";
+import { resyncAccount, startHomeNodeSync } from "./karm/homeNodeSync";
 import { isDesktopApp } from "./karm/platform";
 import { startUpdates } from "./karm/updates";
 import { router } from "./router";
@@ -19,7 +20,12 @@ import { getTheme } from "./theme";
 useAuthStore.getState().init();
 
 // In the desktop app, connect to the home node bundled with it.
-if (isDesktopApp()) void connectToOwnNode();
+if (isDesktopApp())
+  void connectToOwnNode().then(() => {
+    resyncAccount();
+  });
+// Signed in: bring this device's home nodes and connect to one automatically.
+startHomeNodeSync();
 // In the phone app, pairing links (karm://pair…) open the pairing screen.
 listenForPairLinks((to) => void router.navigate(to));
 // Reconnect as soon as Karm is opened again or the network changes.

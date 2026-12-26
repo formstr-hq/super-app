@@ -8,12 +8,14 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
+import { useSettingsStore } from "../stores/settingsStore";
 
 import { useAgentStore } from "./agentStore";
 import { ROUTE_LABEL, useConnectionStats, type RelayStats } from "./connectionStats";
-import { savedHomeNode } from "./homeNodeLink";
+import { forgetHomeNode, savedHomeNode } from "./homeNodeLink";
 
 const short = (npub: string) => `${npub.slice(0, 12)}…${npub.slice(-6)}`;
 
@@ -86,7 +88,11 @@ function RelayRow({ r, isLast, now }: { r: RelayStats; isLast: boolean; now: num
 export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { relays, last } = useConnectionStats();
   const status = useAgentStore((s) => s.status);
+  const switchNode = useAgentStore((s) => s.switchNode);
+  const homeNodes = useSettingsStore((s) => s.homeNodes);
+  const activeNpub = useSettingsStore((s) => s.activeHomeNodeNpub);
   const node = savedHomeNode();
+  const navigate = useNavigate();
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
 
@@ -156,6 +162,62 @@ export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: (
             This device: <code>{short(getTransportNpub())}</code>
           </Typography>
         </Box>
+        {homeNodes.length > 0 && (
+          <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1.25, mt: 1.25 }}>
+            <Typography sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>Your computers</Typography>
+            {homeNodes.map((n) => {
+              const active = n.npub === activeNpub;
+              return (
+                <Box key={n.npub} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.75 }}>
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography sx={{ fontSize: 14 }}>
+                      {n.name}
+                      {active ? " · in use" : ""}
+                    </Typography>
+                    <Typography noWrap sx={{ fontSize: 12, color: "text.secondary" }}>
+                      {n.agents?.length ? n.agents.map((a) => a.name).join(", ") : short(n.npub)}
+                    </Typography>
+                  </Box>
+                  {!active && (
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        void switchNode(n.npub);
+                        onClose();
+                      }}
+                    >
+                      Use
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    color="inherit"
+                    onClick={() => {
+                      const next = homeNodes.find((x) => x.npub !== n.npub)?.npub ?? null;
+                      forgetHomeNode(n.npub);
+                      if (active) {
+                        useAgentStore.getState().disconnect();
+                        if (next) void switchNode(next);
+                      }
+                    }}
+                  >
+                    Forget
+                  </Button>
+                </Box>
+              );
+            })}
+            <Button
+              size="small"
+              sx={{ mt: 0.5 }}
+              onClick={() => {
+                onClose();
+                navigate("/pair");
+              }}
+            >
+              Connect another computer
+            </Button>
+          </Box>
+        )}
       </DialogContent>
       <DialogActions>
         <Button onClick={copy}>{copied ? "Copied" : "Copy details"}</Button>

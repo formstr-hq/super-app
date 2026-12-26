@@ -32,7 +32,17 @@ export {
   newPairSecret,
   pairPictures,
   openPairEvent,
+  openPairMessage,
   sendPairResult,
+  sendDeviceAccessResult,
   requestPairing,
+  requestDeviceAccess,
 } from "./pairing";
-export type { PairLink, PairRequest, PairResult } from "./pairing";
+export type {
+  PairLink,
+  PairRequest,
+  PairResult,
+  PairMessage,
+  DeviceAccessRequest,
+  DeviceAccessResult,
+} from "./pairing";

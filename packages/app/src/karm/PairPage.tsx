@@ -16,6 +16,7 @@ import { useAuthStore } from "../stores";
 
 import { useAgentStore } from "./agentStore";
 import { saveHomeNode } from "./homeNodeLink";
+import { publishPairedNode } from "./homeNodeSync";
 import { KarmAccount } from "./KarmAccount";
 import { deviceName, devicePlatform, isPhoneApp } from "./platform";
 
@@ -178,13 +179,18 @@ export function PairPage() {
       return;
     }
     const computer = result.nodeName ?? "your computer";
-    saveHomeNode({
+    const paired = {
       npub: nip19.npubEncode(link.pubkey),
       relays: usableRelays(link.relays),
       name: computer,
       cwd: result.cwd ?? ".",
-    });
+      agents: result.agents,
+      trusted: true,
+      updatedAt: Date.now(),
+    };
+    saveHomeNode(paired);
     useAgentStore.getState().disconnect();
+    if (signedIn) void publishPairedNode(paired);
     setStep({ name: "done", computer });
   };
 
