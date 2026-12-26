@@ -1,3 +1,4 @@
+import { getAnonymousCalendarSdk } from "@formstr/agent/services/calendar/sdk";
 import type { RSVPStatus } from "@formstr/calendar-sdk";
 import {
   Box,
@@ -25,8 +26,8 @@ interface EventDetailsDialogProps {
   currentUserPubkey: string | null;
   calendars?: CalendarList[];
   onClose: () => void;
-  onEdit: (event: AppCalendarEvent) => void;
-  onDelete: (event: AppCalendarEvent) => void;
+  onEdit?: (event: AppCalendarEvent) => void;
+  onDelete?: (event: AppCalendarEvent) => void;
 }
 
 function formatWhen(beginMs: number, endMs: number): string {
@@ -94,14 +95,14 @@ export function EventDetailsDialog({
     if (!event) return;
     let active = true;
     void (async () => {
-      const sdk = await getCalendarSdk();
+      const sdk = currentUserPubkey ? await getCalendarSdk() : await getAnonymousCalendarSdk();
       const fetched = await sdk.fetchRsvps(coordinate, { viewKey: event.viewKey });
       if (active) setRsvps([...fetched]);
     })().catch(() => {});
     return () => {
       active = false;
     };
-  }, [event, coordinate]);
+  }, [event, coordinate, currentUserPubkey]);
 
   if (!event) return null;
 
@@ -272,7 +273,7 @@ export function EventDetailsDialog({
       </DialogContent>
 
       <DialogActions>
-        {isAuthor && (
+        {isAuthor && onEdit && onDelete && (
           <>
             <Button
               color="error"

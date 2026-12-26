@@ -23,8 +23,6 @@ function renderSidebar(overrides: Partial<React.ComponentProps<typeof CalendarSi
     onToggleCalendar: vi.fn(),
     onNewCalendar: vi.fn(),
     onEditCalendar: vi.fn(),
-    showAllPublic: false,
-    onToggleShowAllPublic: vi.fn(),
     ...overrides,
   };
   render(<CalendarSidebar {...props} />);
@@ -53,12 +51,6 @@ describe("CalendarSidebar (My Calendars panel)", () => {
     const props = renderSidebar();
     fireEvent.click(screen.getByRole("button", { name: /new calendar/i }));
     expect(props.onNewCalendar).toHaveBeenCalled();
-  });
-
-  it("toggles Show all public", () => {
-    const props = renderSidebar();
-    fireEvent.click(screen.getByText(/show all public/i));
-    expect(props.onToggleShowAllPublic).toHaveBeenCalledWith(true);
   });
 
   it("renders an Invitations entry with the pending count and opens it", () => {

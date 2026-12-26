@@ -1,11 +1,12 @@
 import { bookingLinkUrl, type SchedulingPage } from "@formstr/agent/services/calendar/booking";
-import { Box, Checkbox, Divider, IconButton, Tooltip, Typography } from "@mui/material";
+import { Box, Button, Divider, IconButton, Tooltip, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import {
   CalendarClock,
   CalendarRange,
   Copy,
   ExternalLink,
+  Compass,
   Inbox,
   Plus,
   Settings2,
@@ -22,12 +23,11 @@ interface CalendarSidebarProps {
   onNewCalendar: () => void;
   /** Per-row edit control; the gear only renders when provided. */
   onEditCalendar?: (calendar: CalendarList) => void;
-  showAllPublic: boolean;
-  onToggleShowAllPublic: (value: boolean) => void;
   /** Pending invitation count for the rail badge. */
   pendingInvitations?: number;
   /** Which main view is active; drives the rail rows' selected state. */
-  view?: "calendar" | "invitations" | "bookings" | "availability";
+  view?: "calendar" | "invitations" | "bookings" | "availability" | "public";
+  onOpenPublicEvents?: () => void;
   /** When provided, the Invitations entry renders and opens the invitations view. */
   onOpenInvitations?: () => void;
   /** The user's booking links (scheduling pages). */
@@ -46,10 +46,9 @@ export function CalendarSidebar({
   onToggleCalendar,
   onNewCalendar,
   onEditCalendar,
-  showAllPublic,
-  onToggleShowAllPublic,
   pendingInvitations = 0,
   view = "calendar",
+  onOpenPublicEvents,
   onOpenInvitations,
   schedulingPages = [],
   pendingBookings = 0,
@@ -86,6 +85,22 @@ export function CalendarSidebar({
         gap: 0.25,
       }}
     >
+      {onOpenPublicEvents && (
+        <Button
+          onClick={onOpenPublicEvents}
+          startIcon={<Compass size={16} />}
+          aria-current={view === "public" ? "page" : undefined}
+          sx={{
+            justifyContent: "flex-start",
+            px: 1.5,
+            mb: 0.5,
+            color: view === "public" ? "var(--fs-accent)" : "text.primary",
+            bgcolor: view === "public" ? "var(--fs-accent-tint)" : "transparent",
+          }}
+        >
+          Public Events
+        </Button>
+      )}
       {onOpenInvitations && (
         <Box
           component="button"
@@ -386,30 +401,6 @@ export function CalendarSidebar({
           </Box>
         </>
       )}
-
-      <Divider sx={{ my: 1 }} />
-
-      <Box
-        component="label"
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: 1,
-          px: 0.5,
-          py: 0.75,
-          borderRadius: 1,
-          cursor: "pointer",
-          "&:hover": { bgcolor: "action.hover" },
-        }}
-      >
-        <Checkbox
-          size="small"
-          checked={showAllPublic}
-          onChange={(e) => onToggleShowAllPublic(e.target.checked)}
-          sx={{ p: 0 }}
-        />
-        <Typography variant="caption">Show all public</Typography>
-      </Box>
     </Box>
   );
 }

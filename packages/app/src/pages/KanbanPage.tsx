@@ -437,7 +437,6 @@ export function KanbanPage() {
               loading={isLoadingBoards}
               loggedIn={Boolean(pubkey)}
               onOpen={openBoard}
-              onCreate={() => setDialog({ kind: "board" })}
               onSignIn={() => openAuthModal("login")}
             />
           </>

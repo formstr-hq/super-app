@@ -33,7 +33,6 @@ function renderView(props: Partial<React.ComponentProps<typeof BoardListView>> =
       loading={false}
       loggedIn
       onOpen={noop}
-      onCreate={noop}
       onSignIn={noop}
       {...props}
     />,
@@ -50,13 +49,6 @@ describe("BoardListView", () => {
     fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
     expect(screen.getByText(/sign in to see your boards/i)).toBeInTheDocument();
     expect(onSignIn).not.toHaveBeenCalled();
-  });
-
-  it("offers board creation from the empty state", () => {
-    const onCreate = vi.fn();
-    renderView({ onCreate });
-    fireEvent.click(screen.getByRole("button", { name: /new board/i }));
-    expect(onCreate).toHaveBeenCalledOnce();
   });
 
   it("renders a board with its column and card counts", () => {

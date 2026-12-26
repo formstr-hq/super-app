@@ -6,7 +6,7 @@ import {
   ToggleButtonGroup,
   Typography,
 } from "@mui/material";
-import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 interface CalendarHeaderProps {
   monthLabel: string;
@@ -15,7 +15,6 @@ interface CalendarHeaderProps {
   onPrev: () => void;
   onNext: () => void;
   onToday: () => void;
-  onNewEvent: () => void;
 }
 
 export function CalendarHeader({
@@ -25,7 +24,6 @@ export function CalendarHeader({
   onPrev,
   onNext,
   onToday,
-  onNewEvent,
 }: CalendarHeaderProps) {
   return (
     <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 2.5 }}>
@@ -43,25 +41,15 @@ export function CalendarHeader({
           Today
         </Button>
       </Box>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-        <ToggleButtonGroup
-          size="small"
-          exclusive
-          value={viewMode}
-          onChange={(_, v) => v && onViewModeChange(v)}
-        >
-          <ToggleButton value="month">Month</ToggleButton>
-          <ToggleButton value="list">List</ToggleButton>
-        </ToggleButtonGroup>
-        <Button
-          variant="contained"
-          size="small"
-          startIcon={<Plus size={16} />}
-          onClick={onNewEvent}
-        >
-          New Event
-        </Button>
-      </Box>
+      <ToggleButtonGroup
+        size="small"
+        exclusive
+        value={viewMode}
+        onChange={(_, v) => v && onViewModeChange(v)}
+      >
+        <ToggleButton value="month">Month</ToggleButton>
+        <ToggleButton value="list">List</ToggleButton>
+      </ToggleButtonGroup>
     </Box>
   );
 }
