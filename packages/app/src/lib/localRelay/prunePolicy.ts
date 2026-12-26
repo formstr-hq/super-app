@@ -29,6 +29,7 @@ const PROTECTED_KINDS: readonly number[] = [
   32303, // private board list
   32304, // private comment
   32305, // private admin patch — 0.2.0, as above
+  2307, // team board change: who is on it. Without these its cards are strangers'
   84, // membership removal
   // Calendar
   31923, // public event

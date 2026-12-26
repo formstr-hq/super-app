@@ -155,6 +155,7 @@ export function ProjectCardDialog({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
   const [linking, setLinking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [askingReview, setAskingReview] = useState(false);
@@ -165,9 +166,11 @@ export function ProjectCardDialog({
   const agentPlace = useAgentPlace(card.agent);
   const attempt = async (what: () => Promise<unknown>) => {
     setBusy(true);
+    setSaved(false);
     setProblem(null);
     try {
       await what();
+      setSaved(true);
       return true;
     } catch (e) {
       setProblem(notSaved(e));
@@ -243,7 +246,10 @@ export function ProjectCardDialog({
               size="small"
               value={card.column}
               disabled={busy}
-              onChange={(e) => void onMove(e.target.value as ColumnId)}
+              onChange={(e) => {
+                const to = e.target.value as ColumnId;
+                void attempt(() => onMove(to));
+              }}
               inputProps={{ "aria-label": "Column" }}
               sx={{ fontSize: 14 }}
             >
@@ -300,10 +306,19 @@ export function ProjectCardDialog({
             </Typography>
           )}
           <Problem text={problem} />
+          {(busy || saved) && (
+            <Typography role="status" sx={{ fontSize: 13, color: "text.secondary", mt: 1 }}>
+              {busy ? "Saving…" : "Saved"}
+            </Typography>
+          )}
 
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
             {reviewing && (
-              <Button variant="contained" disabled={busy} onClick={() => void onMove("done")}>
+              <Button
+                variant="contained"
+                disabled={busy}
+                onClick={() => void attempt(() => onMove("done"))}
+              >
                 Accept, move to Done
               </Button>
             )}

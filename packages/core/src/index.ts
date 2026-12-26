@@ -33,8 +33,19 @@ export {
   resetNostrRuntime,
   EventStore,
   SubscriptionManager,
+  SharedRelays,
+  RelaysUnreachableError,
+  NotSentError,
+  hostOf,
 } from "./runtime";
-export type { SubscriptionHandle, NostrRuntimeContract, SubscribeOptions } from "./runtime";
+export type {
+  SubscriptionHandle,
+  NostrRuntimeContract,
+  SubscribeOptions,
+  EventCache,
+  RelayState,
+  RelaysStatus,
+} from "./runtime";
 
 // Relay
 export {

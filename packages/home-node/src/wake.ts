@@ -1,13 +1,18 @@
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
 
 const TICK_MS = 5_000;
 /** A tick this late means the computer was asleep. */
 const ASLEEP_MS = 15_000;
 
+/** Networks between containers come and go with them, and relays aren't reached through them. */
+const CONTAINERS = /^(docker|podman|veth|virbr|cni|br-[0-9a-f]{12}$)/;
+
 /** This machine's addresses, as one comparable string (link-local ones don't matter). */
-function addresses(): string {
-  return Object.values(networkInterfaces())
-    .flatMap((list) => list ?? [])
+export function addresses(
+  interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
+): string {
+  return Object.entries(interfaces)
+    .flatMap(([name, list]) => (CONTAINERS.test(name) ? [] : (list ?? [])))
     .filter((a) => !a.internal && !a.address.startsWith("fe80"))
     .map((a) => a.address)
     .sort()
@@ -20,7 +25,7 @@ function addresses(): string {
  */
 export function watchWake(
   onWake: (why: "sleep" | "network") => void,
-  readAddresses: () => string = addresses,
+  readAddresses: () => string = () => addresses(),
 ): () => void {
   let last = Date.now();
   let known = readAddresses();

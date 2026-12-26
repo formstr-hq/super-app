@@ -3,14 +3,18 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { signerManager } from "@formstr/core";
+import { signerManager, SharedRelays } from "@formstr/core";
 import {
+  DEFAULT_RELAYS,
   isTeamBoard,
+  KANBAN_KINDS,
   KanbanSDK,
   type BoardInvitation,
+  type BoardListRef,
   type KanbanBoard,
 } from "@formstr/kanban-team";
 
+import { localCache } from "../lib/localRelay/cache";
 import { formatNpub } from "../lib/npub";
 import { profileName } from "../lib/profileCache";
 
@@ -36,7 +40,30 @@ const signer = {
 };
 const NO_ENCRYPTION = "This way of signing in can't share projects. Sign in another way.";
 
-export const teamSdk = new KanbanSDK({ signer });
+/** Says which relays really answered, and keeps what it reads in the account's local relay. */
+export const teamRelays = new SharedRelays({
+  relays: DEFAULT_RELAYS,
+  copied: [KANBAN_KINDS.teamChange],
+  cache: localCache,
+});
+export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: DEFAULT_RELAYS });
+
+/** Only what this device already has, at once. Not for writing: it may be out of date. */
+export const cachedSdk = new KanbanSDK({
+  signer,
+  relays: DEFAULT_RELAYS,
+  runtime: {
+    async querySync(_, { limit: _limit, ...filter }) {
+      const found = await localCache.read(filter);
+      // Without who's on the board, its cards would look like strangers' and be left out.
+      if (!found.length && filter.kinds?.includes(KANBAN_KINDS.teamChange))
+        throw new Error("Not on this device yet.");
+      return found;
+    },
+    subscribe: () => ({ unsub() {} }),
+    publish: () => Promise.reject(new Error("This copy can't be changed.")),
+  },
+});
 
 export type Role = "owner" | "admin" | "participant";
 export interface Person {
@@ -142,39 +169,65 @@ export async function openShared(project: Project): Promise<{ board: KanbanBoard
 /** Two people were removed at once, or someone withdrew a computer: an admin's app finishes it. */
 const withKey = async (board: KanbanBoard, me: string) =>
   board.team!.needsKey && (board.pubkey === me || board.admins.includes(me))
-    ? teamSdk.renewTeamKey(board)
+    ? // Its cards can be read without it.
+      teamSdk.renewTeamKey(board).catch(() => board)
     : board;
+
+type SavedBoard = Pick<BoardListRef, "coordinate" | "viewKey">;
 
 /**
  * The shared projects of the signed-in account, found without any computer:
  * where each board is and its key are in the account's own encrypted list.
  */
-const savedBoards = async () => {
-  const all = (await teamSdk.fetchBoardLists()).flatMap((l) => l.boards);
+const savedBoards = async (sdk: KanbanSDK) => {
+  const all = (await sdk.fetchBoardLists()).flatMap((l) => l.boards);
   return [...new Map(all.filter((b) => b.viewKey).map((b) => [b.coordinate, b])).values()];
 };
 
-async function openSaved(coordinate: string, key: string): Promise<KanbanBoard | null> {
+async function openSaved(
+  sdk: KanbanSDK,
+  { coordinate, viewKey }: SavedBoard,
+): Promise<KanbanBoard | null> {
   const me = await signer.getPublicKey();
-  const board = await teamSdk.openTeam(coordinate, key);
+  const board = await sdk.openTeam(coordinate, viewKey);
   // Kanban's own boards are in the same list, and people get removed.
   const mine = board && isTeamBoard(board) && peopleOn(board).some((p) => p.pubkey === me);
   return mine ? board : null;
 }
 
-export async function mySharedProjects(): Promise<KanbanBoard[]> {
-  const boards = await Promise.all(
-    (await savedBoards()).map((b) => openSaved(b.coordinate, b.viewKey!).catch(() => null)),
+/** `missed`: some couldn't be looked at, so there may be more. */
+export async function mySharedProjects(
+  sdk = teamSdk,
+): Promise<{ boards: KanbanBoard[]; missed: boolean }> {
+  const problems: unknown[] = [];
+  const found = await Promise.all(
+    (await savedBoards(sdk)).map((b) =>
+      openSaved(sdk, b).catch((e) => {
+        problems.push(e);
+        return null;
+      }),
+    ),
   );
-  return boards.filter((b) => b !== null).sort((a, b) => a.title.localeCompare(b.title));
+  const boards = found.filter((b) => b !== null).sort((a, b) => a.title.localeCompare(b.title));
+  if (boards.length === 0 && problems.length > 0) throw problems[0];
+  return { boards, missed: problems.length > 0 };
 }
 
-export async function mySharedProject(id: string): Promise<KanbanBoard> {
-  const saved = (await savedBoards()).find((b) => b.coordinate.endsWith(`:${id}`));
-  const board = saved && (await openSaved(saved.coordinate, saved.viewKey!));
+/** The relays answered, and this account has no such project any more. */
+export class NotOnProjectError extends Error {}
+
+/** Where a shared project is, with its key. It doesn't change, so once is enough. */
+export async function findSharedProject(id: string, sdk = teamSdk): Promise<SavedBoard> {
+  const saved = (await savedBoards(sdk)).find((b) => b.coordinate.endsWith(`:${id}`));
+  if (!saved) throw new NotOnProjectError("This project isn’t in your account’s list any more.");
+  return saved;
+}
+
+export async function openSharedProject(saved: SavedBoard, sdk = teamSdk): Promise<KanbanBoard> {
+  const board = await openSaved(sdk, saved);
   if (!board)
-    throw new Error("This shared project can’t be opened. You may be offline, or no longer on it.");
-  return withKey(board, await signer.getPublicKey());
+    throw new NotOnProjectError("This shared project can’t be opened. You may no longer be on it.");
+  return sdk === teamSdk ? withKey(board, await signer.getPublicKey()) : board;
 }
 
 export async function changePeople(
@@ -207,19 +260,25 @@ export interface ProjectInvitation {
 export async function projectInvitations(projects: Project[]): Promise<ProjectInvitation[]> {
   const here = new Set(projects.flatMap((p) => (p.shared ? [p.shared.coordinate] : [])));
   const me = await signer.getPublicKey();
+  const problems: unknown[] = [];
   const found = await Promise.all(
     (await teamSdk.fetchInvitations())
       .filter((i) => !here.has(i.coordinate))
       .map(async (invitation): Promise<ProjectInvitation[]> => {
         const board = await teamSdk
           .openTeam(invitation.coordinate, invitation.viewKey)
-          .catch(() => null);
+          .catch((e) => {
+            problems.push(e);
+            return null;
+          });
         // Kanban has its own boards and invitations; and one can be taken back.
         if (!board || !isTeamBoard(board) || !peopleOn(board).some((p) => p.pubkey === me))
           return [];
         return [{ name: board.title, from: invitation.inviterPubkey, invitation }];
       }),
   );
+  // "None" has to mean none, not that nobody answered.
+  if (!found.flat().length && problems.length) throw problems[0];
   return found.flat();
 }
 

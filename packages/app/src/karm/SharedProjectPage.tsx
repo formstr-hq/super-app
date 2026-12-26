@@ -1,104 +1,23 @@
-import { signerManager } from "@formstr/core";
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import { ArrowLeft } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { useAuthStore } from "../stores";
-
-import { CardWritesContext, withCardMoved, type ColumnId } from "./boards";
+import { CardWritesContext } from "./boards";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
-import { message, Problem } from "./projectParts";
-import { fetchShared, sharedWrites, type SharedBoard } from "./sharedBoard";
-import { mySharedProject, teamSdk } from "./sharing";
-
-const SOON_MS = 400;
-
-/** The board as it is on the relays, read again whenever something on it changes. */
-function useSharedProject(id: string) {
-  const pubkey = useAuthStore((s) => s.pubkey);
-  const locked = useAuthStore((s) => s.locked);
-  const [opened, setOpened] = useState<SharedBoard | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [tries, setTries] = useState(0);
-  const again = useCallback(() => setTries((n) => n + 1), []);
-  const reload = useRef<() => Promise<void>>(async () => {});
-
-  useEffect(() => setOpened(null), [id, pubkey]);
-  useEffect(() => {
-    if (!pubkey) return;
-    // The unlock dialog only opens when asked for.
-    if (tries === 0 && (locked || !signerManager.getSignerIfAvailable())) return;
-    let current = true;
-    let watch: { unsub(): void } | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const soon = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => void load(), SOON_MS);
-    };
-    let watched = 0;
-    let latest = 0;
-    const load = async () => {
-      const mine = ++latest;
-      const stale = () => !current || mine !== latest;
-      try {
-        const board = await mySharedProject(id);
-        if (stale()) return;
-        // Who to listen to, and under which keys, comes from the board.
-        // Only when that changes: a new watch repeats the last minute, which would load again.
-        if (!watch || board.team!.lastChange !== watched) {
-          watch?.unsub();
-          watch = teamSdk.watchTeam(board, soon);
-          watched = board.team!.lastChange;
-        }
-        const next = await fetchShared(board);
-        if (stale()) return;
-        setOpened(next);
-        setProblem(null);
-      } catch (e) {
-        if (!stale()) setProblem(message(e));
-      }
-    };
-    reload.current = load;
-    void load();
-    // Phones drop connections in the background, and miss what happened meanwhile.
-    const back = () => document.visibilityState === "visible" && soon();
-    document.addEventListener("visibilitychange", back);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-      watch?.unsub();
-      document.removeEventListener("visibilitychange", back);
-    };
-  }, [id, pubkey, locked, tries]);
-
-  const writes = useMemo(
-    () => opened && pubkey && sharedWrites(opened, pubkey, () => reload.current()),
-    [opened, pubkey],
-  );
-  const move = async (cardId: string, column: ColumnId, index?: number) => {
-    if (!writes || !opened) return;
-    setOpened({ ...opened, cards: withCardMoved(opened.cards, cardId, column, index) });
-    try {
-      await writes.move(cardId, column, index);
-    } catch (e) {
-      setOpened(opened);
-      setProblem(message(e));
-    }
-  };
-
-  return { opened, writes, move, problem, again, pubkey, locked };
-}
+import { Problem } from "./projectParts";
+import { SyncLine } from "./SyncLine";
+import { useSharedProject } from "./useSharedProject";
 
 /** A shared project on a device that isn't connected to a computer: its board. */
 export function SharedProjectPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const { opened, writes, move, problem, again, pubkey, locked } = useSharedProject(id);
+  const { opened, writes, move, problem, failedMove, current, saving, again, pubkey, locked } =
+    useSharedProject(id);
   const card = opened?.cards.find((c) => c.id === params.get("card"));
 
   return (
@@ -133,10 +52,12 @@ export function SharedProjectPage() {
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
             Agents, docs and conversations are on your computer. Connect to it to use them.
           </Typography>
+          <SyncLine current={current} saving={saving} problem={problem} />
+          <Problem text={failedMove} />
           <ProjectBoard
             projectId={id}
             cards={opened.cards}
-            onMove={(cardId, column, index) => void move(cardId, column, index)}
+            onMove={(cardId, column, index) => void move(cardId, column, index).catch(() => {})}
             onOpen={(cardId) => setParams({ card: cardId })}
           />
           {card && (
@@ -151,7 +72,7 @@ export function SharedProjectPage() {
           )}
         </CardWritesContext.Provider>
       )}
-      <Problem text={problem} />
+      {!opened && <Problem text={problem} />}
       {pubkey && !opened && !problem && !locked && (
         <CircularProgress size={22} aria-label="Opening the board" />
       )}

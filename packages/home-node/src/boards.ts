@@ -100,6 +100,8 @@ const MAX_REVIEWS = 50;
 const MAX_SESSIONS = 500;
 const MAX_EDITORS = 50;
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 const now = () => new Date().toISOString();
 
 function text(value: unknown, field: keyof typeof MAX): string {
@@ -160,13 +162,17 @@ export class BoardStore {
 
   add(projectId: string, input: Record<string, unknown>, author: Author = {}): Card {
     const board = this.load(projectId);
+    // From a device that didn't hear it was added, and tried again.
+    const id = typeof input.id === "string" && UUID.test(input.id) ? input.id : randomUUID();
+    const added = board.cards.find((c) => c.id === id);
+    if (added) return added;
     if (board.cards.length >= MAX_CARDS) throw new Error("This board is full. Delete some cards.");
     const title = text(input.title, "title");
     if (!title) throw new Error("Give the card a title.");
     if (input.column !== undefined && !isColumn(input.column)) throw new Error("No such column.");
     const description = text(input.description, "description");
     const card: Card = {
-      id: randomUUID(),
+      id,
       title,
       description,
       ...(known(author) ? { author, titleBy: [author] } : {}),

@@ -9,6 +9,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const world = vi.hoisted(() => ({
   events: [] as Event[],
   signer: null as unknown,
+  /** What relays do: answer, never answer, or refuse. */
+  reads: "answer" as "answer" | "hang" | "refuse",
+  writes: "accept" as "accept" | "refuse",
 }));
 vi.mock("@formstr/kanban-team", async (original) => {
   const sdk = await original<typeof KanbanTeam>();
@@ -19,12 +22,16 @@ vi.mock("@formstr/kanban-team", async (original) => {
   const runtime = {
     subscribe: () => ({ unsub() {} }),
     async publish(_: string[], e: Event) {
+      if (world.writes === "refuse")
+        throw new NotSentError(["relay.example: rate-limited: slow down"]);
       const old = world.events.find((x) => addressOf(x) === addressOf(e));
       if (old && old.created_at > e.created_at) return;
       world.events = [...world.events.filter((x) => x !== old), e];
     },
-    querySync: async (_: string[], f: Filter) =>
-      world.events.filter(
+    querySync: async (_: string[], f: Filter) => {
+      if (world.reads === "hang") await new Promise(() => {});
+      if (world.reads === "refuse") throw new RelaysUnreachableError(["wss://relay.example"]);
+      return world.events.filter(
         (e) =>
           (!f.kinds || f.kinds.includes(e.kind)) &&
           (!f.authors || f.authors.includes(e.pubkey)) &&
@@ -32,7 +39,8 @@ vi.mock("@formstr/kanban-team", async (original) => {
             const wanted = f[`#${n}`];
             return !wanted || e.tags.some((t) => t[0] === n && wanted.includes(t[1]));
           }),
-      ),
+      );
+    },
   };
   class KanbanSDK extends sdk.KanbanSDK {
     constructor(options: ConstructorParameters<typeof sdk.KanbanSDK>[0]) {
@@ -51,6 +59,7 @@ vi.mock("../stores", () => ({
 }));
 vi.mock("../lib/profileCache", () => ({ useProfileName: () => "", profileName: () => "" }));
 
+import { NotSentError, RelaysUnreachableError } from "@formstr/core";
 import { LocalSigner } from "@formstr/kanban-team";
 
 import * as agent from "./agentStore";
@@ -81,6 +90,8 @@ beforeEach(async () => {
   localStorage.clear();
   request.mockClear();
   world.events = [];
+  world.reads = "answer";
+  world.writes = "accept";
   shared = undefined;
   failStart = false;
   accounts = [await owner.getPublicKey(), await friend.getPublicKey()];
@@ -261,8 +272,8 @@ describe("signed in on a device that isn't connected to a computer", () => {
     const me = await owner.getPublicKey();
     const team = (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
     const now = () => fetchShared(team);
-    const changed = vi.fn(async () => {});
-    const writes = async () => sharedWrites(await now(), me, changed);
+    const changed = vi.fn();
+    const writes = async () => sharedWrites(now, me, changed);
 
     await (await writes()).addCard("p", { title: " First ", column: "todo" });
     await (await writes()).addCard("p", { title: "Second", description: "Do it", column: "todo" });
@@ -295,6 +306,53 @@ describe("signed in on a device that isn't connected to a computer", () => {
     await expect(addCard("p", { title: "x".repeat(201) })).rejects.toThrow(/too long/);
     await expect(linkToCard("p", second.id, "javascript:alert(1)")).rejects.toThrow(/web address/);
     expect(changed).not.toHaveBeenCalled();
+  });
+
+  const openBoard = async () => {
+    (await share()).unmount();
+    const board = (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
+    await teamSdk.createCard(board, { title: "Pick a date", status: "todo" });
+    visit();
+    fireEvent.click(await screen.findByRole("button", { name: /^Karm/ }));
+    await screen.findByText("Pick a date");
+  };
+  const add = (title: string) => {
+    fireEvent.click(screen.getAllByRole("button", { name: /^Add (a )?card/ })[0]);
+    fireEvent.change(screen.getByLabelText(/What needs doing/), { target: { value: title } });
+    fireEvent.click(screen.getByRole("button", { name: "Add card" }));
+  };
+
+  it("closes the new card's dialog once it's saved, however slow reading is", async () => {
+    await openBoard();
+    // Everything but the write itself hangs, as with a relay that stopped answering.
+    world.reads = "hang";
+    add("Book the hall");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("Book the hall")).toBeTruthy();
+    expect(screen.getByText("Pick a date")).toBeTruthy();
+  });
+
+  it("keeps what you typed when nobody took it, and doesn't add it twice", async () => {
+    await openBoard();
+    world.writes = "refuse";
+    add("Book the hall");
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Not saved\. .*rate-limited/);
+    expect(screen.getByLabelText(/What needs doing/)).toHaveProperty("value", "Book the hall");
+    world.writes = "accept";
+    fireEvent.click(screen.getByRole("button", { name: "Add card" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getAllByText("Book the hall")).toHaveLength(1);
+  });
+
+  it("says when relays can't be reached, rather than showing an empty board or none", async () => {
+    (await share()).unmount();
+    world.reads = "refuse";
+    visit();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/Can't reach relay\.example/);
+    expect(screen.queryByText(/No shared projects found/)).toBeNull();
+    world.reads = "answer";
+    fireEvent.click(screen.getByRole("button", { name: "Look again" }));
+    expect(await screen.findByRole("button", { name: /^Karm/ })).toBeTruthy();
   });
 
   it("doesn't list projects someone was only invited to, and still offers to connect", async () => {

@@ -2,6 +2,7 @@ import {
   Box,
   Button,
   ButtonBase,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -324,11 +325,14 @@ export function ProjectPage() {
       <Problem text={problem ?? (older ? null : board.problem)} />
       {project.shared && <SharedNote shared={project.shared} />}
 
+      {view === "board" && !board.cards && !board.problem && (
+        <CircularProgress size={22} aria-label="Opening the board" />
+      )}
       {view === "board" && board.cards && (
         <ProjectBoard
           projectId={project.id}
           cards={cards}
-          onMove={(cardId, column, index) => void board.move(cardId, column, index)}
+          onMove={(cardId, column, index) => void board.move(cardId, column, index).catch(() => {})}
           onOpen={(cardId) => go({ tab: "board", card: cardId })}
         />
       )}
@@ -469,16 +473,18 @@ export function ProjectPage() {
   );
 }
 
-/** Why the shared board may differ from what others see, if it might. */
+/** Whether others see the board as it is here, and why not. */
 function SharedNote({ shared }: { shared: NonNullable<Project["shared"]> }) {
   const text = shared.removed
     ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
     : shared.problem
       ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
-      : null;
-  return text ? (
-    <Typography role="status" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
+      : shared.waiting
+        ? "Sending changes to the shared board…"
+        : "The shared board is up to date";
+  return (
+    <Typography role="status" sx={{ my: 1, fontSize: 13, color: "text.secondary" }}>
       {text}
     </Typography>
-  ) : null;
+  );
 }

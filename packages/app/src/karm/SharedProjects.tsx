@@ -9,7 +9,7 @@ import { useAuthStore } from "../stores";
 
 import { isDesktopApp } from "./platform";
 import { message, Problem } from "./projectParts";
-import { mySharedProjects } from "./sharing";
+import { cachedSdk, mySharedProjects, teamRelays } from "./sharing";
 
 /** The account's shared projects, for a device that can't reach a computer. */
 export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
@@ -19,6 +19,7 @@ export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
   const [boards, setBoards] = useState<KanbanBoard[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [missed, setMissed] = useState(false);
 
   // Only the latest look counts: the account can be switched during one.
   const latest = useRef(0);
@@ -27,8 +28,16 @@ export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
     setBusy(true);
     setProblem(null);
     try {
+      // What this device already has, until the relays have answered.
+      void mySharedProjects(cachedSdk).then(
+        ({ boards: known }) =>
+          mine === latest.current && known.length > 0 && setBoards((shown) => shown ?? known),
+        () => {},
+      );
       const found = await mySharedProjects();
-      if (mine === latest.current) setBoards(found);
+      if (mine !== latest.current) return;
+      setBoards(found.boards);
+      setMissed(found.missed);
     } catch (e) {
       if (mine === latest.current) setProblem(message(e));
     } finally {
@@ -87,6 +96,16 @@ export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
         <Typography color="text.secondary">No shared projects found for this account.</Typography>
       )}
       {!boards && busy && <CircularProgress size={22} aria-label="Looking for shared projects" />}
+      {boards && busy && (
+        <Typography role="status" sx={{ mt: 1, fontSize: 13, color: "text.secondary" }}>
+          Checking for changes…
+        </Typography>
+      )}
+      {missed && !busy && !problem && (
+        <Typography role="status" sx={{ mt: 1, fontSize: 14, color: "text.secondary" }}>
+          Some projects can’t be reached right now, so there may be more.
+        </Typography>
+      )}
       <Problem text={problem} />
       {!busy && (
         <Button
@@ -94,7 +113,10 @@ export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
           variant={locked ? "contained" : "text"}
           color={locked ? "primary" : "inherit"}
           sx={{ mt: 1 }}
-          onClick={() => void look()}
+          onClick={() => {
+            teamRelays.wake();
+            void look();
+          }}
         >
           {locked ? "Unlock to see them" : "Look again"}
         </Button>
