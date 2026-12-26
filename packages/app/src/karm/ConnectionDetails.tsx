@@ -194,10 +194,11 @@ export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: (
                     color="inherit"
                     onClick={() => {
                       const next = homeNodes.find((x) => x.npub !== n.npub)?.npub ?? null;
+                      if (active) useAgentStore.getState().disconnect({ keepSession: true });
                       forgetHomeNode(n.npub);
                       if (active) {
-                        useAgentStore.getState().disconnect();
                         if (next) void switchNode(next);
+                        else useAgentStore.getState().disconnect();
                       }
                     }}
                   >

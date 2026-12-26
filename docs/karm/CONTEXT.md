@@ -469,7 +469,13 @@ and without the list of who's on the board every card signed by a computer looks
 - The board itself names one relay (the SDK has room for one). Only that one can say there's nobody on the board.
 - **Cached** in the account's local relay (`lib/localRelay/cache.ts`), so a board shows at once. That copy is never
   written from: its key may be one that people who were removed still have.
-- **Saved** means one relay has it. The rest are sent on the side. `SyncLine` says which relays have it.
+- **Saved** means one relay has it. The rest are sent on the side.
+- **Details** (`RelayCopies`, on a shared project's page with or without a computer) asks every relay what it really has
+  of the board, without the cache, and can send each one what it's missing (`SharedRelays.compare` and `resend`).
+- **Relays** (`SHARED_BOARD_RELAYS`, in core): Formstr's, Primal's and relay.nostr.net. Not the Kanban SDK's list, which has
+  relay.damus.io and nos.lol. The home node gives relays that are new to a board what was on it, once (`fill`).
+- **Progress**: while a computer sends five changes or more, `shared.progress` counts them, at most once a second. Cards
+  go before comments.
 
 ## 4. Plan
 
@@ -533,13 +539,30 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
   the node has no owner accounts.
 - **Signing in on this desktop adds its account** to the computer's own node automatically (signed request +
   local confirm, `desktopNode.ts: ensureOwnNodeHasAccount`), since the person is already at the computer.
+  Removing the account under Devices remembers the removal (`ownerRemoval.ts`), so reopening Karm doesn't add
+  it back; adding it by hand clears that mark. The Devices copy now says accounts on the list can connect
+  their own devices without a QR code.
 - **Several home nodes** (`settingsStore.ts`, `homeNodeLink.ts`): a list of computers with one active.
   Connection details lists them (Use / Forget); New conversation lists agents from all known computers
   ("Claude Code on steam-deck", "opencode on drogon"); switching remembers each computer's open conversation.
   The desktop app still starts and whitelists its own bundled node, but doesn't take over if another computer
-  is selected.
-- **Shared boards work on any connected computer** (`SharedProjectPage.tsx`, `sharing.ts`): opening a shared
-  board on a device connected to a computer creates a local project linked to that board there (if it isn't
-  already), adds the computer to the board as the signed-in member (members can add their own computer, not
-  only admins), and opens the local project. Agents, docs and AI Review then work from any computer, and
-  TeamBoards keeps the local and shared boards in step.
+  is selected. If the picked computer is asleep, switching falls back to the previous one (and New
+  conversation tries another known computer, using its own work folder). A folder from the conversation on
+  screen is only passed to the same computer, never to another one.
+- **Forget and sign-out**: `homeNodeLink.ts` remembers forgotten computers so the account directory doesn't
+  bring them back on reopen; forgetting the active one keeps the other computer's saved conversation
+  (`disconnect({ keepSession: true })` before switching). Signing out disconnects the home-node device
+  (`karm/signOut.ts`).
+- **Publishing the directory**: `homeNodeDirectory.ts` publishes through `SharedRelays`, so `publishNodeRecord`
+  only reports success when a relay really accepted it; failures retry online/every 15 s, and the published
+  marker is keyed by account + node npub so a second account on the same desktop publishes too. Duplicate
+  records for one computer keep the newest (`mergeAccountNodes`), and QR-pairing a known computer reuses its
+  saved directory slot instead of adding another record.
+- **Shared boards work on any connected computer** (`SharedProjectPage.tsx`, `sharing.ts`): viewing a shared
+  board no longer creates anything on the computer. Giving a card or asking for a review on a connected
+  computer links one local project to that board (`projects/link_shared`, atomic on the home node so two
+  devices get one project), adds the computer to the board as the signed-in member (members can add their
+  own computer, not only admins), and opens the local project. Agents, docs and AI Review then work from any
+  computer, and TeamBoards keeps the local and shared boards in step. `addComputerToBoard` uses the SDK's
+  runtime so the sharing tests replace it as intended, and the branch includes main's share-progress/relay
+  changes (#70).

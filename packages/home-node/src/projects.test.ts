@@ -89,6 +89,20 @@ describe("ProjectStore", () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("links a shared board to one project even when asked twice at once", () => {
+    const shared = { coordinate: `32301:${"a".repeat(64)}:board-1`, key: "nsec1test" };
+    const first = store.linkShared({ name: "Karm" }, shared);
+    const second = store.linkShared({ name: "Karm again" }, shared);
+    expect(first.created).toBe(true);
+    expect(first.project).toMatchObject({ name: "Karm", shared });
+    expect(second.created).toBe(false);
+    expect(second.project.id).toBe(first.project.id);
+    expect(store.list()).toHaveLength(1);
+    expect(() => store.linkShared({ name: "Bad" }, { ...shared, coordinate: "nope" })).toThrow(
+      /shared project/,
+    );
+  });
+
   it("refuses to start on a damaged file instead of overwriting it", () => {
     writeFileSync(file, "{ not json");
     expect(() => new ProjectStore(file)).toThrow();

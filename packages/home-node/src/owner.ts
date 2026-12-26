@@ -2,8 +2,9 @@
  * Accounts on this computer. The config stores their public keys only.
  *
  * Adding an account takes a Nostr event signed by that account and a yes on
- * this computer. Removing one happens on this computer too. The list gives no
- * access by itself: paired devices keep working as before.
+ * this computer. Removing one happens on this computer too. An account on the
+ * list may connect its signed-in devices here without a QR code (a short-lived
+ * grant adds each device to the allowlist); paired devices keep working too.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 

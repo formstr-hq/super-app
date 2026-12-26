@@ -3,11 +3,17 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { mainRelays, signerManager, SharedRelays } from "@formstr/core";
+import {
+  mainRelays,
+  SHARED_BOARD_RELAYS,
+  SharedRelays,
+  signerManager,
+  type Copies,
+} from "@formstr/core";
 import {
   blindedPointer,
   boardCoordinate,
-  DEFAULT_RELAYS,
+  boardPointer,
   encryptWithViewKey,
   isTeamBoard,
   KANBAN_KINDS,
@@ -16,6 +22,7 @@ import {
   type BoardInvitation,
   type BoardListRef,
   type KanbanBoard,
+  type NostrRuntime,
 } from "@formstr/kanban-team";
 
 import { localCache } from "../lib/localRelay/cache";
@@ -46,17 +53,17 @@ const NO_ENCRYPTION = "This way of signing in can't share projects. Sign in anot
 
 /** Says which relays really answered, and keeps what it reads in the account's local relay. */
 export const teamRelays = new SharedRelays({
-  relays: DEFAULT_RELAYS,
+  relays: SHARED_BOARD_RELAYS,
   copied: [KANBAN_KINDS.teamChange],
-  main: mainRelays(DEFAULT_RELAYS),
+  main: mainRelays(SHARED_BOARD_RELAYS),
   cache: localCache,
 });
-export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: DEFAULT_RELAYS });
+export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: SHARED_BOARD_RELAYS });
 
 /** Only what this device already has, at once. Not for writing: it may be out of date. */
 export const cachedSdk = new KanbanSDK({
   signer,
-  relays: DEFAULT_RELAYS,
+  relays: SHARED_BOARD_RELAYS,
   runtime: {
     async querySync(_, { limit: _limit, ...filter }) {
       const found = await localCache.read(filter);
@@ -119,6 +126,11 @@ async function setAccount(project: Project, me: string): Promise<void> {
   });
 }
 
+/** The runtime the SDK instance really uses (tests replace it; production shares `teamRelays`). */
+function sdkRuntime(sdk: KanbanSDK): NostrRuntime {
+  return (sdk as unknown as { ctx: { runtime: NostrRuntime } }).ctx.runtime;
+}
+
 /**
  * Add a computer to a board as the signed-in member. The SDK's changeTeam
  * only lets admins add computers; the board itself accepts a member's own
@@ -149,7 +161,8 @@ async function addComputerToBoard(
       await signer.nip44Encrypt(computer.pubkey, nsec),
     ]);
   }
-  const previous = await teamRelays.querySync(
+  const runtime = sdkRuntime(teamSdk);
+  const previous = await runtime.querySync(
     [team.relay],
     { kinds: [KANBAN_KINDS.teamChange], "#b": [pointer] },
     5_000,
@@ -167,7 +180,7 @@ async function addComputerToBoard(
     ],
     content: await encryptWithViewKey(team.firstKey, JSON.stringify(rows)),
   });
-  await teamRelays.publish([team.relay], signed);
+  await runtime.publish([team.relay], signed);
   return (await teamSdk.openTeam(boardCoordinate(board), team.firstKey)) ?? board;
 }
 
@@ -192,23 +205,27 @@ async function connectComputer(projectId: string, board: KanbanBoard): Promise<K
  * already linked; otherwise makes it and adds this computer to the board.
  */
 export async function attachSharedProject(board: KanbanBoard, saved: SavedBoard): Promise<string> {
-  const { projects = [] } = await karmRequest<{ projects?: Project[] }>("projects/list");
-  const existing = projects.find((p) => p.shared?.coordinate === saved.coordinate);
-  if (existing) return existing.id;
   const me = await signer.getPublicKey();
   const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
   if (!accounts.includes(me))
     throw new Error("Add your account to the computer first: on the computer, open Devices.");
   const called = profileName(me);
-  const project = await saveProject({
-    name: board.title,
-    goal: board.description || undefined,
-    account: { pubkey: me, name: called === formatNpub(me) ? undefined : called },
-  });
+  const { project, created } = await karmRequest<{ project: Project; created: boolean }>(
+    "projects/link_shared",
+    {
+      coordinate: saved.coordinate,
+      key: saved.viewKey,
+      project: {
+        name: board.title,
+        goal: board.description || undefined,
+        account: { pubkey: me, name: called === formatNpub(me) ? undefined : called },
+      },
+    },
+  );
   try {
     await connectComputer(project.id, board);
   } catch (e) {
-    await karmRequest("projects/delete", { id: project.id }).catch(() => {});
+    if (created) await karmRequest("projects/delete", { id: project.id }).catch(() => {});
     throw e;
   }
   return project.id;
@@ -230,7 +247,7 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
   if (!board || board.pubkey !== me) {
     teamRelays.wake();
     // Both keep who's on it. The board names one of them, and that one has to answer now.
-    const mainRelay = await teamRelays.firstToAnswer(mainRelays(DEFAULT_RELAYS));
+    const mainRelay = await teamRelays.firstToAnswer(mainRelays(SHARED_BOARD_RELAYS));
     board = await teamSdk.createTeamBoard(
       {
         title: project.name,
@@ -246,14 +263,43 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
   return board;
 }
 
-/** The shared board, as the signed-in account sees it. */
-export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
-  const me = await meIn(project);
+/** What to say while the computer sends its changes. */
+export const sendingText = ({ progress }: NonNullable<Project["shared"]>) =>
+  progress
+    ? `Sending cards and comments to the shared board: ${progress.done} of ${progress.total}`
+    : "Sending changes to the shared board…";
+
+/** What each relay has of a board: the board itself, who's on it, its cards and comments. */
+export function compareBoard(board: KanbanBoard): Promise<Copies> {
+  const pointers = [...new Set(board.team!.keys.map((key) => boardPointer(board, key)))];
+  // Only what counts on the board, so nobody else's events are passed on.
+  const authors = [
+    board.pubkey,
+    ...board.admins,
+    ...board.participants,
+    ...board.team!.computers.map((c) => c.pubkey),
+  ];
+  return teamRelays.compare([
+    { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
+    { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
+    { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+  ]);
+}
+
+/** The shared board of a project on the computer, to look at. */
+export async function boardOf(project: Pick<Project, "id">): Promise<KanbanBoard> {
   const { coordinate, key } = await karmRequest<{ coordinate: string; key: string }>("share/info", {
     projectId: project.id,
   });
   const board = await teamSdk.openTeam(coordinate, key);
   if (!board) throw new Error("The shared project can't be reached right now. Try again.");
+  return board;
+}
+
+/** The shared board, as the signed-in account sees it. */
+export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
+  const me = await meIn(project);
+  const board = await boardOf(project);
   return { board: await withKey(board, me), me };
 }
 

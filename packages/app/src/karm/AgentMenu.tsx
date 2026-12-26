@@ -39,6 +39,10 @@ export function useNewConversation() {
     else if (node.npub !== activeNpub) choices.push({ node, agent: null });
   }
 
+  // A folder from the conversation on screen belongs to the computer it came
+  // from; another computer uses its own work folder instead.
+  const cwdFor = (node: HomeNodeLink, cwd?: string) => (node.npub === activeNpub ? cwd : undefined);
+
   const start = (anchor: HTMLElement, cwd?: string, after?: () => void, about?: AboutProject) => {
     if (choices.length > 1) {
       setMenu({ anchor, cwd, after, about });
@@ -46,7 +50,13 @@ export function useNewConversation() {
     }
     const only = choices[0];
     after?.();
-    if (only) void newConversationOn(only.node.npub, cwd, only.agent?.id ?? undefined, about);
+    if (only)
+      void newConversationOn(
+        only.node.npub,
+        cwdFor(only.node, cwd),
+        only.agent?.id ?? undefined,
+        about,
+      );
     else void newConversation(cwd, undefined, about);
   };
 
@@ -67,7 +77,7 @@ export function useNewConversation() {
             const { cwd, about } = menu ?? {};
             menu?.after?.();
             setMenu(null);
-            void newConversationOn(node.npub, cwd, a?.id ?? undefined, about);
+            void newConversationOn(node.npub, cwdFor(node, cwd), a?.id ?? undefined, about);
           }}
         >
           <ListItemText

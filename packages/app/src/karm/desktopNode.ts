@@ -9,8 +9,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { getTransportNpub } from "../ai/acp/transportIdentity";
 import { npubToHex } from "../lib/npub";
 
-import { rememberHomeNode, savedHomeNode } from "./homeNodeLink";
+import { isHomeNodeForgotten, rememberHomeNode, savedHomeNode } from "./homeNodeLink";
 import { signOwnerRequest } from "./ownerRequest";
+import { clearOwnerRemoved, wasOwnerRemoved } from "./ownerRemoval";
 import { isDesktopApp } from "./platform";
 
 interface HomeNodeInfo {
@@ -129,19 +130,21 @@ export async function connectToOwnNode(): Promise<NodeStatus | null> {
           await adminApi("/api/whitelist", { npub: d.npub, action: "remove" }).catch(() => {});
       const current = savedHomeNode();
       const localRelay = node.localRelay ?? status.node.localRelay ?? "";
-      rememberHomeNode(
-        {
-          npub: status.node.npub,
-          relays: localRelay ? [localRelay] : (status.node.relays ?? []),
-          remoteRelays: status.node.relays ?? [],
-          name: status.node.name,
-          cwd: status.node.cwd ?? ".",
-          agents: status.node.exposed.map((h) => ({ id: h.id, name: h.name })),
-          own: true,
-          updatedAt: Date.now(),
-        },
-        !current, // first computer: use it; otherwise keep whichever one was chosen
-      );
+      // Forgotten under Connection details: reopening the app doesn't add it back.
+      if (!isHomeNodeForgotten(status.node.npub))
+        rememberHomeNode(
+          {
+            npub: status.node.npub,
+            relays: localRelay ? [localRelay] : (status.node.relays ?? []),
+            remoteRelays: status.node.relays ?? [],
+            name: status.node.name,
+            cwd: status.node.cwd ?? ".",
+            agents: status.node.exposed.map((h) => ({ id: h.id, name: h.name })),
+            own: true,
+            updatedAt: Date.now(),
+          },
+          !current, // first computer: use it; otherwise keep whichever one was chosen
+        );
       return status;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
@@ -166,6 +169,7 @@ export async function ensureOwnNodeHasAccount(pubkey: string): Promise<boolean> 
   }
   const owners = new Set((status.owner ?? []).map((npub) => npubToHex(npub)).filter(Boolean));
   if (owners.has(pubkey.toLowerCase())) return true;
+  if (wasOwnerRemoved(status.node.npub, pubkey)) return false;
   try {
     const event = await signOwnerRequest(status.node.npub);
     const result = await adminApiRaw<OwnerResult>("/api/owner", { event });
@@ -176,8 +180,10 @@ export async function ensureOwnNodeHasAccount(pubkey: string): Promise<boolean> 
         accept: true,
         npub: result.pending.npub,
       });
+      if (confirmed.ok) clearOwnerRemoved(status.node.npub, pubkey);
       return confirmed.ok;
     }
+    clearOwnerRemoved(status.node.npub, pubkey);
     return true;
   } catch {
     return false;

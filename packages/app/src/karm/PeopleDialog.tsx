@@ -23,6 +23,7 @@ import {
   mayRemove,
   openShared,
   peopleOn,
+  sendingText,
   shareProject,
   type Person,
   type Role,
@@ -143,6 +144,12 @@ export function PeopleDialog({ project, onClose }: { project: Project; onClose: 
               Sharing is experimental.
             </Typography>
           </>
+        )}
+        {project.shared?.progress && (
+          <Typography role="status" sx={{ mb: 1, fontSize: 14, color: "text.secondary" }}>
+            {sendingText(project.shared)}. You can close this, and invite people already: they see
+            cards as they arrive.
+          </Typography>
         )}
         {isShared && !board && busy && <CircularProgress size={22} aria-label="Loading people" />}
         <AccountsShown.Provider value={accounts}>

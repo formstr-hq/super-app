@@ -809,6 +809,16 @@ export class AgentHub {
         case "_karm/projects/save":
           reply({ result: { project: this.shown(store.save(params.project ?? {})) } });
           break;
+        case "_karm/projects/link_shared": {
+          const linked = store.linkShared(params.project ?? {}, {
+            coordinate: String(params.coordinate ?? ""),
+            key: String(params.key ?? ""),
+          });
+          reply({
+            result: { project: this.shown(linked.project), created: linked.created },
+          });
+          break;
+        }
         case "_karm/projects/delete":
           store.remove(params.id);
           this.team?.forget(String(params.id));

@@ -1,6 +1,5 @@
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useRef } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useAgentStore } from "./agentStore";
@@ -37,32 +36,6 @@ export function SharedProjectPage() {
     navigate(`/projects/${projectId}?tab=board&card=${card.id}`);
   };
 
-  // A connected computer makes a local copy of a shared board the first time
-  // it's opened, so its agents (review, docs, conversations) work on any computer.
-  const attachedFor = useRef<string | null>(null);
-  const openCard = params.get("card");
-  useEffect(() => {
-    if (!opened || !onComputer || attachedFor.current === id) return;
-    attachedFor.current = id;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const projectId = await attachSharedProject(opened.board, await findSharedProject(id));
-        if (cancelled) return;
-        const q = new URLSearchParams({ tab: "board" });
-        if (openCard) q.set("card", openCard);
-        navigate(`/projects/${projectId}?${q.toString()}`, { replace: true });
-      } catch {
-        // Not now (locked, account not on the computer, offline): stay on the
-        // relay-backed board; the buttons still try again when asked.
-        attachedFor.current = null;
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [opened, onComputer, id, openCard, navigate]);
-
   return (
     <KarmScreen wide>
       <Box sx={{ display: "flex", justifyContent: "space-between", mb: 1 }}>
@@ -95,7 +68,7 @@ export function SharedProjectPage() {
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
             Agents, docs and conversations are on your computer. Connect to it to use them.
           </Typography>
-          <SyncLine current={current} saving={saving} problem={problem} />
+          <SyncLine current={current} saving={saving} problem={problem} board={opened.board} />
           <Problem text={failedMove} />
           <ProjectBoard
             projectId={id}

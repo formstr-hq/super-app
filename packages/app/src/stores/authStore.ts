@@ -16,6 +16,7 @@ import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { toNostrSigner } from "../auth/toNostrSigner";
 import { resetCalendarSdk } from "../lib/calendar/sdk";
 import { retargetLiveSync } from "../lib/live/controller";
+import { notifySignedOut } from "../karm/signOut";
 import { isLocalRelayEnabled } from "../lib/localRelay/install";
 import { purgeAccountCache } from "../lib/localRelay/purge";
 import { startLocalRelaySession, type LocalRelaySession } from "../lib/localRelay/session";
@@ -76,6 +77,8 @@ let pendingResolvers: Array<(signer: NostrSigner) => void> = [];
 
 export const useAuthStore = create<AuthStore>((set, get) => {
   let profileLoadedFor: string | null = null;
+  /** Last active account, so signing out can disconnect the home-node device. */
+  let lastActive: string | null = null;
   /** The local relay session, and whose account it caches for. */
   let session: LocalRelaySession | null = null;
   let sessionFor: string | null = null;
@@ -105,6 +108,8 @@ export const useAuthStore = create<AuthStore>((set, get) => {
   function sync(): void {
     const active = appSigner.getActiveAccount();
     const activeSigner = appSigner.getActiveSigner();
+    const wasActive = lastActive;
+    lastActive = active?.pubkey ?? null;
     const accounts: AccountView[] = appSigner.listAccounts().map((a: StoredAccount) => ({
       pubkey: a.pubkey,
       npub: a.npub,
@@ -173,6 +178,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
         locked: false,
         profile: null,
       });
+      if (wasActive) notifySignedOut();
     }
   }
 

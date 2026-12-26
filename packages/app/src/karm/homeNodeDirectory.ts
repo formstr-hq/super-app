@@ -10,7 +10,7 @@ import {
   mainRelays,
   nip44SelfDecrypt,
   nip44SelfEncrypt,
-  nostrRuntime,
+  SharedRelays,
   signerManager,
 } from "@formstr/core";
 import { nip19, type Event } from "nostr-tools";
@@ -49,6 +49,12 @@ export function directoryRelays(): string[] {
   const main = mainRelays(all);
   return main.length ? main : all.slice(0, 2);
 }
+
+/** Waits for a relay to take the record, unlike the app-wide runtime's best-effort publish. */
+const directoryNet = new SharedRelays({
+  relays: directoryRelays(),
+  main: mainRelays(directoryRelays()),
+});
 
 function isNpub(value: unknown): value is string {
   if (typeof value !== "string") return false;
@@ -132,7 +138,8 @@ export async function fetchAccountNodes(pubkey: string): Promise<HomeNodeLink[]>
   if (!signer?.nip44Decrypt) return [];
   let events: Event[];
   try {
-    events = await nostrRuntime.querySync(
+    directoryNet.wake();
+    events = await directoryNet.querySync(
       directoryRelays(),
       { kinds: [HOME_NODE_EVENT_KIND], authors: [pubkey] },
       6_000,
@@ -157,7 +164,8 @@ export async function publishNodeRecord(link: HomeNodeLink): Promise<boolean> {
     /^wss?:\/\//.test(r),
   );
   if (!relays.length) return false;
-  const slot = link.directorySlot || newDirectorySlot();
+  const current = useSettingsStore.getState().homeNodes.find((n) => n.npub === link.npub);
+  const slot = link.directorySlot || current?.directorySlot || newDirectorySlot();
   const record: NodeRecord = {
     version: 1,
     npub: link.npub,
@@ -177,13 +185,14 @@ export async function publishNodeRecord(link: HomeNodeLink): Promise<boolean> {
     });
     // The signer knows the account's pubkey; only publish events from it.
     if (signed.pubkey !== me) return false;
-    await nostrRuntime.publish(directoryRelays(), signed, 6_000);
+    directoryNet.wake();
+    await directoryNet.publish(directoryRelays(), signed);
     // Keep the slot so later updates replace this record instead of adding another.
-    const current = useSettingsStore.getState().homeNodes.find((n) => n.npub === link.npub);
-    if (current && current.directorySlot !== slot)
+    const latest = useSettingsStore.getState().homeNodes.find((n) => n.npub === link.npub);
+    if (latest && latest.directorySlot !== slot)
       useSettingsStore
         .getState()
-        .upsertHomeNode({ ...current, directorySlot: slot }, { activate: false });
+        .upsertHomeNode({ ...latest, directorySlot: slot }, { activate: false });
     return true;
   } catch {
     return false;

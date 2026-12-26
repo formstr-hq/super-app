@@ -65,6 +65,7 @@ import { LocalSigner } from "@formstr/kanban-team";
 import * as agent from "./agentStore";
 import { Invitations } from "./Invitations";
 import { PeopleDialog } from "./PeopleDialog";
+import { ProjectPage } from "./ProjectPage";
 import type { Project } from "./projects";
 import { ProjectsPage } from "./ProjectsPage";
 import { fetchShared, sharedWrites } from "./sharedBoard";
@@ -187,7 +188,7 @@ describe("sharing a project", () => {
     cleanup();
     localStorage.clear();
     pickRelay.mockImplementation(async ([, second]) => second);
-    expect(await opened()).toBe("wss://relay.primal.net/");
+    expect(await opened()).toBe("wss://relay.primal.net");
   });
 
   it("carries on with the same board when the computer couldn't be connected", async () => {
@@ -422,5 +423,79 @@ describe("on a computer that doesn't have the shared projects yet", () => {
     expect(screen.queryByRole("heading", { name: "Shared projects" })).toBeNull();
     expect(screen.queryByText("Karm")).toBeNull();
     lists.mockRestore();
+  });
+});
+
+describe("what each relay has of a shared board", () => {
+  const [good, slow, gone] = ["wss://good.example", "wss://slow.example", "wss://gone.example"];
+  const page = async (more: Partial<NonNullable<Project["shared"]>> = {}) => {
+    (await share()).unmount();
+    const { coordinate } = shared!;
+    const mine = project({
+      cards: { todo: 0, doing: 0, review: 0, done: 0 },
+      shared: { coordinate, waiting: false, ...more },
+    });
+    agent.useAgentStore.setState({ projects: [mine], status: "ready" });
+    render(
+      <MemoryRouter initialEntries={["/projects/p1"]}>
+        <Routes>
+          <Route path="/projects/:id" element={<ProjectPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  };
+  const lines = () =>
+    within(screen.getByRole("list", { name: "Relays" }))
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+
+  it("is shown per relay, and what's missing can be sent", async () => {
+    let have = 1;
+    const compare = vi.spyOn(teamRelays, "compare").mockImplementation(async () => {
+      const events = world.events.slice(0, 3);
+      return {
+        events,
+        relays: [
+          { url: good, missing: [] },
+          { url: slow, missing: events.slice(have) },
+          { url: gone, problem: "didn't answer" },
+        ],
+      };
+    });
+    const resend = vi.spyOn(teamRelays, "resend").mockImplementation(async () => {
+      have = 2;
+      return new Map([[slow, "rejected: created_at is more than 3600 seconds in the past"]]);
+    });
+    await page();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    await screen.findByText(/^1 of 3 relays have everything: 3 items/);
+    expect(lines()).toEqual([
+      "good.example: has everything",
+      "slow.example: has 1 of 3",
+      "gone.example: not checked: doesn’t answer",
+    ]);
+    // Only this board's events, and only from people on it.
+    const [filters] = compare.mock.calls[0];
+    expect(filters[1]).toMatchObject({ kinds: [32302, 32304] });
+    expect(filters[1].authors).toContain(await owner.getPublicKey());
+    expect(filters.every((f) => f["#b"]?.length || f["#d"]?.length)).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send what’s missing" }));
+    await screen.findByText(/slow\.example: has 2 of 3, only takes changes from the last hour/);
+    fireEvent.click(await screen.findByRole("button", { name: "Check again" }));
+    expect(request).toHaveBeenCalledWith("share/refresh", { projectId: "p1" });
+    await screen.findByRole("button", { name: "Check again" });
+    compare.mockRestore();
+    resend.mockRestore();
+  });
+
+  it("counts what's being sent, on the page and where it was shared", async () => {
+    const progress = { done: 12, total: 110 };
+    await page({ waiting: true, progress });
+    expect(screen.getByText(/shared board: 12 of 110/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "People" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/12 of 110.*invite people already/)).toBeTruthy();
+    await within(dialog).findByText(/\(you\)/);
   });
 });

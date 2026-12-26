@@ -776,21 +776,64 @@ export const useAgentStore = create<AgentState>((set, get) => {
     },
 
     async switchNode(npub) {
-      if (savedHomeNode()?.npub === npub) {
+      const before = savedHomeNode()?.npub ?? null;
+      if (before === npub) {
         if (!client) await get().connect();
         return;
       }
       get().disconnect({ keepSession: true });
       setActiveHomeNode(npub);
       await get().connect();
+      // The picked computer didn't answer: don't leave the device stranded on
+      // it if the one it came from is still known.
+      const nodes = useSettingsStore.getState().homeNodes;
+      if (!client && before && before !== npub && nodes.some((n) => n.npub === before)) {
+        get().disconnect({ keepSession: true });
+        setActiveHomeNode(before);
+        await get().connect();
+      }
     },
 
     async newConversationOn(nodeNpub, cwd, agent, about) {
-      if (savedHomeNode()?.npub !== nodeNpub) await get().switchNode(nodeNpub);
+      const before = savedHomeNode()?.npub ?? null;
+      if (before !== nodeNpub) await get().switchNode(nodeNpub);
       else if (connecting) await connecting;
       else if (!client) await get().connect();
-      if (!client) return;
-      await get().newConversation(cwd, agent, about);
+      if (client) {
+        const onRequested = savedHomeNode()?.npub === nodeNpub;
+        const fallback = onRequested ? null : savedHomeNode();
+        const useAgent =
+          onRequested ||
+          !agent ||
+          !fallback?.agents?.length ||
+          fallback.agents.some((a) => a.id === agent)
+            ? agent
+            : undefined;
+        await get().newConversation(onRequested ? cwd : undefined, useAgent, about);
+        return;
+      }
+      // The picked computer is asleep or unreachable: fall back to another
+      // known computer (the previous one first, then the freshest).
+      const nodes = useSettingsStore
+        .getState()
+        .homeNodes.filter((n) => n.npub !== nodeNpub && n.npub !== savedHomeNode()?.npub)
+        .sort(
+          (a, b) =>
+            Number(b.npub === before) - Number(a.npub === before) ||
+            (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
+        );
+      for (const node of nodes) {
+        get().disconnect({ keepSession: true });
+        setActiveHomeNode(node.npub);
+        await get().connect();
+        if (!client) continue;
+        const useAgent =
+          !agent || !node.agents?.length || node.agents.some((a) => a.id === agent)
+            ? agent
+            : undefined;
+        await get().newConversation(undefined, useAgent, about);
+        return;
+      }
     },
 
     async openConversation(sessionId, cwd, agent) {

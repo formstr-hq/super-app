@@ -99,6 +99,25 @@ const call = (name: string, args: object) => ({
 const said = (answer: any) => answer.result as { content: [{ text: string }]; isError: boolean };
 
 describe("cards worked on by agents", () => {
+  it("returns one project when two devices link the same shared board at once", async () => {
+    const t = setup();
+    const params = {
+      coordinate: `32301:${"a".repeat(64)}:board-1`,
+      key: "nsec1test",
+      project: { name: "Karm" },
+    };
+    const [a, b] = await Promise.all([
+      t.request("_karm/projects/link_shared", params),
+      t.request("_karm/projects/link_shared", { ...params, project: { name: "Karm again" } }),
+    ]);
+    expect(a?.result?.project.id).toBeTruthy();
+    expect(b?.result?.project.id).toBe(a?.result?.project.id);
+    expect([a?.result?.created, b?.result?.created].filter(Boolean)).toHaveLength(1);
+    expect(
+      t.projects.list().filter((p) => p.shared?.coordinate === params.coordinate),
+    ).toHaveLength(1);
+  });
+
   it("starts a conversation in the project's folder, and waits for the person when it's over", async () => {
     const t = setup();
     const card = await t.addCard();
