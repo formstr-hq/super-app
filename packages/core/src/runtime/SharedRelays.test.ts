@@ -25,9 +25,14 @@ afterEach(async () => {
   for (const it of cleanup.splice(0).reverse()) await it();
 });
 
-type Mode = "works" | "refuses" | "silent" | "rejects" | "closes";
+type Mode = "works" | "refuses" | "silent" | "rejects" | "too old" | "closes";
+const REFUSAL = {
+  rejects: "blocked: not you",
+  // What relay.formstr.app says to anything signed over an hour ago.
+  "too old": "rejected: created_at is more than 3600 seconds in the past",
+};
 async function relay(mode: Mode = "works") {
-  const state = { mode, events: [] as Event[], connections: 0, got: [] as string[] };
+  const state = { mode, events: [] as Event[], connections: 0, offered: 0, got: [] as string[] };
   const subs = new Map<string, { ws: WebSocket; filters: Filter[] }>();
   const server = new WebSocketServer({
     port: 0,
@@ -50,9 +55,12 @@ async function relay(mode: Mode = "works") {
         ws.send(JSON.stringify(["EOSE", a]));
       }
       if (type === "EVENT") {
-        const ok = state.mode !== "rejects";
+        const ok = state.mode !== "rejects" && state.mode !== "too old";
+        state.offered++;
         if (ok && !state.events.some((e) => e.id === a.id)) state.events.push(a);
-        ws.send(JSON.stringify(["OK", a.id, ok, ok ? "" : "blocked: not you"]));
+        ws.send(
+          JSON.stringify(["OK", a.id, ok, ok ? "" : REFUSAL[state.mode as keyof typeof REFUSAL]]),
+        );
         if (ok)
           for (const [id, s] of subs)
             if (matchFilters(s.filters, a)) s.ws.send(JSON.stringify(["EVENT", id, a]));
@@ -214,6 +222,18 @@ describe("SharedRelays", () => {
     b.mode = "refuses";
     b.drop();
     expect(await make().querySync([a.url], { kinds: [7] })).toHaveLength(2);
+  });
+
+  it("offers a copy once to a relay that only takes recent events", async () => {
+    const [a, b] = [await relay(), await relay("too old")];
+    a.events.push(event(7));
+    const relays = shared({ relays: [a.url, b.url], copied: [7] });
+    for (let i = 0; i < 3; i++) {
+      await relays.querySync([a.url], { kinds: [7] });
+      await vi.waitFor(() => expect(b.offered).toBe(1));
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(b.offered).toBe(1);
   });
 
   it("only believes there's nothing from the relay it belongs on", async () => {

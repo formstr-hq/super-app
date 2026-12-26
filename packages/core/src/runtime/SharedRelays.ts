@@ -73,7 +73,7 @@ const REST_MS = [5_000, 15_000, 60_000];
 const RETRY_MS = [10_000, 60_000, 300_000];
 /** Trying these again gets the same answer. */
 const FINAL =
-  /^(blocked|invalid|pow|restricted|replaced|duplicate|auth-required)|too (large|big|long)/i;
+  /^(blocked|invalid|pow|restricted|replaced|duplicate|auth-required)|too (large|big|long)|created_at/i;
 
 interface Link {
   relay?: Relay;

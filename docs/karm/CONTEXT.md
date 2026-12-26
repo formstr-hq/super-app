@@ -464,6 +464,8 @@ and without the list of who's on the board every card signed by a computer looks
 - **Who's on a board** (kind 2307) is kept on `relay.formstr.app` and `relay.primal.net`, for new and existing boards:
   both are always read, and a change is saved once one has it. Every read gives each relay what it's missing. The
   other relays get copies too, read only while one of those two doesn't answer.
+- `relay.formstr.app` refuses anything signed over an hour ago, so it can't be given older changes it missed. The other
+  relays take them.
 - The board itself names one relay (the SDK has room for one). Only that one can say there's nobody on the board.
 - **Cached** in the account's local relay (`lib/localRelay/cache.ts`), so a board shows at once. That copy is never
   written from: its key may be one that people who were removed still have.
