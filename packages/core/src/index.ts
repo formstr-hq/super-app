@@ -44,6 +44,8 @@ export type {
   NostrRuntimeContract,
   SubscribeOptions,
   EventCache,
+  Copies,
+  RelayCopy,
   RelayState,
   RelaysStatus,
 } from "./runtime";

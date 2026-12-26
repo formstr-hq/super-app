@@ -18,7 +18,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
-import { useAgentStore } from "./agentStore";
+import { karmRequest, useAgentStore } from "./agentStore";
 import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
 import { ago } from "./ConversationList";
 import { KarmScreen } from "./KarmScreen";
@@ -40,6 +40,9 @@ import {
   type Project,
 } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
+import { RelayCopies } from "./RelayCopies";
+import { boardOf, sendingText } from "./sharing";
+import { StatusLine } from "./SyncLine";
 
 /** What agents read first in this project: the file itself, editable here. */
 function Context({ project }: { project: Project }) {
@@ -323,7 +326,7 @@ export function ProjectPage() {
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
-      {project.shared && <SharedNote shared={project.shared} />}
+      {project.shared && <SharedNote project={project} shared={project.shared} />}
 
       {view === "board" && !board.cards && !board.problem && (
         <CircularProgress size={22} aria-label="Opening the board" />
@@ -474,17 +477,38 @@ export function ProjectPage() {
 }
 
 /** Whether others see the board as it is here, and why not. */
-function SharedNote({ shared }: { shared: NonNullable<Project["shared"]> }) {
+function SharedNote({
+  project,
+  shared,
+}: {
+  project: Project;
+  shared: NonNullable<Project["shared"]>;
+}) {
+  const [open, setOpen] = useState(false);
   const text = shared.removed
     ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
     : shared.problem
       ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
       : shared.waiting
-        ? "Sending changes to the shared board…"
+        ? sendingText(shared)
         : "The shared board is up to date";
+  if (shared.removed)
+    return (
+      <Typography role="status" sx={{ my: 1, fontSize: 13, color: "text.secondary" }}>
+        {text}
+      </Typography>
+    );
   return (
-    <Typography role="status" sx={{ my: 1, fontSize: 13, color: "text.secondary" }}>
-      {text}
-    </Typography>
+    <Box sx={{ my: 1 }}>
+      <StatusLine text={text} open={open} onToggle={() => setOpen(!open)} />
+      {open && (
+        <RelayCopies
+          openBoard={() => boardOf(project)}
+          onAgain={() =>
+            void karmRequest("share/refresh", { projectId: project.id }).catch(() => {})
+          }
+        />
+      )}
+    </Box>
   );
 }

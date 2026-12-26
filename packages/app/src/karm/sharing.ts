@@ -3,8 +3,9 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { mainRelays, signerManager, SharedRelays } from "@formstr/core";
+import { mainRelays, signerManager, SharedRelays, type Copies } from "@formstr/core";
 import {
+  boardPointer,
   DEFAULT_RELAYS,
   isTeamBoard,
   KANBAN_KINDS,
@@ -162,14 +163,43 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
   return board;
 }
 
-/** The shared board, as the signed-in account sees it. */
-export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
-  const me = await meIn(project);
+/** What to say while the computer sends its changes. */
+export const sendingText = ({ progress }: NonNullable<Project["shared"]>) =>
+  progress
+    ? `Sending cards and comments to the shared board: ${progress.done} of ${progress.total}`
+    : "Sending changes to the shared board…";
+
+/** What each relay has of a board: the board itself, who's on it, its cards and comments. */
+export function compareBoard(board: KanbanBoard): Promise<Copies> {
+  const pointers = [...new Set(board.team!.keys.map((key) => boardPointer(board, key)))];
+  // Only what counts on the board, so nobody else's events are passed on.
+  const authors = [
+    board.pubkey,
+    ...board.admins,
+    ...board.participants,
+    ...board.team!.computers.map((c) => c.pubkey),
+  ];
+  return teamRelays.compare([
+    { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
+    { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
+    { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+  ]);
+}
+
+/** The shared board of a project on the computer, to look at. */
+export async function boardOf(project: Pick<Project, "id">): Promise<KanbanBoard> {
   const { coordinate, key } = await karmRequest<{ coordinate: string; key: string }>("share/info", {
     projectId: project.id,
   });
   const board = await teamSdk.openTeam(coordinate, key);
   if (!board) throw new Error("The shared project can't be reached right now. Try again.");
+  return board;
+}
+
+/** The shared board, as the signed-in account sees it. */
+export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
+  const me = await meIn(project);
+  const board = await boardOf(project);
   return { board: await withKey(board, me), me };
 }
 

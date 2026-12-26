@@ -29,7 +29,14 @@ export interface Project {
   /** The account everything done in it from the computer is recorded as. */
   account?: Account;
   /** Shared with other people, and how keeping it in step is going. */
-  shared?: { coordinate: string; waiting: boolean; problem?: string; removed?: boolean };
+  shared?: {
+    coordinate: string;
+    waiting: boolean;
+    /** While a lot is being sent. */
+    progress?: { done: number; total: number };
+    problem?: string;
+    removed?: boolean;
+  };
   conversations: KeptConversation[];
   /** How many cards its board has in each column; missing if its Karm is too old for boards. */
   cards?: Record<ColumnId, number>;

@@ -35,6 +35,21 @@ export interface RelaysStatus {
   sent?: { accepted: string[]; asked: number };
 }
 
+/** What one relay has of something that should be on all of them. */
+export interface RelayCopy {
+  url: string;
+  /** What others have and it doesn't, newest first. Undefined if it couldn't be asked. */
+  missing?: Event[];
+  /** Why it couldn't be asked, or why it didn't take what it was sent. */
+  problem?: string;
+}
+
+export interface Copies {
+  /** Everything at least one relay has, in its newest version. */
+  events: Event[];
+  relays: RelayCopy[];
+}
+
 /** No relay could say. That isn't the same as there being nothing. */
 export class RelaysUnreachableError extends Error {
   constructor(readonly relays: string[]) {
@@ -70,6 +85,8 @@ const ANSWER_MS = 4000;
 /** How long our own changes are added to answers from relays that may not have them yet. */
 const OWN_MS = 60_000;
 const REST_MS = [5_000, 15_000, 60_000];
+/** When a relay says we're sending too fast. */
+const SLOWER_MS = [1_000, 2_000, 5_000];
 const RETRY_MS = [10_000, 60_000, 300_000];
 /** Trying these again gets the same answer. */
 const FINAL =
@@ -84,6 +101,20 @@ interface Link {
   /** Sends go one at a time, so a big board doesn't run into rate limits. */
   queue: Promise<unknown>;
 }
+
+/** It only takes recent events, so older ones needn't be tried. */
+const TOO_OLD = /created_at.*(past|old)|too old/i;
+/** Relays stop at a few hundred events. None we use stops below this many. */
+const MAYBE_MORE = 100;
+const PAGE = 500;
+
+/** Relays keep only the newest version of an event with an address. */
+const addressOf = (e: Event) =>
+  e.kind >= 30000 && e.kind < 40000
+    ? `${e.kind}:${e.pubkey}:${e.tags.find((t) => t[0] === "d")?.[1] ?? ""}`
+    : e.id;
+const isNewer = (a: Event, b: Event) =>
+  a.created_at > b.created_at || (a.created_at === b.created_at && a.id < b.id);
 
 const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e)) || "no reason given";
 const unique = (events: Event[]) => [...new Map(events.map((e) => [e.id, e])).values()];
@@ -158,6 +189,64 @@ export class SharedRelays implements NostrRuntimeContract {
     );
     for (const [i, answered] of tries.entries()) if (await answered) return relays[i];
     throw new RelaysUnreachableError(relays);
+  }
+
+  /** What each relay really has. Only relays are asked: no cache, and nothing of our own added. */
+  async compare(filters: Filter[]): Promise<Copies> {
+    this.wake();
+    const answers = await Promise.all(
+      this.options.relays.map(async (url) => {
+        try {
+          const found: Event[] = [];
+          for (const filter of filters) found.push(...(await this.askAll(url, filter)));
+          return { url, ids: new Set(found.map((e) => e.id)), found };
+        } catch (e) {
+          return { url, problem: reasonOf(e) };
+        }
+      }),
+    );
+    const newest = new Map<string, Event>();
+    for (const event of answers.flatMap((a) => a.found ?? [])) {
+      const other = newest.get(addressOf(event));
+      if (!other || isNewer(event, other)) newest.set(addressOf(event), event);
+    }
+    const events = [...newest.values()].sort((a, b) => b.created_at - a.created_at);
+    return {
+      events,
+      relays: answers.map(({ url, ids, problem }) =>
+        ids ? { url, missing: events.filter((e) => !ids.has(e.id)) } : { url, problem },
+      ),
+    };
+  }
+
+  /**
+   * Send each relay what it's missing. They're already signed, so anyone who has
+   * them can. Returns why a relay didn't take everything; `compare` again says
+   * what it has now.
+   */
+  async resend(
+    { relays }: Copies,
+    onProgress: (done: number, total: number) => void = () => {},
+  ): Promise<Map<string, string>> {
+    const problems = new Map<string, string>();
+    const total = relays.reduce((n, r) => n + (r.missing?.length ?? 0), 0);
+    let done = 0;
+    onProgress(0, total);
+    await Promise.all(
+      relays.map(async ({ url, missing = [] }) => {
+        for (const [i, event] of missing.entries()) {
+          const problem = await this.sendPatiently(url, event);
+          if (problem) problems.set(url, problem);
+          // The rest would get the same answer: they're older, or it's gone.
+          if (problem && (TOO_OLD.test(problem) || !FINAL.test(problem))) {
+            onProgress((done += missing.length - i), total);
+            return;
+          }
+          onProgress(++done, total);
+        }
+      }),
+    );
+    return problems;
   }
 
   async querySync(relays: string[], filter: Filter, timeoutMs = ANSWER_MS): Promise<Event[]> {
@@ -364,6 +453,40 @@ export class SharedRelays implements NostrRuntimeContract {
           finish(/closed by us/.test(reason) ? SILENT : reason || "closed the connection"),
       });
     });
+  }
+
+  /** Everything matching, however much: a relay gives its newest few hundred at a time. */
+  private async askAll(url: string, filter: Filter): Promise<Event[]> {
+    const all = new Map<string, Event>();
+    let until: number | undefined;
+    for (;;) {
+      const page = await this.ask(
+        url,
+        { ...filter, limit: PAGE, ...(until === undefined ? {} : { until }) },
+        ANSWER_MS,
+      );
+      const before = all.size;
+      for (const event of page) all.set(event.id, event);
+      if (all.size === before || page.length < MAYBE_MORE) return [...all.values()];
+      until = Math.min(...page.map((e) => e.created_at));
+    }
+  }
+
+  /** Slows down when a relay asks for it. Returns why it didn't take it, if so. */
+  private async sendPatiently(url: string, event: Event): Promise<string | undefined> {
+    for (const wait of [...SLOWER_MS, undefined]) {
+      try {
+        await this.send(url, event);
+        return undefined;
+      } catch (e) {
+        const reason = reasonOf(e);
+        // It has it, or something newer: that's what we wanted.
+        if (/^(duplicate|replaced)/i.test(reason)) return undefined;
+        if (wait === undefined || this.stopped || !/rate.?limit|slow down/i.test(reason))
+          return reason;
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
   }
 
   private send(url: string, event: Event): Promise<void> {

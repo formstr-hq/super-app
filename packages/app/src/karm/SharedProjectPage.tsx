@@ -52,7 +52,7 @@ export function SharedProjectPage() {
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
             Agents, docs and conversations are on your computer. Connect to it to use them.
           </Typography>
-          <SyncLine current={current} saving={saving} problem={problem} />
+          <SyncLine current={current} saving={saving} problem={problem} board={opened.board} />
           <Problem text={failedMove} />
           <ProjectBoard
             projectId={id}

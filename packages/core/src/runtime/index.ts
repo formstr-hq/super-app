@@ -11,6 +11,8 @@ export {
   NotSentError,
   hostOf,
   type EventCache,
+  type Copies,
+  type RelayCopy,
   type RelayState,
   type RelaysStatus,
   type SharedRelaysOptions,

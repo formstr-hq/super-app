@@ -469,7 +469,11 @@ and without the list of who's on the board every card signed by a computer looks
 - The board itself names one relay (the SDK has room for one). Only that one can say there's nobody on the board.
 - **Cached** in the account's local relay (`lib/localRelay/cache.ts`), so a board shows at once. That copy is never
   written from: its key may be one that people who were removed still have.
-- **Saved** means one relay has it. The rest are sent on the side. `SyncLine` says which relays have it.
+- **Saved** means one relay has it. The rest are sent on the side.
+- **Details** (`RelayCopies`, on a shared project's page with or without a computer) asks every relay what it really has
+  of the board, without the cache, and can send each one what it's missing (`SharedRelays.compare` and `resend`).
+- **Progress**: while a computer sends five changes or more, `shared.progress` counts them, at most once a second. Cards
+  go before comments.
 
 ## 4. Plan
 

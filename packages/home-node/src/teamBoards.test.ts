@@ -163,6 +163,35 @@ describe("a shared project", () => {
     }
   }, 20_000);
 
+  it("sends the cards before the comments, and says how far it is", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const account = { pubkey: a.pubkey, name: "Asha" };
+    for (let i = 0; i < 4; i++) {
+      const card = a.boards.add(a.id, { title: `Card ${i}` });
+      a.boards.comment(a.id, card.id, "person", "Asha", "Hello", account);
+    }
+    a.team.stop();
+    const said: unknown[] = [];
+    a.team = new TeamBoards({
+      dir: join(a.dir, "shared"),
+      projects: a.projects,
+      boards: a.boards,
+      relays: [relay.url],
+      changed: () => said.push(a.team.status(a.id)!.progress),
+    });
+    open.push(a.team);
+    await shared(a, b);
+    expect(said[0]).toEqual({ done: 0, total: 8 });
+    expect(a.team.status(a.id)).toMatchObject({ waiting: false });
+    expect(a.team.status(a.id)!.progress).toBeUndefined();
+    const kinds = [...relay.events.values()].map((e) => e.kind).filter((k) => k > 32301);
+    expect(kinds.filter((k) => k === 32302 || k === 32304)).toEqual([
+      ...Array(4).fill(32302),
+      ...Array(4).fill(32304),
+    ]);
+    expect(cards(b).map((c) => c.comments.length)).toEqual([1, 1, 1, 1]);
+  });
+
   it("stops for someone who was removed, and keeps their board as it was", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     a.boards.add(a.id, { title: "Plan" });
