@@ -1,4 +1,5 @@
 /** Pieces the project's pages are made of. */
+import { NotSentError } from "@formstr/core";
 import { Box, Button, TextField, Typography } from "@mui/material";
 import { useState, type ReactNode } from "react";
 
@@ -8,9 +9,19 @@ import { Markdown } from "./Markdown";
 
 export const message = (e: unknown) => (e as Error)?.message || "That didn't work. Try again.";
 
+/** What relays said matters ("too large"); that they couldn't be reached is enough by itself. */
+function refusal({ reasons }: NotSentError): string {
+  const said = reasons.filter((r) => !/clos|connect|answer|timed out/i.test(r));
+  return `Not saved. ${said.length ? `The relays refused it (${said.join("; ")}).` : "No relay could be reached."} Try again.`;
+}
+
 /** Why something you typed wasn't saved. (It's still in its box.) */
 export const notSaved = (e: unknown) =>
-  e instanceof ConnectionLost ? `Not saved. ${e.message} Try again.` : message(e);
+  e instanceof ConnectionLost
+    ? `Not saved. ${e.message} Try again.`
+    : e instanceof NotSentError
+      ? refusal(e)
+      : message(e);
 
 export function Section({
   title,

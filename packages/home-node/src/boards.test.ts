@@ -29,6 +29,15 @@ describe("BoardStore", () => {
     expect(again.counts("p")).toEqual({ todo: 1, doing: 2, review: 0, done: 0 });
   });
 
+  it("adds a card once, however often a device tries", () => {
+    const b = new BoardStore(scratch());
+    const id = "0b8f7a52-3a44-4c7c-9a35-0d2f3f1d7c11";
+    b.add("p", { id, title: "x" });
+    expect(b.add("p", { id, title: "x" }).id).toBe(id);
+    expect(b.get("p").cards).toHaveLength(1);
+    expect(b.add("p", { id: "../x", title: "y" }).id).not.toBe("../x");
+  });
+
   it("checks what it's given", () => {
     const b = new BoardStore(scratch());
     expect(() => b.add("p", { title: " " })).toThrow(/title/);

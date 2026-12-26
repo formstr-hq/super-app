@@ -8,6 +8,7 @@
  * signature, never from the text.
  */
 import {
+  computeRank,
   personOf,
   type KanbanBoard,
   type KanbanCard,
@@ -110,15 +111,27 @@ export interface SharedBoard {
   board: KanbanBoard;
   /** As the SDK has them, to change them. */
   raw: KanbanCard[];
+  comments: KanbanComment[];
   cards: ProjectCard[];
 }
 
-export async function fetchShared(board: KanbanBoard): Promise<SharedBoard> {
-  const [raw, comments] = await Promise.all([
-    teamSdk.fetchCards(board),
-    teamSdk.fetchComments(board),
-  ]);
-  return { board, raw, cards: readCards(board, raw, comments) };
+/** Something just saved. */
+export interface Change {
+  card?: KanbanCard;
+  comment?: KanbanComment;
+}
+
+/** The board with a change already on it, without asking the relays again. */
+export function withChange({ board, ...before }: SharedBoard, change: Change): SharedBoard {
+  const { card, comment } = change;
+  const raw = card ? [...before.raw.filter((c) => c.id !== card.id), card] : before.raw;
+  const comments = comment ? [...before.comments, comment] : before.comments;
+  return { board, raw, comments, cards: readCards(board, raw, comments) };
+}
+
+export async function fetchShared(board: KanbanBoard, sdk = teamSdk): Promise<SharedBoard> {
+  const [raw, comments] = await Promise.all([sdk.fetchCards(board), sdk.fetchComments(board)]);
+  return { board, raw, comments, cards: readCards(board, raw, comments) };
 }
 
 // What a computer keeps (home-node/src/boards.ts). It would cut off anything longer.
@@ -131,43 +144,59 @@ function text(value: string, field: keyof typeof MAX): string {
   return v;
 }
 
-/** Changes to a shared board, signed by the person `me`. `changed` runs after each one. */
+/**
+ * Changes to a shared board, signed by the person `me`. Each is done once a relay
+ * has it; `changed` gets what was saved, so nobody waits for a new read.
+ *
+ * `current` has to be the board as the relays have it, not a saved copy: that may
+ * have an old key, which people who were removed can read.
+ */
 export function sharedWrites(
-  { board, raw }: SharedBoard,
+  current: () => Promise<SharedBoard>,
   me: string,
-  changed: () => Promise<void>,
+  changed: (change: Change) => void,
 ): CardWrites & { move: (cardId: string, column: ColumnId, index?: number) => Promise<void> } {
   const called = profileName(me);
   const myName = called && called !== formatNpub(me) ? called : "";
   const signed = ["karm-name", myName];
-  const find = (id: string) => {
+  const find = ({ raw }: SharedBoard, id: string) => {
     const card = raw.find((c) => c.id === id && !c.binned);
     if (!card) throw new Error("That card is no longer on the board.");
     return card;
   };
   const change = async (id: string, draft: Parameters<typeof teamSdk.updateCard>[2]) => {
-    await teamSdk.updateCard(board, find(id), {
+    const now = await current();
+    const card = await teamSdk.updateCard(now.board, find(now, id), {
       ...draft,
       extraTags: [...(draft.extraTags ?? []), signed],
     });
-    await changed();
+    changed({ card });
   };
-  const linkTags = (id: string) =>
-    find(id).rawTags.filter((t) => t[0] === "karm-link" && t.length > 1);
+  const linkTags = async (id: string) =>
+    find(await current(), id).rawTags.filter((t) => t[0] === "karm-link" && t.length > 1);
   // The bare one says "none left" when there are no others.
   const setLinks = (id: string, links: string[][]) =>
     change(id, { extraTags: [["karm-link"], ...links] });
 
   return {
     away: true,
-    async addCard(_, { title, description = "", column = "todo" }) {
-      await teamSdk.createCard(board, {
-        title: text(title, "title"),
-        description: text(description, "description"),
+    async addCard(_, { id, title, description = "", column = "todo" }) {
+      const draft = { title: text(title, "title"), description: text(description, "description") };
+      const { board, raw } = await current();
+      // Said to have failed, but it got there.
+      if (raw.some((c) => c.id === id)) return;
+      const ranks = raw
+        .filter((c) => c.status === column && !c.binned)
+        .map((c) => c.rank)
+        .sort((a, b) => a - b);
+      const card = await teamSdk.createCard(board, {
+        ...draft,
+        id,
         status: column,
+        rank: computeRank(ranks, ranks.length),
         extraTags: [["karm-created", new Date().toISOString()], signed],
       });
-      await changed();
+      changed({ card });
     },
     // The empty names say a person wrote it, not an agent.
     updateCard: async (_, id, { title, description }) =>
@@ -180,18 +209,20 @@ export function sharedWrites(
         ],
       }),
     async commentOnCard(_, id, said) {
+      const content = text(said, "comment");
+      const now = await current();
       const at = new Date().toISOString();
-      await teamSdk.createComment(board, find(id).id, {
-        content: text(said, "comment"),
+      const comment = await teamSdk.createComment(now.board, find(now, id).id, {
+        content,
         extraTags: [["karm-by", "person", myName, myName, at]],
       });
-      await changed();
+      changed({ comment });
     },
     async linkToCard(_, id, address, title = "") {
       const target = text(address, "target");
       if (!/^https?:\/\//i.test(target) || !URL.canParse(target))
         throw new Error("That isn't a web address. It starts with https://");
-      const links = linkTags(id);
+      const links = await linkTags(id);
       if (links.some((t) => t[2] === "web" && t[3] === target)) return;
       if (links.length >= MAX_LINKS) throw new Error("This card has too many links.");
       const name = title.trim().slice(0, MAX.title);
@@ -203,18 +234,19 @@ export function sharedWrites(
     unlinkFromCard: async (_, id, linkId) =>
       setLinks(
         id,
-        linkTags(id).filter((t) => t[1] !== linkId),
+        (await linkTags(id)).filter((t) => t[1] !== linkId),
       ),
     async deleteCard(_, id) {
-      await teamSdk.binCard(board, find(id));
-      await changed();
+      const now = await current();
+      changed({ card: await teamSdk.binCard(now.board, find(now, id)) });
     },
     async move(id, column, index) {
-      find(id);
-      const live = raw.filter((c) => !c.binned);
+      const now = await current();
+      find(now, id);
+      const live = now.raw.filter((c) => !c.binned);
       const last = live.filter((c) => c.status === column && c.id !== id).length;
-      await teamSdk.moveCard(board, live, id, column, index ?? last);
-      await changed();
+      const card = await teamSdk.moveCard(now.board, live, id, column, index ?? last);
+      changed({ card });
     },
   };
 }

@@ -18,7 +18,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { mainRelays, SharedRelays } from "@formstr/core";
 import {
+  KANBAN_KINDS,
   KanbanSDK,
   LocalSigner,
   viewKeyFromNsec,
@@ -67,11 +69,14 @@ interface State {
 interface Running {
   board?: KanbanBoard;
   sdk: KanbanSDK;
+  relays: SharedRelays;
   watch?: SubscriptionHandle;
   timer?: NodeJS.Timeout;
   syncing?: Promise<void>;
   again: boolean;
   status: Omit<SharedStatus, "coordinate">;
+  /** The status devices were last told. */
+  told?: string;
 }
 
 const SOON_MS = 400;
@@ -96,9 +101,19 @@ export class TeamBoards {
       log?: (line: string) => void;
     },
   ) {
-    deps.boards.onChange = (projectId) => this.soon(projectId);
+    deps.boards.onChange = (projectId) => {
+      this.soon(projectId);
+      const run = this.running.get(projectId);
+      if (!run || run.status.removed) return;
+      run.status = { ...run.status, waiting: true };
+      this.tell(projectId, run);
+    };
     this.poll = setInterval(() => {
-      for (const p of deps.projects.list()) if (p.shared) void this.sync(p.id, true);
+      for (const p of deps.projects.list()) {
+        if (!p.shared) continue;
+        this.run(p.id).relays.wake();
+        void this.sync(p.id, true);
+      }
     }, POLL_MS);
     this.poll.unref();
     for (const p of deps.projects.list()) if (p.shared) this.soon(p.id);
@@ -129,6 +144,7 @@ export class TeamBoards {
         if (!project.shared) throw new Error("This project isn't shared.");
         return { ...this.status(project.id), key: project.shared.key };
       case "_karm/share/refresh":
+        this.run(project.id).relays.wake();
         await this.sync(project.id);
         return { ...this.status(project.id) };
       case "_karm/share/stop":
@@ -158,12 +174,20 @@ export class TeamBoards {
       throw new Error("This project is already shared.");
     if (!this.deps.projects.accountOf(projectId))
       throw new Error("Choose your account in this project first.");
-    const board = await this.sdk(projectId).openTeam(coordinate, key);
-    if (!board) throw new Error("The shared project can't be reached right now. Try again.");
-    const me = await this.signer(projectId).getPublicKey();
-    const mine = board.team!.computers.find((c) => c.pubkey === me);
-    if (mine?.person !== this.deps.projects.accountOf(projectId)!.pubkey)
-      throw new Error("This computer hasn't been added to the shared project yet. Try again.");
+    try {
+      const { sdk, relays } = this.run(projectId);
+      relays.wake();
+      const board = await sdk.openTeam(coordinate, key);
+      if (!board) throw new Error("The shared project can't be reached right now. Try again.");
+      const me = await this.signer(projectId).getPublicKey();
+      const mine = board.team!.computers.find((c) => c.pubkey === me);
+      if (mine?.person !== this.deps.projects.accountOf(projectId)!.pubkey)
+        throw new Error("This computer hasn't been added to the shared project yet. Try again.");
+    } catch (e) {
+      // Not shared after all: don't keep its connections.
+      if (!project.shared) this.close(projectId);
+      throw e;
+    }
     this.deps.projects.setShared(projectId, { coordinate, key });
     await this.sync(projectId);
     return { ...this.status(projectId) };
@@ -177,6 +201,13 @@ export class TeamBoards {
     run.timer = setTimeout(() => void this.sync(projectId), SOON_MS);
   }
 
+  private tell(projectId: string, run: Running): void {
+    const status = JSON.stringify(run.status);
+    if (status === run.told) return;
+    run.told = status;
+    this.deps.changed(projectId);
+  }
+
   /** Bring both sides together. One at a time per project; asked again meanwhile, once more after. */
   private async sync(projectId: string, rewatch = false): Promise<void> {
     const run = this.run(projectId);
@@ -184,7 +215,6 @@ export class TeamBoards {
       run.again = true;
       return run.syncing;
     }
-    const before = JSON.stringify(run.status);
     run.syncing = this.syncOnce(projectId, run, rewatch)
       .catch((e: Error) => {
         run.status = { ...run.status, waiting: this.unsent(projectId), problem: e.message };
@@ -192,7 +222,7 @@ export class TeamBoards {
       })
       .finally(() => {
         run.syncing = undefined;
-        if (JSON.stringify(run.status) !== before) this.deps.changed(projectId);
+        this.tell(projectId, run);
         if (run.again) {
           run.again = false;
           this.soon(projectId);
@@ -358,17 +388,17 @@ export class TeamBoards {
   private run(projectId: string): Running {
     let run = this.running.get(projectId);
     if (!run) {
-      run = { sdk: this.sdk(projectId), again: false, status: { waiting: true } };
+      const { relays: urls } = this.deps;
+      const relays = new SharedRelays({
+        relays: urls,
+        copied: [KANBAN_KINDS.teamChange],
+        main: mainRelays(urls),
+      });
+      const sdk = new KanbanSDK({ signer: this.signer(projectId), runtime: relays, relays: urls });
+      run = { sdk, relays, again: false, status: { waiting: true } };
       this.running.set(projectId, run);
     }
     return run;
-  }
-
-  private sdk(projectId: string): KanbanSDK {
-    return (
-      this.running.get(projectId)?.sdk ??
-      new KanbanSDK({ signer: this.signer(projectId), relays: this.deps.relays })
-    );
   }
 
   private close(projectId: string): void {
@@ -376,7 +406,7 @@ export class TeamBoards {
     if (!run) return;
     clearTimeout(run.timer);
     run.watch?.unsub();
-    run.sdk.dispose();
+    run.relays.dispose();
     this.running.delete(projectId);
   }
 

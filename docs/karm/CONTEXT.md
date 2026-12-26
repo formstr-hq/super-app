@@ -453,6 +453,24 @@ opening Karm, not a permanent connection. Session rules are in `transport/DESIGN
 - **Tests**: `app/test/` runs the app's store against a real relay, transport and hub with a pretend agent.
 - **Known limit**: with the relays fine but the computer suddenly gone, an open conversation takes up to 45 s to say so.
 
+### Shared boards when relays are in trouble (branch `fix/karm-shared-boards`, 26 Dec)
+
+A shared board opened with no cards: `relay.formstr.app` answered 429, the SDK took that for "nothing there",
+and without the list of who's on the board every card signed by a computer looks like a stranger's.
+
+- **`SharedRelays`** (`core/src/runtime`) does the networking for shared boards, in the app and the home node: one
+  connection per relay, and a relay that refuses or stays silent is never taken for an empty one. It's skipped until it
+  answers again.
+- **Who's on a board** (kind 2307) is kept on `relay.formstr.app` and `relay.primal.net`, for new and existing boards:
+  both are always read, and a change is saved once one has it. Every read gives each relay what it's missing. The
+  other relays get copies too, read only while one of those two doesn't answer.
+- `relay.formstr.app` refuses anything signed over an hour ago, so it can't be given older changes it missed. The other
+  relays take them.
+- The board itself names one relay (the SDK has room for one). Only that one can say there's nobody on the board.
+- **Cached** in the account's local relay (`lib/localRelay/cache.ts`), so a board shows at once. That copy is never
+  written from: its key may be one that people who were removed still have.
+- **Saved** means one relay has it. The rest are sent on the side. `SyncLine` says which relays have it.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses

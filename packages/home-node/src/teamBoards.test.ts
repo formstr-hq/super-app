@@ -281,3 +281,45 @@ describe("withRanks", () => {
     expect(withRanks([card("a"), card("b"), card("c")]).map((c) => c.rank)).toEqual([10, 20, 30]);
   });
 });
+
+describe("when relays are in trouble", () => {
+  it("copies who's on the project to the other relays, so its cards don't become strangers'", async () => {
+    const other = await testRelay();
+    open.push({ stop: () => void other.stop() });
+    const main = relay.url;
+    const signer = new LocalSigner();
+    const pubkey = await signer.getPublicKey();
+    const app = new KanbanSDK({ signer, relays: [main, other.url] });
+    open.push({ stop: () => app.dispose() });
+    const dir = mkdtempSync(join(tmpdir(), "karm-shared-"));
+    const projects = new ProjectStore(join(dir, "projects.json"), () => [pubkey]);
+    const boards = new BoardStore(join(dir, "boards"));
+    const { id } = projects.save({ name: "Karm", account: { pubkey, name: "Asha" } });
+    const said: boolean[] = [];
+    const team = new TeamBoards({
+      dir: join(dir, "shared"),
+      projects,
+      boards,
+      relays: [main, other.url],
+      changed: () => said.push(team.status(id)!.waiting),
+    });
+    open.push(team);
+    const p = { app, id, boards, team } as unknown as Person;
+    boards.add(id, { title: "Plan" });
+    const columns = [{ id: "todo", name: "To do", order: 0 }];
+    await join_(p, await app.createTeamBoard({ title: "Karm", columns }));
+    await until(() => [...other.events.values()].some((e) => e.kind === 2307));
+
+    // Devices hear that a change is on its way, and when it's there.
+    said.length = 0;
+    boards.add(id, { title: "Second" });
+    expect(said).toEqual([true]);
+    await until(() => said.at(-1) === false);
+
+    await relay.stop();
+    boards.add(id, { title: "Third" });
+    await until(() => [...other.events.values()].filter((e) => e.kind === 32302).length === 3);
+    await until(() => team.status(id)!.waiting === false);
+    expect(team.status(id)!.problem).toBeUndefined();
+  }, 20_000);
+});

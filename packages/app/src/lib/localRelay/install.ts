@@ -3,6 +3,7 @@ import type { DataLayer } from "@formstr/local-relay";
 
 import { setRelayHealthReader } from "../relayHealth";
 
+import { setCacheStore } from "./cache";
 import { LocalRelayRuntime } from "./LocalRelayRuntime";
 import { WarmupRegistry, setCurrentWarmup } from "./warmup";
 
@@ -56,6 +57,7 @@ export function installRuntime(dataLayer: DataLayer, pubkey: string): () => void
     isWarm: (filter) => warmup.covers(filter),
   });
   setNostrRuntime(runtime);
+  setCacheStore(dataLayer);
 
   // The header's relay indicator reads whichever backend owns the sockets. Under
   // the local relay that is the worker, and the SimplePool it would otherwise
@@ -81,6 +83,7 @@ export function installRuntime(dataLayer: DataLayer, pubkey: string): () => void
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
     setCurrentWarmup(null);
+    setCacheStore(null);
     setRelayHealthReader(null);
     warmup.stop();
     runtime.dispose();

@@ -124,12 +124,14 @@ function NewCardDialog({
   const { addCard, away } = useContext(CardWritesContext);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [id] = useState(() => crypto.randomUUID());
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const save = async () => {
     setSaving(true);
+    setProblem(null);
     try {
-      await addCard(projectId, { title, description, column });
+      await addCard(projectId, { id, title, description, column });
       onClose();
     } catch (e) {
       setProblem(notSaved(e));
@@ -169,7 +171,7 @@ function NewCardDialog({
             Cancel
           </Button>
           <Button type="submit" variant="contained" disabled={!title.trim() || saving}>
-            Add card
+            {saving ? "Adding…" : "Add card"}
           </Button>
         </DialogActions>
       </form>

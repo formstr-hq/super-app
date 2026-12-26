@@ -77,7 +77,8 @@ const board =
 
 export const addCard = (
   projectId: string,
-  card: { title: string; description?: string; column?: ColumnId },
+  /** With an `id`, trying again never adds it twice. */
+  card: { id?: string; title: string; description?: string; column?: ColumnId },
 ) => board("add")(projectId, card);
 export const updateCard = (
   projectId: string,
@@ -179,19 +180,24 @@ export function useReviewerAsking(card: ProjectCard): boolean {
   );
 }
 
+/** Boards seen since the app started, to show while they're fetched again. */
+const seen = new Map<string, ProjectCard[]>();
+
 /** The board of a project, kept up to date. */
 export function useBoard(projectId: string) {
   const changes = useAgentStore((s) => s.boardChanges[projectId] ?? 0);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
-  const [cards, setCards] = useState<ProjectCard[] | null>(null);
+  const [cards, setCards] = useState<ProjectCard[] | null>(() => seen.get(projectId) ?? null);
   const [problem, setProblem] = useState<string | null>(null);
 
+  useEffect(() => setCards(seen.get(projectId) ?? null), [projectId]);
   useEffect(() => {
     if (!connected) return;
     let current = true;
     karmRequest<{ cards: ProjectCard[] }>("board/get", { projectId }).then(
       (res) => {
         if (!current) return;
+        seen.set(projectId, res.cards);
         setCards(res.cards);
         setProblem(null);
       },
@@ -212,6 +218,7 @@ export function useBoard(projectId: string) {
       } catch (e) {
         setCards(before);
         setProblem((e as Error).message);
+        throw e;
       }
     },
     [cards, projectId],
