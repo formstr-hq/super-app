@@ -46,3 +46,14 @@ export type {
   DeviceAccessRequest,
   DeviceAccessResult,
 } from "./pairing";
+export {
+  RUN_KIND,
+  RUN_VALID_SECONDS,
+  askComputer,
+  isRunEventFor,
+  isRunRequestCurrent,
+  openRunRequest,
+  sealRunAnswer,
+  sealRunRequest,
+} from "./runRequests";
+export type { RunAgent, RunAnswer, RunAsk, RunModel, RunRequest } from "./runRequests";

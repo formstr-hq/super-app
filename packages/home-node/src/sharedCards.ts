@@ -24,7 +24,7 @@ export interface SharedFields {
   description: string;
   place: { column: Card["column"]; rank: number };
   links: CardLink[];
-  agent: { id: string; for?: Account } | null;
+  agent: { id: string; for?: Account; name?: string; model?: string } | null;
   review: { agent: string; account?: Account } | null;
 }
 export type Field = keyof SharedFields;
@@ -95,7 +95,12 @@ export function fieldsOf(card: Card): SharedFields {
       ...(l.account ? { account: plain(l.account) } : {}),
     })),
     agent: card.agent
-      ? { id: card.agent, ...(card.runFor ? { for: plain(card.runFor) } : {}) }
+      ? {
+          id: card.agent,
+          ...(card.runFor ? { for: plain(card.runFor) } : {}),
+          ...(card.agentName ? { name: card.agentName } : {}),
+          ...(card.model ? { model: card.model } : {}),
+        }
       : null,
     review: card.review
       ? {
@@ -144,7 +149,13 @@ export function draftOf(fields: SharedFields, only: Field[], card: Card, me: Acc
     } else if (field === "agent") {
       extraTags.push(
         fields.agent
-          ? ["karm-agent", fields.agent.id, ...accountTags(fields.agent.for)]
+          ? [
+              "karm-agent",
+              fields.agent.id,
+              ...accountTags(fields.agent.for),
+              fields.agent.name ?? "",
+              fields.agent.model ?? "",
+            ]
           : ["karm-agent"],
       );
     } else {
@@ -247,6 +258,7 @@ export function readRemote(
     const review = tag("karm-review");
     const agentName = cleanName(tag("karm-author")?.[1]);
     const runFor = agent && mentioned(agent[2], agent[3]).account;
+    const [called, model] = [cleanName(agent?.[4]), cleanName(agent?.[5])];
     return {
       id: card.id,
       removed: card.binned,
@@ -255,7 +267,14 @@ export function readRemote(
         description: cut(card.description, MAX.description),
         place: { column: isColumn(card.status) ? card.status : "todo", rank: card.rank },
         links,
-        agent: agent?.[1] ? { id: cut(agent[1], 100), ...(runFor ? { for: runFor } : {}) } : null,
+        agent: agent?.[1]
+          ? {
+              id: cut(agent[1], 100),
+              ...(runFor ? { for: runFor } : {}),
+              ...(called ? { name: called } : {}),
+              ...(model ? { model } : {}),
+            }
+          : null,
         review: review?.[1]
           ? { agent: cut(review[1], 100), ...mentioned(review[2], review[3]) }
           : null,
@@ -339,8 +358,10 @@ function merge(card: Card, started: Card, r: RemoteCard, me: Account): Card {
       delete next.sessionId;
     next.agent = r.fields.agent?.id;
     next.runFor = r.fields.agent?.for;
-    if (!next.agent) delete next.agent;
-    if (!next.runFor) delete next.runFor;
+    next.agentName = r.fields.agent?.name;
+    next.model = r.fields.agent?.model;
+    for (const key of ["agent", "runFor", "agentName", "model"] as const)
+      if (!next[key]) delete next[key];
   }
   if (take("review") && mark()) {
     if (!r.fields.review) delete next.review;

@@ -35,7 +35,14 @@ export interface Said {
 
 /** What card work needs from the hub. */
 export interface Conversations {
-  start(agentId: string | undefined, cwd: string | undefined, projectId: string): Promise<Started>;
+  start(
+    agentId: string | undefined,
+    cwd: string | undefined,
+    projectId: string,
+    model?: string,
+  ): Promise<Started>;
+  /** Stop what a conversation is doing, whatever it takes. */
+  stop(sessionId: string): void;
   /** Make sure a conversation is open in its agent. */
   open(sessionId: string, agentId: string | undefined, cwd: string | undefined): Promise<void>;
   /** Send a message without waiting for the answer; `turnEnded` hears about that. */
@@ -50,6 +57,19 @@ export interface Conversations {
 export interface Started {
   sessionId: string;
   agent: string;
+  /** The model it works with, by name, if it says. */
+  model?: string;
+}
+
+/** A card given to an agent here by a teammate who may (teamRuns.ts). */
+export interface AskedRun {
+  agent: string;
+  model?: string;
+  by: Account;
+  /** Still so, right now? */
+  allowed: () => boolean;
+  began: (card: Card) => void;
+  ended: (how: string) => void;
 }
 
 /** How an agent's turn ended, and what it said last. */
@@ -68,6 +88,8 @@ export class CardWork {
   private readonly before = new Map<string, string | undefined>();
   /** Review comments on their way to an agent; sent once its turn succeeds. */
   private readonly passing = new Map<string, { cardId: string; comments: string[] }>();
+  /** Conversations working for a teammate right now. */
+  private readonly asked = new Map<string, AskedRun & { cardId: string; waited?: boolean }>();
 
   constructor(
     private readonly projects: ProjectStore,
@@ -116,7 +138,14 @@ export class CardWork {
         this.boards.removeCard(id, cardId);
         return changed();
       case "_karm/board/give":
-        return { card: await this.give(project, cardId, params.agent as string | undefined) };
+        return {
+          card: await this.give(
+            project,
+            cardId,
+            params.agent as string | undefined,
+            typeof params.model === "string" && params.model ? params.model : undefined,
+          ),
+        };
       case "_karm/board/reply":
         return { card: await this.reply(project, cardId, params.text) };
       case "_karm/board/review":
@@ -169,7 +198,8 @@ export class CardWork {
     const reviewing = (id: unknown) =>
       !!sessionId && !!this.boards.card(projectId, id).reviewedIn?.includes(sessionId);
     return {
-      account,
+      // Whose words it reads as its task, rather than whose board changes it makes.
+      account: () => (sessionId && this.asked.get(sessionId)?.by) || account(),
       cards: () => this.boards.get(projectId).cards,
       card: (id) => this.boards.card(projectId, id),
       add: (title, description) =>
@@ -238,6 +268,17 @@ export class CardWork {
   turnEnded(sessionId: string, end: TurnEnd): void {
     const passing = this.passing.get(sessionId);
     this.passing.delete(sessionId);
+    const asked = this.asked.get(sessionId);
+    this.asked.delete(sessionId);
+    asked?.ended(
+      end.error
+        ? `Stopped: ${end.error.message}`
+        : end.stopReason === "cancelled"
+          ? "Stopped"
+          : end.stopReason && end.stopReason !== "end_turn"
+            ? "Stopped early"
+            : "Finished",
+    );
     const projectId = this.projectOf(sessionId);
     if (!projectId) return;
     const taken = !end.error && end.stopReason !== "cancelled" && end.stopReason !== "refusal";
@@ -375,21 +416,85 @@ export class CardWork {
     });
   }
 
-  private async give(project: Project, cardId: unknown, agentId?: string): Promise<Card> {
+  /** Throws if an agent can't be started on a card now. */
+  checkFree(projectId: string, cardId: string): void {
+    const card = this.boards.card(projectId, cardId);
+    if (card.column === "done") throw new Error("This card is done.");
+    if (this.working(card)) throw new Error("An agent is already working on this card.");
+  }
+
+  /** Give a card to an agent for a teammate, and say on the card who asked for what. */
+  async giveFor(projectId: string, cardId: string, asked: AskedRun): Promise<void> {
+    const project = this.projects.find(projectId);
+    try {
+      await this.give(project, cardId, asked.agent, asked.model, asked);
+    } catch (e) {
+      // Nothing about it once they may not know.
+      if (asked.allowed()) {
+        const me = this.projects.accountOf(projectId);
+        const what = `${this.talk.agentName(asked.agent)} couldn't start for ${accountName(asked.by, me)}`;
+        this.note(projectId, cardId, `${what}: ${(e as Error).message}`.slice(0, 1000), me);
+        this.talk.boardChanged(projectId);
+      }
+      throw e;
+    }
+  }
+
+  /** Someone may no longer run agents here: stop theirs. */
+  stopRunsOf(pubkey: string): void {
+    for (const [sessionId, run] of [...this.asked])
+      if (run.by.pubkey === pubkey) this.talk.stop(sessionId);
+  }
+
+  /** An agent asks a question. Only the people at its computer can answer it, so say so. */
+  waiting(sessionId: string): void {
+    const run = this.asked.get(sessionId);
+    const projectId = this.projectOf(sessionId);
+    if (!run || run.waited || !projectId) return;
+    run.waited = true;
+    const me = this.accountIn(projectId, sessionId);
+    const who = me ? accountName(me, me) : "Someone at its computer";
+    const text = `${this.talk.agentName(run.agent)} has a question before it goes on. ${who} has to answer it.`;
+    this.note(projectId, run.cardId, text, me);
+    this.talk.boardChanged(projectId);
+  }
+
+  private async give(
+    project: Project,
+    cardId: unknown,
+    agentId?: string,
+    model?: string,
+    asked?: AskedRun,
+  ): Promise<Card> {
     const card = this.boards.card(project.id, cardId);
     if (this.working(card)) throw new Error("An agent is already working on this card.");
     this.starting.add(card.id);
     try {
-      const { sessionId, agent } = await this.inTime(
-        this.talk.start(agentId, project.folder, project.id),
-      );
+      const {
+        sessionId,
+        agent,
+        model: working,
+      } = await this.inTime(this.talk.start(agentId, project.folder, project.id, model));
+      // Starting takes a while, and access can be withdrawn meanwhile.
+      if (asked && !asked.allowed()) throw new Error("They can no longer run agents here.");
       const me = this.accountIn(project.id, sessionId);
-      this.boards.assign(project.id, card.id, agent, sessionId, me);
+      const agentName = this.talk.agentName(agent);
+      this.boards.assign(project.id, card.id, agent, sessionId, me, { agentName, model: working });
+      if (asked) {
+        const whose = me ? `${accountName(me, me)}'s ` : "";
+        const what = `${whose}${agentName}${working ? ` (${working})` : ""}`;
+        this.note(project.id, card.id, `${accountName(asked.by, me)} gave this to ${what}.`, me);
+      }
       const next = this.boards.move(project.id, card.id, "doing");
       this.pass(next, sessionId);
+      if (asked) {
+        asked.began(next);
+        this.asked.set(sessionId, { ...asked, cardId: next.id });
+      }
+      const reader = asked?.by ?? me;
       this.send(next, sessionId, [
-        { type: "text", text: cardMessage(next, me) },
-        { type: "text", text: cardBriefing(project, next, me) },
+        { type: "text", text: cardMessage(next, reader) },
+        { type: "text", text: cardBriefing(project, next, reader) },
       ]);
       this.talk.boardChanged(project.id);
       return next;

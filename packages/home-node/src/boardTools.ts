@@ -149,6 +149,8 @@ export function isBoardTool(toolCall: { title?: string; kind?: string } | undefi
   );
 }
 
+export const TOOL_NAMES = TOOLS.map((t) => t.name);
+
 interface McpMessage {
   jsonrpc?: string;
   id?: string | number | null;

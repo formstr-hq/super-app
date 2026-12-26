@@ -34,7 +34,10 @@
  * share one id space on each agent's side. Agents never know there's more
  * than one device.
  */
+import type { RunAgent } from "@formstr/nostr-transport";
+
 import { AcceptedMessages } from "./acceptedMessages.js";
+import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
 import { CardWork, type Said, type Started } from "./cardWork.js";
@@ -176,6 +179,8 @@ export interface HubOptions {
   workFolder(): string;
   /** Close conversations nobody has looked at for this long. Default 15 min. */
   idleCloseMs?: number;
+  /** How long an agent told to stop gets before it's closed. Default 5 s. */
+  stopMs?: number;
   /** How long `session/list` waits for slow agents. Default 8 s. */
   listTimeoutMs?: number;
   /** Choices to apply to an agent's new conversations (e.g. its model). */
@@ -197,6 +202,8 @@ export interface HubOptions {
   mcpUrl?: string;
   /** The Pages tools, for projects that keep their docs on Formstr Pages. */
   pages?(): StdioServer;
+  /** The models agents offer. Default: remembered until Karm stops. */
+  models?: AgentModels;
   /** Messages the agents already have. Default: remembered until Karm stops. */
   accepted?: AcceptedMessages;
   log?: (line: string) => void;
@@ -212,6 +219,8 @@ const INITIALIZE = {
 /** An agent that stops this soon after starting, repeatedly, is left alone for a while. */
 const QUICK_EXIT_MS = 10_000;
 const REST_MS = 5 * 60_000;
+/** An agent told to stop gets this long before it's closed. */
+const STOP_MS = 5000;
 
 export class AgentHub {
   private readonly running = new Map<string, Running>();
@@ -226,17 +235,20 @@ export class AgentHub {
   private readonly tokens = new Map<string, string>();
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
-  private readonly cards: CardWork | null;
-  private readonly team?: TeamBoards;
+  readonly cards: CardWork | null;
+  readonly team?: TeamBoards;
+  private readonly models: AgentModels;
   private readonly accepted: AcceptedMessages;
   private seq = 0;
 
   constructor(private readonly opts: HubOptions) {
     this.accepted = opts.accepted ?? new AcceptedMessages();
+    this.models = opts.models ?? new AgentModels();
     this.cards =
       opts.projects && opts.boards
         ? new CardWork(opts.projects, opts.boards, {
-            start: (agent, cwd, projectId) => this.startFor(agent, cwd, projectId),
+            start: (agent, cwd, projectId, model) => this.startFor(agent, cwd, projectId, model),
+            stop: (sessionId) => this.stopWork(sessionId),
             open: (sessionId, agent, cwd) => this.openFor(sessionId, agent, cwd),
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
@@ -392,6 +404,16 @@ export class AgentHub {
     this.announce();
   }
 
+  /** The agents here with the models they're known to offer, to choose one for a card. */
+  agentChoices(): RunAgent[] {
+    return this.opts.agents().map((a, i) => ({
+      id: a.id,
+      name: a.name,
+      default: i === 0,
+      models: this.models.of(a.id),
+    }));
+  }
+
   private agentsInfo() {
     const all = this.opts.agents();
     return all.map((a, i) => ({
@@ -422,6 +444,12 @@ export class AgentHub {
     const method = msg.method!;
     if (method === "initialize") return this.initialize(client, msg.id!);
     if (method === "session/list") return this.list(client, msg.id!, msg.params);
+    if (method === "_karm/agents")
+      return client.device.send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { agents: this.agentChoices() },
+      });
     if (method.startsWith("_karm/projects/")) return this.projectRequest(client, msg);
     if (method.startsWith("_karm/board/") || method.startsWith("_karm/docs/"))
       return void (
@@ -624,6 +652,7 @@ export class AgentHub {
     agentId: string | undefined,
     folder: string | undefined,
     projectId: string,
+    model?: string,
   ): Promise<Started> {
     const { id, init } = await this.readyAgent(agentId);
     const cwd = folder ?? this.opts.workFolder();
@@ -634,10 +663,72 @@ export class AgentHub {
       if (tools.token) this.grants.delete(tools.token);
       throw new Error(answer.error?.message ?? "The agent couldn't start.");
     }
-    await this.applyDefaults(id, answer.result);
+    this.models.note(id, answer.result);
+    const setup = (await this.applyDefaults(id, answer.result)) as SessionSetup;
+    let working: string | undefined;
+    try {
+      working = await this.useModel(id, sessionId, setup, model);
+    } catch (e) {
+      if (tools.token) this.grants.delete(tools.token);
+      throw e;
+    }
     this.session(sessionId, id).cwd = cwd;
     this.belongsTo(projectId, sessionId, tools);
-    return { sessionId, agent: id };
+    return { sessionId, agent: id, model: working };
+  }
+
+  /**
+   * Have a conversation use a model, only this once: the agent's default stays.
+   * Returns its name. Never goes on with another model than the one asked for.
+   */
+  private async useModel(
+    agentId: string,
+    sessionId: string,
+    setup: SessionSetup,
+    model?: string,
+  ): Promise<string | undefined> {
+    const choice = modelChoice(setup);
+    const wanted = model ?? choice?.current;
+    const found = choice?.models.find((m) => m.id === wanted);
+    if (!model) return found?.name;
+    const name = this.spec(agentId)?.name ?? "The agent";
+    if (!choice || !found) throw new Error(`${name} doesn't offer that model now.`);
+    if (choice.current === model) return found.name;
+    const answer = choice.option
+      ? await this.ask(agentId, "session/set_config_option", {
+          sessionId,
+          configId: choice.option,
+          value: model,
+        })
+      : await this.ask(agentId, "session/set_model", { sessionId, modelId: model });
+    if (answer.error)
+      throw new Error(`${name} couldn't use ${found.name}: ${answer.error.message}`);
+    return found.name;
+  }
+
+  /** Stop a conversation's work. An agent that doesn't listen is closed. */
+  private stopWork(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    const run = s && this.running.get(s.agent);
+    if (!s?.busy || !run) return;
+    run.link.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+    // It may be waiting for one of these.
+    for (const [key, p] of this.permissions) {
+      if (p.sessionId !== sessionId) continue;
+      this.permissions.delete(key);
+      const result = { outcome: { outcome: "cancelled" } };
+      run.link.send({ jsonrpc: "2.0", id: p.agentId, result });
+      for (const [client, requestId] of p.sentTo)
+        client.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/permission_resolved",
+          params: { sessionId, requestId, toolCallId: p.params?.toolCall?.toolCallId },
+        });
+    }
+    this.announce();
+    setTimeout(() => {
+      if (this.sessions.get(sessionId) === s && s.busy) run.link.stop();
+    }, this.opts.stopMs ?? STOP_MS).unref?.();
   }
 
   /** Open a conversation in its agent, unless it is already. */
@@ -1028,6 +1119,7 @@ export class AgentHub {
     // A new conversation gets the agent's defaults (your last-picked model…)
     // before the device sees it.
     if (p.method === "session/new" && !msg.error && msg.result?.sessionId) {
+      this.models.note(agentId, msg.result);
       void this.applyDefaults(agentId, msg.result).then((result) =>
         this.finishResponse(agentId, p, { ...msg, result }),
       );
@@ -1177,6 +1269,7 @@ export class AgentHub {
     this.permissions.set(perm.key, perm);
     for (const c of this.clients.values())
       if (c.session === sessionId) this.showPermission(perm, c);
+    this.cards?.waiting(sessionId);
     this.announce();
   }
 

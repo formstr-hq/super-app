@@ -99,6 +99,11 @@ export function readCards(
         author,
         column: COLUMNS.find((x) => x.id === c.status)?.id ?? "todo",
         agent: worker?.[1] || undefined,
+        agentName: nameOf(worker?.[4]),
+        model: nameOf(worker?.[5]),
+        runFor: HEX.test(worker?.[2] ?? "")
+          ? { pubkey: worker![2], name: names.get(worker![2]) ?? nameOf(worker![3]) }
+          : undefined,
         links,
         comments: (said.get(c.id) ?? []).sort((a, b) => a.at.localeCompare(b.at)),
         createdAt: claimed(tagOf(c.rawTags, "karm-created")?.[1], c.firstCreatedAt ?? c.createdAt),

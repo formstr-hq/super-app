@@ -69,7 +69,10 @@ export interface Card {
   /** The agent it was given to, and the conversation it's working in. */
   agent?: string;
   sessionId?: string;
-  /** Who the agent works for on it: the account that gave it the card. */
+  /** The agent's name and model, for people whose computers don't have it. */
+  agentName?: string;
+  model?: string;
+  /** Whose agent it is: the project's account on the computer it runs on. */
   runFor?: Account;
   review?: CardReview;
   /** Every conversation that has reviewed it: what they write on it are findings. */
@@ -285,8 +288,9 @@ export class BoardStore {
     agent: string,
     sessionId: string,
     runFor?: Account,
+    { agentName, model }: Pick<Card, "agentName" | "model"> = {},
   ): Card {
-    return this.patch(projectId, cardId, { agent, sessionId, runFor });
+    return this.patch(projectId, cardId, { agent, sessionId, runFor, agentName, model });
   }
 
   /** The agent on a card now works for someone else. */

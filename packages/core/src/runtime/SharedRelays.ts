@@ -343,7 +343,8 @@ export class SharedRelays implements NostrRuntimeContract {
       );
     if (copied) for (const url of [...urls, ...extra]) this.copies.add(`${url} ${event.id}`);
     this.own.push({ event, at: Date.now() });
-    this.options.cache?.write([event]);
+    // Ephemeral ones are for whoever is there now.
+    if (event.kind < 20000 || event.kind >= 30000) this.options.cache?.write([event]);
   }
 
   /** Stays subscribed: a relay that drops out is subscribed to again when it's back. */

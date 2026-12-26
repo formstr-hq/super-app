@@ -21,10 +21,11 @@ import {
   type PairStatus,
 } from "./desktopNode";
 import { KarmAccount } from "./KarmAccount";
-import { signOwnerRequest } from "./ownerRequest";
 import { clearOwnerRemoved, markOwnerRemoved } from "./ownerRemoval";
+import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp, webPairLink } from "./platform";
 import { reachability } from "./relayStatus";
+import { RunAccess } from "./RunAccess";
 
 function Row({
   ok,
@@ -667,6 +668,8 @@ export function DevicesPage() {
           )}
         </Box>
       ))}
+
+      {status && <RunAccess />}
 
       <Dialog
         open={addDialogOpen}

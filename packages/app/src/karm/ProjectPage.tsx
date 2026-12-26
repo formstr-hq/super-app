@@ -440,6 +440,7 @@ export function ProjectPage() {
           project={project}
           card={card}
           onMove={(column) => board.move(card.id, column)}
+          board={project.shared && !project.shared.removed ? () => boardOf(project) : undefined}
           onOpenDoc={(path) => go({ tab: "docs", doc: path })}
           onClose={() => go({ tab: "board" })}
         />
