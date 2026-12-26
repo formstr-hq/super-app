@@ -18,8 +18,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import { mainRelays, SharedRelays } from "@formstr/core";
+import { isFinal, mainRelays, SharedRelays, type RelayCopy } from "@formstr/core";
 import {
+  boardPointer,
   KANBAN_KINDS,
   KanbanSDK,
   LocalSigner,
@@ -66,6 +67,8 @@ interface State {
   agreed: Record<string, Synced>;
   /** The newest change to the board's people or keys we've seen. */
   lastChange: number;
+  /** Relays that were given everything already on the board, once. */
+  filled?: string[];
 }
 
 interface Running {
@@ -76,6 +79,8 @@ interface Running {
   timer?: NodeJS.Timeout;
   syncing?: Promise<void>;
   again: boolean;
+  /** When relays new to this board were last given what's on it. */
+  filledAt?: number;
   status: Omit<SharedStatus, "coordinate">;
   /** The status devices were last told. */
   told?: string;
@@ -90,6 +95,8 @@ const PER_SECOND = 90;
 const WORTH_COUNTING = 5;
 /** Every device is told, over relays, so not for each card. */
 const TELL_MS = 1000;
+/** A relay that couldn't be given what's on a board is tried again after this. */
+const FILL_AGAIN_MS = 30 * 60_000;
 
 export class TeamBoards {
   private readonly running = new Map<string, Running>();
@@ -379,7 +386,16 @@ export class TeamBoards {
       if (r.removed) delete agreed[r.id];
       else agreed[r.id] = { fields: r.fields, comments: r.comments.map((c) => c.id) };
     }
-    this.save(projectId, { ...state, agreed, lastChange: board.team!.lastChange });
+    // Left or deleted meanwhile: its file must stay gone.
+    if (this.running.get(projectId) !== run) return;
+    this.save(projectId, {
+      ...this.state(projectId),
+      agreed,
+      lastChange: board.team!.lastChange,
+    });
+    void this.fill(projectId, run, board).catch((e: Error) =>
+      this.deps.log?.(`shared project ${projectId}: ${e.message}`),
+    );
     const waiting = this.unsent(projectId);
     run.status = {
       waiting,
@@ -387,6 +403,36 @@ export class TeamBoards {
     };
     // Something changed here meanwhile. What failed waits for the next change or poll.
     if (waiting && !failed.length) run.again = true;
+  }
+
+  /**
+   * Changes only go to the relays in use when they're made. Give ones that came
+   * later what was on the board before, so it doesn't depend on the old ones.
+   */
+  private async fill(projectId: string, run: Running, board: KanbanBoard): Promise<void> {
+    const filled = this.state(projectId).filled ?? [];
+    if (this.deps.relays.every((url) => filled.includes(url))) return;
+    if (run.filledAt && Date.now() - run.filledAt < FILL_AGAIN_MS) return;
+    run.filledAt = Date.now();
+    const pointers = board.team!.keys.map((key) => boardPointer(board, key));
+    const authors = [
+      board.pubkey,
+      ...board.admins,
+      ...board.participants,
+      ...board.team!.computers.map((c) => c.pubkey),
+    ];
+    const copies = await run.relays.compare([
+      { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
+      { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
+      { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+    ]);
+    const relays = copies.relays.filter((r: RelayCopy) => r.missing && !filled.includes(r.url));
+    const problems = await run.relays.resend({ ...copies, relays });
+    const done = relays
+      .map((r: RelayCopy) => r.url)
+      .filter((url: string) => !problems.has(url) || isFinal(problems.get(url)!));
+    if (!done.length || this.running.get(projectId) !== run) return;
+    this.save(projectId, { ...this.state(projectId), filled: [...filled, ...done] });
   }
 
   /** Is there anything here the others don't have yet? */

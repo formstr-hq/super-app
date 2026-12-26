@@ -472,6 +472,8 @@ and without the list of who's on the board every card signed by a computer looks
 - **Saved** means one relay has it. The rest are sent on the side.
 - **Details** (`RelayCopies`, on a shared project's page with or without a computer) asks every relay what it really has
   of the board, without the cache, and can send each one what it's missing (`SharedRelays.compare` and `resend`).
+- **Relays** (`SHARED_BOARD_RELAYS`, in core): Formstr's, Primal's and relay.nostr.net. Not the Kanban SDK's list, which has
+  relay.damus.io and nos.lol. The home node gives relays that are new to a board what was on it, once (`fill`).
 - **Progress**: while a computer sends five changes or more, `shared.progress` counts them, at most once a second. Cards
   go before comments.
 

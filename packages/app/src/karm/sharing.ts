@@ -3,10 +3,15 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { mainRelays, signerManager, SharedRelays, type Copies } from "@formstr/core";
+import {
+  mainRelays,
+  SHARED_BOARD_RELAYS,
+  SharedRelays,
+  signerManager,
+  type Copies,
+} from "@formstr/core";
 import {
   boardPointer,
-  DEFAULT_RELAYS,
   isTeamBoard,
   KANBAN_KINDS,
   KanbanSDK,
@@ -43,17 +48,17 @@ const NO_ENCRYPTION = "This way of signing in can't share projects. Sign in anot
 
 /** Says which relays really answered, and keeps what it reads in the account's local relay. */
 export const teamRelays = new SharedRelays({
-  relays: DEFAULT_RELAYS,
+  relays: SHARED_BOARD_RELAYS,
   copied: [KANBAN_KINDS.teamChange],
-  main: mainRelays(DEFAULT_RELAYS),
+  main: mainRelays(SHARED_BOARD_RELAYS),
   cache: localCache,
 });
-export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: DEFAULT_RELAYS });
+export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: SHARED_BOARD_RELAYS });
 
 /** Only what this device already has, at once. Not for writing: it may be out of date. */
 export const cachedSdk = new KanbanSDK({
   signer,
-  relays: DEFAULT_RELAYS,
+  relays: SHARED_BOARD_RELAYS,
   runtime: {
     async querySync(_, { limit: _limit, ...filter }) {
       const found = await localCache.read(filter);
@@ -147,7 +152,7 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
   if (!board || board.pubkey !== me) {
     teamRelays.wake();
     // Both keep who's on it. The board names one of them, and that one has to answer now.
-    const mainRelay = await teamRelays.firstToAnswer(mainRelays(DEFAULT_RELAYS));
+    const mainRelay = await teamRelays.firstToAnswer(mainRelays(SHARED_BOARD_RELAYS));
     board = await teamSdk.createTeamBoard(
       {
         title: project.name,

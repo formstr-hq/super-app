@@ -72,6 +72,17 @@ export class NotSentError extends Error {
 
 export const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : url);
 
+/**
+ * Where Karm keeps shared boards. Everyone on a board has to use the same ones,
+ * so change this in the app and the home node together. Kanban's own list still
+ * has relay.damus.io and nos.lol, which refuse or drop our connections.
+ */
+export const SHARED_BOARD_RELAYS = [
+  "wss://relay.formstr.app",
+  "wss://relay.primal.net",
+  "wss://relay.nostr.net",
+];
+
 const MAIN_HOSTS = ["relay.formstr.app", "relay.primal.net"];
 /** Where who's on a shared board is kept: on both, so one can be out of reach. */
 export const mainRelays = (relays: string[]) =>
@@ -102,6 +113,8 @@ interface Link {
   queue: Promise<unknown>;
 }
 
+/** Not a refusal to try again: this relay won't ever take it. */
+export const isFinal = (problem: string) => FINAL.test(problem);
 /** It only takes recent events, so older ones needn't be tried. */
 const TOO_OLD = /created_at.*(past|old)|too old/i;
 /** Relays stop at a few hundred events. None we use stops below this many. */

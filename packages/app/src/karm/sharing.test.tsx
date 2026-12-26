@@ -188,7 +188,7 @@ describe("sharing a project", () => {
     cleanup();
     localStorage.clear();
     pickRelay.mockImplementation(async ([, second]) => second);
-    expect(await opened()).toBe("wss://relay.primal.net/");
+    expect(await opened()).toBe("wss://relay.primal.net");
   });
 
   it("carries on with the same board when the computer couldn't be connected", async () => {

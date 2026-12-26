@@ -3,7 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { LocalSigner } from "@formstr/core";
-import { DEFAULT_RELAYS } from "@formstr/kanban-sdk";
+import { SHARED_BOARD_RELAYS } from "@formstr/core";
 import type { NostrDuplex } from "@formstr/nostr-transport";
 import { listen } from "@formstr/nostr-transport";
 import { getPublicKey, nip19 } from "nostr-tools";
@@ -159,7 +159,7 @@ function main(): void {
           dir: join(dirname(cfg.path), "shared"),
           projects,
           boards,
-          relays: DEFAULT_RELAYS,
+          relays: SHARED_BOARD_RELAYS,
           changed,
           log: (line) => console.log(line),
         }),
