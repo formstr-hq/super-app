@@ -140,6 +140,18 @@ export class SharedRelays implements NostrRuntimeContract {
     }
   }
 
+  /** The first of these that answers right now, in the order given. */
+  async firstToAnswer(relays: string[], timeoutMs = ANSWER_MS): Promise<string> {
+    const tries = relays.map((url) =>
+      this.ask(url, { kinds: [0], limit: 1 }, timeoutMs).then(
+        () => true,
+        () => false,
+      ),
+    );
+    for (const [i, answered] of tries.entries()) if (await answered) return relays[i];
+    throw new RelaysUnreachableError(relays);
+  }
+
   async querySync(relays: string[], filter: Filter, timeoutMs = ANSWER_MS): Promise<Event[]> {
     const urls = [...new Set(relays)];
     const answers = await Promise.all(

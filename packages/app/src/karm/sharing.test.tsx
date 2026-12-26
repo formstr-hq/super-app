@@ -1,5 +1,5 @@
 import type * as KanbanTeam from "@formstr/kanban-team";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Event, Filter } from "nostr-tools";
 import { nip19 } from "nostr-tools";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -69,7 +69,7 @@ import type { Project } from "./projects";
 import { ProjectsPage } from "./ProjectsPage";
 import { fetchShared, sharedWrites } from "./sharedBoard";
 import { SharedProjectPage } from "./SharedProjectPage";
-import { teamSdk } from "./sharing";
+import { teamRelays, teamSdk } from "./sharing";
 
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
 const as = (who: LocalSigner) => (world.signer = who);
@@ -83,12 +83,14 @@ const project = (more: Partial<Project> = {}): Project => ({
 });
 
 const request = vi.spyOn(agent, "karmRequest");
+const pickRelay = vi.spyOn(teamRelays, "firstToAnswer");
 let failStart = false;
 let shared: { coordinate: string; key: string } | undefined;
 let accounts: string[];
 beforeEach(async () => {
   localStorage.clear();
   request.mockClear();
+  pickRelay.mockReset().mockImplementation(async ([first]) => first);
   world.events = [];
   world.reads = "answer";
   world.writes = "accept";
@@ -175,6 +177,18 @@ describe("sharing a project", () => {
     const board = await teamSdk.openTeam(shared!.coordinate, shared!.key);
     expect(board!.team!.hasCurrentKey).toBe(false);
   }, 20_000);
+
+  it("keeps who's on a new board on Primal's relay, or the next that answers", async () => {
+    const opened = async () => {
+      await share();
+      return (await teamSdk.openTeam(shared!.coordinate, shared!.key))!.team!.relay;
+    };
+    expect(await opened()).toBe("wss://relay.primal.net/");
+    cleanup();
+    localStorage.clear();
+    pickRelay.mockImplementation(async ([, second]) => second);
+    expect(await opened()).toBe("wss://relay.formstr.app");
+  });
 
   it("carries on with the same board when the computer couldn't be connected", async () => {
     as(owner);

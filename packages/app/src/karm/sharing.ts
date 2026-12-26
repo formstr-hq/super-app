@@ -48,6 +48,13 @@ export const teamRelays = new SharedRelays({
 });
 export const teamSdk = new KanbanSDK({ signer, runtime: teamRelays, relays: DEFAULT_RELAYS });
 
+/**
+ * Where a new board keeps who's on it. That's written into the board and can't be
+ * changed later, so it's the first that answers now, Primal's before the rest.
+ */
+const isPrimal = (url: string) => new URL(url).host === "relay.primal.net";
+const MAIN_RELAYS = [...DEFAULT_RELAYS].sort((a, b) => Number(isPrimal(b)) - Number(isPrimal(a)));
+
 /** Only what this device already has, at once. Not for writing: it may be out of date. */
 export const cachedSdk = new KanbanSDK({
   signer,
@@ -143,11 +150,16 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
   const begun = unfinished.get(project.id)?.split(" ");
   let board = begun ? await teamSdk.openTeam(begun[0], begun[1]) : null;
   if (!board || board.pubkey !== me) {
-    board = await teamSdk.createTeamBoard({
-      title: project.name,
-      description: project.goal ?? "",
-      columns: COLUMNS.map((c, order) => ({ ...c, order })),
-    });
+    teamRelays.wake();
+    const mainRelay = await teamRelays.firstToAnswer(MAIN_RELAYS);
+    board = await teamSdk.createTeamBoard(
+      {
+        title: project.name,
+        description: project.goal ?? "",
+        columns: COLUMNS.map((c, order) => ({ ...c, order })),
+      },
+      mainRelay,
+    );
     unfinished.set(project.id, `${coordinateOf(board)} ${board.team!.firstKey}`);
   }
   board = await connectComputer(project.id, board);

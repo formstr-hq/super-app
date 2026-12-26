@@ -463,6 +463,8 @@ and without the list of who's on the board every card signed by a computer looks
   answers again.
 - **Who's on a board** (kind 2307) is still read from the board's main relay. Copies go to the others, and are read only
   while that one doesn't answer. Older boards get copies the first time anything reads them from the main relay.
+- **New boards** use Primal's relay as their main one, or the next that answers when the board is made. It's written into
+  the board, so existing ones stay on `relay.formstr.app`.
 - **Cached** in the account's local relay (`lib/localRelay/cache.ts`), so a board shows at once. That copy is never
   written from: its key may be one that people who were removed still have.
 - **Saved** means one relay has it. The rest are sent on the side. `SyncLine` says which relays have it.

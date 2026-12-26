@@ -104,6 +104,14 @@ describe("SharedRelays", () => {
     expect(ids(await relays.querySync([a.url], { kinds: [1] }))).toEqual([here.id]);
   });
 
+  it("picks the first relay that answers, in the order given", async () => {
+    const [a, b, c] = [await relay("refuses"), await relay(), await relay()];
+    const relays = shared({ relays: [a.url, b.url, c.url] });
+    expect(await relays.firstToAnswer([a.url, b.url, c.url])).toBe(b.url);
+    expect(await relays.firstToAnswer([c.url, b.url])).toBe(c.url);
+    await expect(relays.firstToAnswer([a.url])).rejects.toThrow(RelaysUnreachableError);
+  });
+
   it("doesn't wait for a relay that failed before", async () => {
     const [a, b] = [await relay(), await relay("refuses")];
     const relays = shared({ relays: [a.url, b.url] });
