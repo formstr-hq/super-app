@@ -1,3 +1,4 @@
+import type { KanbanBoard } from "@formstr/kanban-team";
 import {
   Box,
   Button,
@@ -5,7 +6,6 @@ import {
   DialogContent,
   IconButton,
   Link,
-  Menu,
   MenuItem,
   Select,
   TextField,
@@ -20,6 +20,7 @@ import { useNavigate } from "react-router-dom";
 import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
+import { AssignDialog } from "./AssignDialog";
 import {
   CardWritesContext,
   COLUMNS,
@@ -138,6 +139,7 @@ export function ProjectCardDialog({
   onClose,
   onGive: customGive,
   onAskReview: customAskReview,
+  board,
 }: {
   project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
@@ -145,7 +147,9 @@ export function ProjectCardDialog({
   onOpenDoc: (path: string) => void;
   onClose: () => void;
   /** Run on the connected computer when this card is only on a shared board here. */
-  onGive?: (agent?: string) => Promise<unknown>;
+  onGive?: (agent?: string, model?: string) => Promise<unknown>;
+  /** The board, if it's shared: teammates may let you use their computers. */
+  board?: () => Promise<KanbanBoard>;
   onAskReview?: (agent: string, instructions: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
@@ -164,11 +168,15 @@ export function ProjectCardDialog({
   const [linking, setLinking] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [askingReview, setAskingReview] = useState(false);
-  const [choosing, setChoosing] = useState<HTMLElement | null>(null);
+  const [assigning, setAssigning] = useState(false);
+  /** A teammate's computer took the card; what it does shows up on it. */
+  const [asked, setAsked] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
 
-  const agentName = agents.find((a) => a.id === card.agent)?.name ?? "the agent";
-  const agentPlace = useAgentPlace(card.agent);
+  const agentName = card.agentName ?? agents.find((a) => a.id === card.agent)?.name ?? "the agent";
+  const placeHere = useAgentPlace(card.agent);
+  // Without a conversation here it runs on another computer.
+  const agentPlace = card.sessionId ? placeHere : null;
   const attempt = async (what: () => Promise<unknown>) => {
     setBusy(true);
     setSaved(false);
@@ -198,10 +206,11 @@ export function ProjectCardDialog({
     navigate("/agent");
     void openConversation(sessionId, project.folder, agent);
   };
-  const give = (agent?: string) => {
-    setChoosing(null);
-    void attempt(() => (customGive ? customGive(agent) : giveCard(project.id, card.id, agent)));
-  };
+  const give = customGive
+    ? customGive
+    : away
+      ? undefined
+      : (agent?: string, model?: string) => giveCard(project.id, card.id, agent, model);
 
   const findings = hasFindings(card);
   const reviewing = card.column === "review" && !activity;
@@ -267,6 +276,7 @@ export function ProjectCardDialog({
             {card.agent && (
               <Typography sx={{ fontSize: 14 }}>
                 {agentPlace ?? agentName}
+                {card.model && ` · ${card.model}`}
                 {card.runFor && (
                   <>
                     {" for "}
@@ -317,6 +327,12 @@ export function ProjectCardDialog({
             </Typography>
           )}
 
+          {asked && (
+            <Typography role="status" sx={{ fontSize: 13, color: "text.secondary", mt: 1 }}>
+              {asked} has the card. What its agent does shows up here.
+            </Typography>
+          )}
+
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
             {reviewing && (
               <Button
@@ -327,17 +343,13 @@ export function ProjectCardDialog({
                 Accept, move to Done
               </Button>
             )}
-            {(!away || !!customGive) && !activity && card.column !== "done" && !reviewing && (
+            {(give || board) && !activity && card.column !== "done" && !reviewing && (
               <Button
-                variant={card.sessionId ? "outlined" : "contained"}
-                disabled={busy || agents.length === 0}
-                onClick={(e) => (agents.length > 1 ? setChoosing(e.currentTarget) : give())}
+                variant={card.agent ? "outlined" : "contained"}
+                disabled={busy || (agents.length === 0 && !board)}
+                onClick={() => setAssigning(true)}
               >
-                {busy
-                  ? "Starting…"
-                  : card.sessionId
-                    ? "Start again with an agent"
-                    : "Give to an agent"}
+                {card.agent ? "Start again with an agent" : "Give to an agent"}
               </Button>
             )}
             {(!away || !!customAskReview) &&
@@ -351,13 +363,6 @@ export function ProjectCardDialog({
                   {card.review ? "Ask for another review" : "Ask for a review"}
                 </Button>
               )}
-            <Menu anchorEl={choosing} open={!!choosing} onClose={() => setChoosing(null)}>
-              {agents.map((a) => (
-                <MenuItem key={a.id} onClick={() => give(a.id)} sx={{ fontSize: 14 }}>
-                  {a.name}
-                </MenuItem>
-              ))}
-            </Menu>
           </Box>
 
           <EditableText
@@ -487,6 +492,16 @@ export function ProjectCardDialog({
           </Section>
         </DialogContent>
 
+        {assigning && (
+          <AssignDialog
+            projectId={away ? undefined : project.id}
+            cardId={card.id}
+            onGive={give}
+            board={board}
+            onAsked={setAsked}
+            onClose={() => setAssigning(false)}
+          />
+        )}
         {askingReview && (
           <ReviewDialog
             projectId={project.id}

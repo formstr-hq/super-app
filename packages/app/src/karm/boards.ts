@@ -50,7 +50,10 @@ export interface ProjectCard {
   column: ColumnId;
   agent?: string;
   sessionId?: string;
-  /** Who the agent works for on it. */
+  /** The agent's name and model, also when it's on someone else's computer. */
+  agentName?: string;
+  model?: string;
+  /** Whose agent it is. */
   runFor?: Account;
   /** The latest review of it, by an agent in a conversation of its own. */
   review?: { agent: string; sessionId: string; account?: Account };
@@ -96,8 +99,8 @@ export const unlinkFromCard = (projectId: string, cardId: string, linkId: string
 export const deleteCard = (projectId: string, cardId: string) =>
   board("delete")(projectId, { cardId });
 /** Start an agent on a card, in a conversation of its own. */
-export const giveCard = (projectId: string, cardId: string, agent?: string) =>
-  board("give")(projectId, { cardId, agent });
+export const giveCard = (projectId: string, cardId: string, agent?: string, model?: string) =>
+  board("give")(projectId, { cardId, agent, model });
 /** Tell the agent working on a card what to change, in the same conversation. */
 export const replyToCard = (projectId: string, cardId: string, text: string) =>
   board("reply")(projectId, { cardId, text });

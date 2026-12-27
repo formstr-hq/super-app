@@ -33,7 +33,7 @@ import { karmRequest } from "./agentStore";
 import { COLUMNS } from "./boards";
 import { saveProject, type Project } from "./projects";
 
-const signer = {
+export const signer = {
   getPublicKey: async () => (await signerManager.getSigner()).getPublicKey(),
   signEvent: async (
     e: Parameters<Awaited<ReturnType<typeof signerManager.getSigner>>["signEvent"]>[0],

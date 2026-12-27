@@ -42,9 +42,11 @@ const encode = (msg: RpcMessage) => encoder.encode(JSON.stringify(msg) + "\n");
 
 /** Start an ACP agent process and speak JSON-RPC to it over stdio. */
 export function startAgentProcess(harness: HarnessConfig, log: (s: string) => void): AgentLink {
+  // Who may use this computer is decided with this token, so agents don't get it.
+  const { HOME_NODE_ADMIN_TOKEN: _, ...env } = process.env;
   const child = spawn(harness.command, harness.args ?? [], {
     cwd: harness.cwd,
-    env: { ...process.env, ...harness.env },
+    env: { ...env, ...harness.env },
     // Not "inherit": an agent holding the node's own output open would hide the
     // node exiting from the desktop app (which restarts it).
     stdio: ["pipe", "pipe", "pipe"],

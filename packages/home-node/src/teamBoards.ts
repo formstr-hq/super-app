@@ -12,7 +12,8 @@
  * comments, and counts only while they're on the project.
  *
  * Being on a project gives nobody access to this computer: cards are the only
- * thing read from it, and nothing on them starts an agent.
+ * thing read from it, and nothing on them starts an agent. Requests to run one
+ * also arrive here, but only teamRuns.ts decides about them.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -28,7 +29,8 @@ import {
   type KanbanBoard,
   type SubscriptionHandle,
 } from "@formstr/kanban-sdk";
-import { nip19 } from "nostr-tools";
+import { RUN_KIND, sealRunAnswer, type RunAnswer } from "@formstr/nostr-transport";
+import { nip19, type Event } from "nostr-tools";
 import WebSocket from "ws";
 
 import type { BoardStore } from "./boards.js";
@@ -76,6 +78,8 @@ interface Running {
   sdk: KanbanSDK;
   relays: SharedRelays;
   watch?: SubscriptionHandle;
+  /** Requests from teammates to this computer. */
+  requests?: SubscriptionHandle;
   timer?: NodeJS.Timeout;
   syncing?: Promise<void>;
   again: boolean;
@@ -102,6 +106,8 @@ export class TeamBoards {
   private readonly running = new Map<string, Running>();
   private readonly poll: NodeJS.Timeout;
   private stopped = false;
+  /** Somebody asks this computer to run an agent. Not checked at all yet. */
+  onRunEvent?: (projectId: string, event: Event) => void;
 
   constructor(
     private readonly deps: {
@@ -168,6 +174,30 @@ export class TeamBoards {
       default:
         throw new Error("This computer's Karm doesn't know how to do that. Update it there.");
     }
+  }
+
+  /**
+   * Is this person on the project right now? Asks the relays, and brings the
+   * cards up to date. Throws if they can't say: an old answer isn't good enough.
+   */
+  async isOnProject(projectId: string, pubkey: string): Promise<boolean> {
+    const { shared } = this.deps.projects.find(projectId);
+    if (!shared) return false;
+    const { sdk } = this.run(projectId);
+    const board = await sdk.openTeam(shared.coordinate, shared.key);
+    if (!board || board.team!.lastChange < this.state(projectId).lastChange)
+      throw new Error("The shared project can't be reached from that computer right now.");
+    if (![board.pubkey, ...board.admins, ...board.participants].includes(pubkey)) return false;
+    // One that was already going may have read the cards before the latest change.
+    await this.running.get(projectId)?.syncing;
+    await this.sync(projectId);
+    const status = this.running.get(projectId)?.status;
+    return !!status && !status.removed;
+  }
+
+  async answerRun(projectId: string, person: string, answer: RunAnswer): Promise<void> {
+    const event = await sealRunAnswer(this.signer(projectId), person, answer);
+    await this.run(projectId).relays.publish(this.deps.relays, event);
   }
 
   /** The project was deleted here. Others keep the shared board. */
@@ -264,6 +294,8 @@ export class TeamBoards {
       run.status = { waiting: false, removed: true };
       run.watch?.unsub();
       run.watch = undefined;
+      run.requests?.unsub();
+      run.requests = undefined;
       return;
     }
 
@@ -271,6 +303,14 @@ export class TeamBoards {
     if (!run.watch || rewatch || run.board?.team?.lastChange !== board.team!.lastChange) {
       run.watch?.unsub();
       run.watch = sdk.watchTeam(board, () => this.soon(projectId));
+    }
+    if (!run.requests || rewatch) {
+      run.requests?.unsub();
+      run.requests = run.relays.subscribe(
+        this.deps.relays,
+        [{ kinds: [RUN_KIND], "#p": [computer] }],
+        { onEvent: (event: Event) => this.onRunEvent?.(projectId, event) },
+      );
     }
     run.board = board;
 
@@ -479,12 +519,13 @@ export class TeamBoards {
     if (!run) return;
     clearTimeout(run.timer);
     run.watch?.unsub();
+    run.requests?.unsub();
     run.relays.dispose();
     this.running.delete(projectId);
   }
 
   /** This computer's key for a project: a new one each, so relays can't link them. */
-  private signer(projectId: string): LocalSigner {
+  signer(projectId: string): LocalSigner {
     const decoded = nip19.decode(this.state(projectId).secret);
     if (decoded.type !== "nsec") throw new Error("This project's key is damaged.");
     return new LocalSigner(decoded.data);

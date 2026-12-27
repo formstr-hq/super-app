@@ -10,6 +10,7 @@ import { getPublicKey, nip19 } from "nostr-tools";
 
 import { AcceptedMessages } from "./acceptedMessages.js";
 import { startAdminServer } from "./admin/server.js";
+import { AgentModels } from "./agentModels.js";
 import { trackAgents } from "./agents.js";
 import { BoardStore } from "./boards.js";
 import { MCP_PATH } from "./boardTools.js";
@@ -23,9 +24,11 @@ import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
+import { RunAccess } from "./runAccess.js";
 import { createNodeRuntime } from "./runtime.js";
 import { HomeNodeState } from "./state.js";
 import { TeamBoards } from "./teamBoards.js";
+import { TeamRuns } from "./teamRuns.js";
 import { trashClaudeTranscript } from "./transcripts.js";
 import { watchWake } from "./wake.js";
 
@@ -167,6 +170,7 @@ function main(): void {
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
+    models: new AgentModels(join(dirname(cfg.path), "agent-models.json")),
     workFolder: () => cfg.harness.cwd ?? homedir(),
     log: (line) => console.log(line),
     accepted: new AcceptedMessages(join(dirname(cfg.path), "accepted-messages.json"), (line) =>
@@ -184,6 +188,23 @@ function main(): void {
       id.startsWith("claude-code") &&
       trashClaudeTranscript(sessionId, join(dirname(cfg.path), "deleted-conversations")),
   });
+  const runAccess = new RunAccess(join(dirname(cfg.path), "run-access.json"), (line) =>
+    console.error(line),
+  );
+  if (projects && hub.team && hub.cards) {
+    const runs = new TeamRuns({
+      access: runAccess,
+      projects,
+      team: hub.team,
+      cards: hub.cards,
+      agents: () => hub.agentChoices(),
+      log: (line) => console.log(line),
+    });
+    hub.team.onRunEvent = (projectId, event) =>
+      void runs
+        .heard(projectId, event)
+        .catch((e: Error) => console.log(`a teammate's request failed: ${e.message}`));
+  }
   listener.onConnection((duplex: NostrDuplex) => {
     const npub = nip19.npubEncode(duplex.peer);
     const name = cfg.raw.devices?.[npub]?.name ?? "A device";
@@ -203,7 +224,8 @@ function main(): void {
     busy: () => hub.live().some((s) => s.busy || s.waiting),
     owner,
     mcp: (token, msg) => hub.mcp(token, msg),
-    extraRoutes: pairing.routes,
+    extraRoutes: (req, res, url) =>
+      runAccess.routes(req, res, url) || pairing.routes(req, res, url),
   });
   console.log("  admin:  ", admin.urls.join("  "));
   if (admin.ygg) console.log("  (also reachable over Yggdrasil; the admin API needs the token)");

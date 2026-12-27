@@ -566,3 +566,22 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
   computer, and TeamBoards keeps the local and shared boards in step. `addComputerToBoard` uses the SDK's
   runtime so the sharing tests replace it as intended, and the branch includes main's share-progress/relay
   changes (#70).
+
+### Giving a card to an agent: computer, agent and model (branch `feat/karm-assign-card`, 27 Dec)
+
+- **Dialog** (`AssignDialog.tsx`): which computer, agent and model. Agents only say which models they have when a
+  conversation starts, so the home node remembers them (`agentModels.ts`, `agent-models.json`, `_karm/agents`). A model
+  picked for a card doesn't become the agent's default, and a run never goes on with a different model.
+- **Teammates' computers:** the app asks each computer on the shared board with an event signed by the person's account
+  and encrypted to the computer's key on that project (`transport/src/runRequests.ts`, ephemeral kind 20053). It holds a
+  project, card, agent and model, expires after 2 minutes and works once. The folder and tools are the computer's own.
+- **Who may** (`home-node/src/runAccess.ts`, `run-access.json`): nobody, until allowed under Devices on the computer.
+  Separate from the computer's accounts; an account there, or the project's owner, needs allowing too, also for your own
+  second computer. `allow` is only in the admin API and only from the computer itself. Others get no answer at all.
+- **Checks** (`teamRuns.ts`): allowed, signed, addressed to this computer, current, not used before, and on the project
+  right now according to the relays. Checked again once the agent has started.
+- **Withdrawing** cancels that person's runs. An agent that hasn't stopped after 5 seconds is closed, which also ends
+  other conversations it had open.
+- **On the card:** work is recorded as the computer's account; a note says who gave it to whose agent. The agent takes
+  the words of whoever asked as its task and gets everyone else's quoted. Its questions go to the computer's owner.
+- Agents no longer get `HOME_NODE_ADMIN_TOKEN` in their environment. There's no sandbox: an agent runs as you.

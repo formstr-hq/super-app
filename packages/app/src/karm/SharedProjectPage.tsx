@@ -28,10 +28,14 @@ export function SharedProjectPage() {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
     return attachSharedProject(opened.board, await findSharedProject(id));
   };
-  const runOnComputer = async (what: "give" | "review", agent?: string, instructions?: string) => {
+  const runOnComputer = async (
+    what: "give" | "review",
+    agent?: string,
+    { instructions, model }: { instructions?: string; model?: string } = {},
+  ) => {
     const projectId = await localProject();
     if (!card) return;
-    if (what === "give") await giveCard(projectId, card.id, agent);
+    if (what === "give") await giveCard(projectId, card.id, agent, model);
     else await requestReview(projectId, card.id, agent ?? "", instructions ?? "");
     navigate(`/projects/${projectId}?tab=board&card=${card.id}`);
   };
@@ -84,10 +88,13 @@ export function SharedProjectPage() {
               onMove={(column) => move(card.id, column)}
               onOpenDoc={() => {}}
               onClose={() => setParams({})}
-              onGive={onComputer ? (agent) => runOnComputer("give", agent) : undefined}
+              board={() => Promise.resolve(opened.board)}
+              onGive={
+                onComputer ? (agent, model) => runOnComputer("give", agent, { model }) : undefined
+              }
               onAskReview={
                 onComputer
-                  ? (agent, instructions) => runOnComputer("review", agent, instructions)
+                  ? (agent, instructions) => runOnComputer("review", agent, { instructions })
                   : undefined
               }
             />
