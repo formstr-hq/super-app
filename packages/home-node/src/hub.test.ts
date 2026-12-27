@@ -255,7 +255,7 @@ describe("AgentHub", () => {
   });
 
   it("stays busy until every overlapping message is answered", async () => {
-    const { agent, hub, p } = await setup();
+    const { agent, hub, phone, p } = await setup();
     await open(agent, p, 1);
     const ask = (id: number) => {
       p.receive({
@@ -271,9 +271,52 @@ describe("AgentHub", () => {
     agent.say({ jsonrpc: "2.0", id: first, result: { stopReason: "end_turn" } });
     await tick();
     expect(hub.live()[0].busy).toBe(true);
+    expect(phone.inbox.filter((m) => m.method === "_karm/turn_done")).toHaveLength(0);
     agent.say({ jsonrpc: "2.0", id: second, result: { stopReason: "end_turn" } });
     await tick();
     expect(hub.live()[0].busy).toBe(false);
+    expect(phone.inbox.filter((m) => m.method === "_karm/turn_done")).toHaveLength(1);
+  });
+
+  it("announces a finished turn to every device, even after moving to another conversation", async () => {
+    const { agent, phone, laptop, p } = await setup();
+    await open(agent, p, 1, "s1");
+    p.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/prompt",
+      params: { sessionId: "s1", prompt: [{ type: "text", text: "long job" }] },
+    });
+    const askId = agent.last("session/prompt").id;
+    // Move to another tab before the first turn finishes.
+    await open(agent, p, 3, "s2");
+    expect(phone.inbox.some((m) => m.method === "_karm/turn_done")).toBe(false);
+    agent.say({ jsonrpc: "2.0", id: askId, result: { stopReason: "end_turn" } });
+    await tick();
+    expect(phone.inbox.find((m) => m.method === "_karm/turn_done")?.params).toMatchObject({
+      sessionId: "s1",
+      stopReason: "end_turn",
+      error: null,
+    });
+    // A device viewing nothing (or another conversation) also hears it.
+    expect(laptop.inbox.find((m) => m.method === "_karm/turn_done")?.params).toMatchObject({
+      sessionId: "s1",
+    });
+  });
+
+  it("tells devices about a background conversation ending when the agent stops", async () => {
+    const { agent, phone, laptop, p, l } = await setup();
+    await open(agent, p, 1, "s1");
+    await open(agent, l, 2, "s2");
+    agent.crash();
+    expect(
+      laptop.inbox.find((m) => m.method === "_karm/session_ended" && m.params.sessionId === "s1")
+        ?.params,
+    ).toMatchObject({ sessionId: "s1", reason: "Claude stopped" });
+    expect(
+      phone.inbox.find((m) => m.method === "_karm/session_ended" && m.params.sessionId === "s2")
+        ?.params,
+    ).toMatchObject({ sessionId: "s2" });
   });
 
   it("when the agent stops, ends its conversations and restarts it on demand", async () => {
@@ -470,6 +513,36 @@ describe("AgentHub deleting", () => {
     agent.say({ jsonrpc: "2.0", id: del.id, result: {} });
     await tick();
     expect(phone.response(7)?.result).toEqual({});
+  });
+
+  it("tells a device viewing another tab that a conversation was deleted", async () => {
+    const agent = fakeAgent({ list: {}, close: {}, delete: {} });
+    const hub = new AgentHub({
+      agents: () => [{ id: "oc", name: "opencode", start: agent.link }],
+      workFolder: () => "/work",
+    });
+    const phone = device("Phone");
+    const laptop = device("Laptop");
+    const p = hub.attach(phone.d);
+    const l = hub.attach(laptop.d);
+    await tick();
+    await open(agent, p, 1, "s1");
+    await open(agent, l, 2, "s2");
+    p.receive({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "_karm/delete_session",
+      params: { sessionId: "s1" },
+    });
+    await tick();
+    agent.say({ jsonrpc: "2.0", id: agent.last("session/close").id, result: {} });
+    await tick();
+    agent.say({ jsonrpc: "2.0", id: agent.last("session/delete").id, result: {} });
+    await tick();
+    expect(
+      laptop.inbox.find((m) => m.method === "_karm/session_ended" && m.params.sessionId === "s1")
+        ?.params,
+    ).toMatchObject({ sessionId: "s1", reason: "This conversation was deleted" });
   });
 
   it("falls back to removing the transcript, and refuses while working", async () => {

@@ -264,6 +264,20 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   (opencode) or moves Claude Code's transcript to `<app data>/deleted-conversations/<folder>/`
   (recoverable by moving it back to `~/.claude/projects/<folder>/`). Verified 23 Dec in the dev app
   (Claude and opencode; gone after reload).
+- **Conversation tabs** (27 Dec): the Conversations screen has a closable tab strip under the header
+  for open/ongoing conversations; the chat icon still opens the full list. Tabs are named from the
+  conversation title (falling back to the first message / "New conversation"), keep their unsent
+  drafts, focus an existing tab when reopened from the list, and closing only closes the view (the
+  conversation stays in the list and keeps running; the last remaining tab has no close button).
+  Stored per computer in `karm:tabs:<nodeNpub>` (migrates `karm:session`); switching computers swaps
+  tab sets. The hub still lets a device view one conversation at a time: switching tabs calls
+  `session/load` and replays, while background conversations keep working on the hub (`_karm/live`
+  gives the working state; `session/list` updates titles). The hub broadcasts `_karm/turn_done` when
+  a session's busy count reaches zero (and `_karm/session_ended` to every device, even those viewing
+  another tab). The app uses that to mark background tabs with a blue "Response ready" dot (cleared
+  when selected) and play a small synthesised Web Audio pop (`replySound.ts`). Follow-ups: true
+  multi-subscription streaming for hidden tabs, detecting replies while Karm was closed from
+  `updatedAt`, and an amber "needs you" tab marker.
 - **Icon** (founder's choice, 23 Dec: "F5" in `marketing/karma-people/prototype/icons-2.html`): a K
   whose arms close on the left into the loop of क, with the form\* asterisk in red at the crossing.
   Master: `packages/app/src-tauri/app-icon.svg`; every size (desktop, Android adaptive, themed and

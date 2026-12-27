@@ -32,6 +32,7 @@ import { useAgentStore, type AgentItem } from "./agentStore";
 import { ConnectionDetails } from "./ConnectionDetails";
 import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
 import { ConversationList, folderName } from "./ConversationList";
+import { ConversationTabs } from "./ConversationTabs";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmMark } from "./KarmMark";
 import { ConnectPrompt, KarmTabs } from "./KarmScreen";
@@ -551,11 +552,15 @@ export function AgentPage() {
   const about = useAgentStore((s) => s.about);
   const projects = useAgentStore((s) => s.projects);
   const agentId = useAgentStore((s) => s.agent);
+  const tabs = useAgentStore((s) => s.tabs);
+  const activeTabKey = useAgentStore((s) => s.activeTabKey);
+  const setDraft = useAgentStore((s) => s.setDraft);
+  const activeTab = tabs.find((t) => t.key === activeTabKey);
   const agentPlace = useAgentPlace(agentId);
   const fresh = useNewConversation();
   const { connect, retryNow, send, stop } = useAgentStore.getState();
   const busy = useBusy();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(activeTab?.draft ?? "");
   const [listOpen, setListOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
@@ -565,6 +570,12 @@ export function AgentPage() {
   useEffect(() => {
     void connect();
   }, [connect]);
+
+  // Each tab keeps its own unsent text.
+  useEffect(() => {
+    const state = useAgentStore.getState();
+    setText(state.tabs.find((t) => t.key === state.activeTabKey)?.draft ?? "");
+  }, [activeTabKey]);
 
   // Open at the latest message and follow new ones, unless you've scrolled up to read.
   const pinned = useRef(true);
@@ -593,11 +604,13 @@ export function AgentPage() {
   };
 
   const title = useMemo(() => {
-    const listed = sessions?.find((s) => s.sessionId === sessionId)?.title;
-    if (listed) return listed;
+    const listed = sessions?.find((s) => s.sessionId === sessionId)?.title?.trim();
+    const fromTab = activeTab?.title?.trim();
     const first = items.find((it) => it.kind === "user");
+    if (listed) return listed;
+    if (fromTab) return fromTab;
     return first && "text" in first ? first.text.slice(0, 80) : "New conversation";
-  }, [sessions, sessionId, items]);
+  }, [sessions, sessionId, items, activeTab]);
   const folder =
     cwd ??
     sessions?.find((s) => s.sessionId === sessionId)?.cwd ??
@@ -607,6 +620,7 @@ export function AgentPage() {
     const t = text;
     if (!t.trim()) return;
     setText("");
+    setDraft("");
     pinned.current = true;
     send(t);
   };
@@ -633,229 +647,256 @@ export function AgentPage() {
         flexDirection: "column",
         height: "100%",
         minHeight: 0,
-        maxWidth: 780,
-        mx: "auto",
         width: "100%",
       }}
     >
-      <Box sx={{ px: 1, pt: 1.25, pb: 0.75, display: "flex", alignItems: "center", gap: 0.5 }}>
-        <Tooltip title="Conversations">
-          <IconButton onClick={() => setListOpen(true)} aria-label="Conversations">
-            <MessagesSquare size={19} />
-          </IconButton>
-        </Tooltip>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
-          <Typography noWrap sx={{ fontWeight: 600, fontSize: 16 }}>
-            {title}
-          </Typography>
-          {(folder || agentPlace || inProjects.length > 0) && (
-            <Typography
-              noWrap
-              title={folder ?? undefined}
-              sx={{ fontSize: 12, color: "text.secondary" }}
-            >
-              {[
-                folder && folderName(folder),
-                agentPlace,
-                inProjects.length > 0 && `in ${inProjects.join(", ")}`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </Typography>
-          )}
-        </Box>
-        {sessionId && items.length > 0 && (
-          <AddToProject
-            size={18}
-            conversation={{
-              sessionId,
-              title,
-              agent: agentId ?? undefined,
-              cwd: folder ?? undefined,
-            }}
-          />
-        )}
-        {isDesktopApp() && (
-          <Tooltip title="Connect a device">
-            <IconButton onClick={() => navigate("/devices")} aria-label="Connect a device">
-              <MonitorSmartphone size={18} />
+      <ConversationTabs
+        onNew={(anchor) => fresh.start(anchor, cwd ?? undefined)}
+        disabled={!ready}
+      />
+      <Box
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+          maxWidth: 780,
+          mx: "auto",
+          width: "100%",
+        }}
+      >
+        <Box sx={{ px: 1, pt: 1.25, pb: 0.75, display: "flex", alignItems: "center", gap: 0.5 }}>
+          <Tooltip title="Conversations">
+            <IconButton onClick={() => setListOpen(true)} aria-label="Conversations">
+              <MessagesSquare size={19} />
             </IconButton>
           </Tooltip>
-        )}
-        <Tooltip title="New conversation">
-          <span>
-            <IconButton
-              disabled={!ready}
-              onClick={(e) => fresh.start(e.currentTarget, cwd ?? undefined)}
-              aria-label="New conversation"
-            >
-              <SquarePen size={18} />
-            </IconButton>
-          </span>
-        </Tooltip>
-        {fresh.element}
-      </Box>
-      <Box sx={{ px: 2, pb: 1 }}>
-        <StatusChip onClick={() => setDetailsOpen(true)} />
-      </Box>
-      <ContextMeter />
-
-      <Box
-        ref={scroller}
-        onScroll={onScroll}
-        sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: 1 }}
-      >
-        {loading && (
-          <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
-            <Typography sx={{ fontSize: 13.5, color: "text.secondary" }}>
-              <ThinkingDots label="Opening conversation" />
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography noWrap sx={{ fontWeight: 600, fontSize: 16 }}>
+              {title}
             </Typography>
+            {(folder || agentPlace || inProjects.length > 0) && (
+              <Typography
+                noWrap
+                title={folder ?? undefined}
+                sx={{ fontSize: 12, color: "text.secondary" }}
+              >
+                {[
+                  folder && folderName(folder),
+                  agentPlace,
+                  inProjects.length > 0 && `in ${inProjects.join(", ")}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Typography>
+            )}
           </Box>
-        )}
-        <Starting />
-        {!loading && !starting && items.length === 0 && !problem && (
-          <Box sx={{ px: 3, py: 4, textAlign: "center" }}>
-            <Box sx={{ mb: 1.5 }}>
-              <KarmMark />
-            </Box>
-            <Typography color="text.secondary" sx={{ mb: 2 }}>
-              {status === "connecting"
-                ? `Connecting to ${node?.name ?? "your computer"}…`
-                : `Ask your agent to do something on ${node?.name ?? "your computer"}. It will ask before running commands.`}
-            </Typography>
-            {ready &&
-              STARTERS.map((s) => (
-                <Chip
-                  key={s}
-                  label={s}
-                  onClick={() => send(s)}
-                  sx={{ m: 0.5 }}
-                  variant="outlined"
-                />
-              ))}
-          </Box>
-        )}
-        {items.map((it, i) => (
-          <Item key={it.id} item={it} last={i === items.length - 1} busy={busy} />
-        ))}
-        {typing && (
-          <Box sx={{ px: 2.5, py: 1, fontSize: 13, color: "text.secondary" }}>
-            <ThinkingDots
-              label={last?.kind === "tool" || last?.kind === "agent" ? "Working" : "Thinking"}
-            />
-          </Box>
-        )}
-        {problem && (status === "offline" || status === "connecting") && (
-          <Box
-            sx={{
-              mx: 2,
-              my: 2,
-              p: 1.5,
-              borderRadius: 2,
-              bgcolor: "#fff7e6",
-              color: "#7a5300",
-              border: 1,
-              borderColor: "#f1dfb8",
-            }}
-          >
-            <Typography sx={{ fontSize: 14 }}>{problem}</Typography>
-            <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
-              <Button size="small" disabled={status === "connecting"} onClick={retryNow}>
-                {status === "connecting" ? "Trying…" : "Try again"}
-              </Button>
-              <Button size="small" color="inherit" onClick={() => setDetailsOpen(true)}>
-                Details
-              </Button>
-            </Box>
-          </Box>
-        )}
-      </Box>
-
-      <Box sx={{ position: "relative", borderTop: 1, borderColor: "divider", pt: 1 }}>
-        {away && (
-          <Button
-            size="small"
-            variant="contained"
-            startIcon={<ArrowDown size={15} />}
-            onClick={toLatest}
-            sx={{
-              position: "absolute",
-              bottom: "100%",
-              left: "50%",
-              transform: "translateX(-50%)",
-              mb: 1,
-              borderRadius: 5,
-              whiteSpace: "nowrap",
-            }}
-          >
-            {asking ? "Your agent has a question" : "Latest"}
-          </Button>
-        )}
-        <CommandHints text={text} onPick={setText} />
-        {about && (
-          <Box sx={{ px: 1.5, pb: 1 }}>
-            <Chip
-              size="small"
-              label={`About ${about.name}`}
-              title="Your agent gets the project's goal and context with your first message"
-              onDelete={() => useAgentStore.setState({ about: null })}
-            />
-          </Box>
-        )}
-        <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
-          <TextField
-            fullWidth
-            multiline
-            maxRows={8}
-            size="small"
-            placeholder={busy ? "Add to what it's doing…" : "Ask your agent…"}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-            sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
-          />
-          {busy && !text.trim() ? (
-            <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
-              <Square size={16} />
-            </IconButton>
-          ) : (
-            <IconButton
-              onClick={submit}
-              disabled={!text.trim()}
-              sx={{
-                bgcolor: "text.primary",
-                color: "background.paper",
-                "&:hover": { bgcolor: "text.secondary" },
+          {sessionId && items.length > 0 && (
+            <AddToProject
+              size={18}
+              conversation={{
+                sessionId,
+                title,
+                agent: agentId ?? undefined,
+                cwd: folder ?? undefined,
               }}
-              aria-label="Send"
+            />
+          )}
+          {isDesktopApp() && (
+            <Tooltip title="Connect a device">
+              <IconButton onClick={() => navigate("/devices")} aria-label="Connect a device">
+                <MonitorSmartphone size={18} />
+              </IconButton>
+            </Tooltip>
+          )}
+          <Tooltip title="New conversation">
+            <span>
+              <IconButton
+                disabled={!ready}
+                onClick={(e) => fresh.start(e.currentTarget, cwd ?? undefined)}
+                aria-label="New conversation"
+              >
+                <SquarePen size={18} />
+              </IconButton>
+            </span>
+          </Tooltip>
+          {fresh.element}
+        </Box>
+        <Box sx={{ px: 2, pb: 1 }}>
+          <StatusChip onClick={() => setDetailsOpen(true)} />
+        </Box>
+        <ContextMeter />
+
+        <Box
+          ref={scroller}
+          onScroll={onScroll}
+          sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: 1 }}
+        >
+          {loading && (
+            <Box sx={{ display: "flex", justifyContent: "center", py: 3 }}>
+              <Typography sx={{ fontSize: 13.5, color: "text.secondary" }}>
+                <ThinkingDots label="Opening conversation" />
+              </Typography>
+            </Box>
+          )}
+          <Starting />
+          {!loading && !starting && items.length === 0 && !problem && (
+            <Box sx={{ px: 3, py: 4, textAlign: "center" }}>
+              <Box sx={{ mb: 1.5 }}>
+                <KarmMark />
+              </Box>
+              <Typography color="text.secondary" sx={{ mb: 2 }}>
+                {status === "connecting"
+                  ? `Connecting to ${node?.name ?? "your computer"}…`
+                  : `Ask your agent to do something on ${node?.name ?? "your computer"}. It will ask before running commands.`}
+              </Typography>
+              {ready &&
+                STARTERS.map((s) => (
+                  <Chip
+                    key={s}
+                    label={s}
+                    onClick={() => {
+                      setText("");
+                      setDraft("");
+                      send(s);
+                    }}
+                    sx={{ m: 0.5 }}
+                    variant="outlined"
+                  />
+                ))}
+            </Box>
+          )}
+          {items.map((it, i) => (
+            <Item key={it.id} item={it} last={i === items.length - 1} busy={busy} />
+          ))}
+          {typing && (
+            <Box sx={{ px: 2.5, py: 1, fontSize: 13, color: "text.secondary" }}>
+              <ThinkingDots
+                label={last?.kind === "tool" || last?.kind === "agent" ? "Working" : "Thinking"}
+              />
+            </Box>
+          )}
+          {problem && (status === "offline" || status === "connecting") && (
+            <Box
+              sx={{
+                mx: 2,
+                my: 2,
+                p: 1.5,
+                borderRadius: 2,
+                bgcolor: "#fff7e6",
+                color: "#7a5300",
+                border: 1,
+                borderColor: "#f1dfb8",
+              }}
             >
-              <ArrowUp size={18} />
-            </IconButton>
+              <Typography sx={{ fontSize: 14 }}>{problem}</Typography>
+              <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
+                <Button size="small" disabled={status === "connecting"} onClick={retryNow}>
+                  {status === "connecting" ? "Trying…" : "Try again"}
+                </Button>
+                <Button size="small" color="inherit" onClick={() => setDetailsOpen(true)}>
+                  Details
+                </Button>
+              </Box>
+            </Box>
           )}
         </Box>
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: 0.25,
-            px: 1.5,
-            pt: 0.25,
-            pb: { xs: "6px", md: "max(6px, env(safe-area-inset-bottom))" }, // phones: the tabs have it
-            minHeight: 30,
-          }}
-        >
-          {options.map((o) => (
-            <OptionPicker key={o.id} option={o} />
-          ))}
-        </Box>
-      </Box>
 
-      <KarmTabs />
+        <Box sx={{ position: "relative", borderTop: 1, borderColor: "divider", pt: 1 }}>
+          {away && (
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={<ArrowDown size={15} />}
+              onClick={toLatest}
+              sx={{
+                position: "absolute",
+                bottom: "100%",
+                left: "50%",
+                transform: "translateX(-50%)",
+                mb: 1,
+                borderRadius: 5,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {asking ? "Your agent has a question" : "Latest"}
+            </Button>
+          )}
+          <CommandHints
+            text={text}
+            onPick={(value) => {
+              setText(value);
+              setDraft(value);
+            }}
+          />
+          {about && (
+            <Box sx={{ px: 1.5, pb: 1 }}>
+              <Chip
+                size="small"
+                label={`About ${about.name}`}
+                title="Your agent gets the project's goal and context with your first message"
+                onDelete={() => useAgentStore.setState({ about: null })}
+              />
+            </Box>
+          )}
+          <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
+            <TextField
+              fullWidth
+              multiline
+              maxRows={8}
+              size="small"
+              placeholder={busy ? "Add to what it's doing…" : "Ask your agent…"}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                setDraft(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+              sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
+            />
+            {busy && !text.trim() ? (
+              <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
+                <Square size={16} />
+              </IconButton>
+            ) : (
+              <IconButton
+                onClick={submit}
+                disabled={!text.trim()}
+                sx={{
+                  bgcolor: "text.primary",
+                  color: "background.paper",
+                  "&:hover": { bgcolor: "text.secondary" },
+                }}
+                aria-label="Send"
+              >
+                <ArrowUp size={18} />
+              </IconButton>
+            )}
+          </Box>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: 0.25,
+              px: 1.5,
+              pt: 0.25,
+              pb: { xs: "6px", md: "max(6px, env(safe-area-inset-bottom))" }, // phones: the tabs have it
+              minHeight: 30,
+            }}
+          >
+            {options.map((o) => (
+              <OptionPicker key={o.id} option={o} />
+            ))}
+          </Box>
+        </Box>
+
+        <KarmTabs />
+      </Box>
       <ConversationList open={listOpen} onClose={() => setListOpen(false)} />
       <ConnectionDetails open={detailsOpen} onClose={() => setDetailsOpen(false)} />
     </Box>

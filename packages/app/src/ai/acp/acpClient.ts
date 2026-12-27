@@ -97,6 +97,13 @@ export interface OpenedSession {
   configOptions: ConfigOption[];
 }
 
+/** A turn finished on the home node (also for a conversation in a background tab). */
+export interface TurnDoneInfo {
+  sessionId: string;
+  stopReason?: StopReason | string | null;
+  error?: { code?: number; message?: string } | null;
+}
+
 /** A slash command the agent offers, e.g. /review. */
 export interface AgentCommand {
   name: string;
@@ -116,8 +123,10 @@ export interface AcpEvents {
   onCommands?(commands: AgentCommand[]): void;
   /** Which conversations are open where (sent by the Karm home node). */
   onLive?(sessions: LiveSession[]): void;
-  /** The agent behind this conversation stopped (the home node can restart it). */
-  onSessionEnded?(reason: string): void;
+  /** A turn finished, including in a conversation this device is not viewing. */
+  onTurnDone?(info: TurnDoneInfo): void;
+  /** A conversation's agent stopped, or the conversation was deleted. */
+  onSessionEnded?(sessionId: string, reason: string): void;
   /** The projects on the home node changed. */
   onProjects?(projects: unknown[]): void;
   /** A project's board changed; `cards` counts them by column. */
@@ -173,9 +182,19 @@ export class AcpClient {
             String(params.projectId),
             params.cards as Record<string, number> | undefined,
           ),
+        "_karm/turn_done": (params) => {
+          const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+          if (!sessionId) return;
+          this.events.onTurnDone?.({
+            sessionId,
+            stopReason: params.stopReason as TurnDoneInfo["stopReason"],
+            error: (params.error as TurnDoneInfo["error"]) ?? null,
+          });
+        },
         "_karm/session_ended": (params) => {
-          if (params.sessionId === this.sessionId)
-            this.events.onSessionEnded?.(String(params.reason ?? "The agent stopped"));
+          const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+          if (sessionId)
+            this.events.onSessionEnded?.(sessionId, String(params.reason ?? "The agent stopped"));
         },
         "_karm/permission_resolved": (params) => {
           if (params.sessionId !== this.sessionId) return;
