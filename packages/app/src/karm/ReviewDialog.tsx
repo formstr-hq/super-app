@@ -16,6 +16,8 @@ import type { AgentInfo } from "../ai/acp/acpClient";
 
 import { useAgentStore } from "./agentStore";
 import { requestReview, type ProjectCard } from "./boards";
+import { FolderField } from "./FolderPicker";
+import { savedHomeNode } from "./homeNodeLink";
 import { message, Problem } from "./projectParts";
 
 const IDEAS = [
@@ -43,23 +45,28 @@ export function ReviewDialog({
   card,
   onClose,
   onAsk,
+  savedFolder,
 }: {
   projectId: string;
   card: ProjectCard;
   onClose: () => void;
   /** Use a computer's project when this card is on a shared board without one locally. */
-  onAsk?: (agent: string, instructions: string) => Promise<void>;
+  onAsk?: (agent: string, instructions: string, folder?: string) => Promise<void>;
+  /** The connected computer's folder for this shared project, if it already has one. */
+  savedFolder?: string;
 }) {
   const agents = useAgentStore((s) => s.agents);
+  const computer = savedHomeNode()?.name ?? "your computer";
   const [agent, setAgent] = useState(() => suggested(agents, card.agent));
   const [instructions, setInstructions] = useState("");
+  const [folder, setFolder] = useState("");
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const ask = async () => {
     setStarting(true);
     setProblem(null);
     try {
-      if (onAsk) await onAsk(agent, instructions);
+      if (onAsk) await onAsk(agent, instructions, folder.trim() || undefined);
       else await requestReview(projectId, card.id, agent, instructions);
       onClose();
     } catch (e) {
@@ -104,6 +111,21 @@ export function ReviewDialog({
             maxRows={12}
             slotProps={{ htmlInput: { maxLength: 4000 } }}
           />
+          {onAsk && !savedFolder && (
+            <FolderField
+              label="Project folder (optional)"
+              placeholder="~/Documents/project"
+              value={folder}
+              disabled={starting}
+              onChange={setFolder}
+              helperText={`On ${computer}. Where the agent works on this project. Leave empty to use its work folder.`}
+            />
+          )}
+          {onAsk && savedFolder && (
+            <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+              Works in {savedFolder} on {computer}. Change the folder from the project page.
+            </Typography>
+          )}
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
             {IDEAS.filter((i) => !instructions.includes(i.text)).map((i) => (
               <Chip

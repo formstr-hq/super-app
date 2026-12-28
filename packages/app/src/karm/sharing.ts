@@ -204,12 +204,17 @@ async function connectComputer(projectId: string, board: KanbanBoard): Promise<K
  * agents can work on this board's cards from any computer. Reuses one that is
  * already linked; otherwise makes it and adds this computer to the board.
  */
-export async function attachSharedProject(board: KanbanBoard, saved: SavedBoard): Promise<string> {
+export async function attachSharedProject(
+  board: KanbanBoard,
+  saved: SavedBoard,
+  folder?: string,
+): Promise<string> {
   const me = await signer.getPublicKey();
   const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
   if (!accounts.includes(me))
     throw new Error("Add your account to the computer first: on the computer, open Devices.");
   const called = profileName(me);
+  const localFolder = folder?.trim();
   const { project, created } = await karmRequest<{ project: Project; created: boolean }>(
     "projects/link_shared",
     {
@@ -219,6 +224,7 @@ export async function attachSharedProject(board: KanbanBoard, saved: SavedBoard)
         name: board.title,
         goal: board.description || undefined,
         account: { pubkey: me, name: called === formatNpub(me) ? undefined : called },
+        ...(localFolder ? { folder: localFolder } : {}),
       },
     },
   );
@@ -420,13 +426,17 @@ export async function projectInvitations(projects: Project[]): Promise<ProjectIn
 }
 
 /** Join: a project here, with the shared board as its board. Returns its id. */
-export async function acceptInvitation({ name, invitation }: ProjectInvitation): Promise<string> {
+export async function acceptInvitation(
+  { name, invitation }: ProjectInvitation,
+  folder?: string,
+): Promise<string> {
   const me = await signer.getPublicKey();
   const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
   if (!accounts.includes(me))
     throw new Error("Add your account to the computer first: on the computer, open Devices.");
   const board = await teamSdk.openTeam(invitation.coordinate, invitation.viewKey);
   if (!board) throw new Error("The shared project can't be reached right now. Try again.");
+  const localFolder = folder?.trim();
   let id = unfinished.get(invitation.coordinate);
   if (!id) {
     const called = profileName(me);
@@ -435,9 +445,12 @@ export async function acceptInvitation({ name, invitation }: ProjectInvitation):
         name,
         goal: board.description,
         account: { pubkey: me, name: called === formatNpub(me) ? undefined : called },
+        ...(localFolder ? { folder: localFolder } : {}),
       })
     ).id;
     unfinished.set(invitation.coordinate, id);
+  } else if (localFolder) {
+    await saveProject({ id, folder: localFolder });
   }
   await connectComputer(id, board);
   await teamSdk.acceptInvitation(invitation);

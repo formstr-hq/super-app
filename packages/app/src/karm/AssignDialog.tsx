@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { useAccountName } from "./accounts";
 import { AgentFields } from "./AgentFields";
+import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { message, Problem } from "./projectParts";
 import { agentsHere, otherComputers, runOnOther, type OtherComputer, type RunAgent } from "./runs";
@@ -35,6 +36,7 @@ export function AssignDialog({
   cardId,
   onGive,
   board,
+  savedFolder,
   onAsked,
   onClose,
 }: {
@@ -42,20 +44,24 @@ export function AssignDialog({
   projectId?: string;
   cardId: string;
   /** Start one on the connected computer, if there is one. */
-  onGive?: (agent?: string, model?: string) => Promise<unknown>;
+  onGive?: (agent?: string, model?: string, folder?: string) => Promise<unknown>;
   /** The shared board, if it's shared. */
   board?: () => Promise<KanbanBoard>;
+  /** The connected computer's folder for this shared project, if it already has one. */
+  savedFolder?: string;
   /** Another computer took it. */
   onAsked: (computer: string) => void;
   onClose: () => void;
 }) {
   const hasHere = !!onGive;
+  const computer = savedHomeNode()?.name ?? "your computer";
   const [here, setHere] = useState<RunAgent[] | null>(null);
   const [others, setOthers] = useState<{ board: KanbanBoard; found: OtherComputer[] } | null>(null);
   const [looking, setLooking] = useState(false);
   const [place, setPlace] = useState(hasHere ? HERE : "");
   const [picked, setPicked] = useState("");
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const [folder, setFolder] = useState("");
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -103,8 +109,10 @@ export function AssignDialog({
     setStarting(true);
     setProblem(null);
     try {
-      if (place === HERE) await onGive?.(agent.id, model || undefined);
-      else if (other && others) {
+      if (place === HERE) {
+        if (projectId) await onGive?.(agent.id, model || undefined);
+        else await onGive?.(agent.id, model || undefined, folder.trim() || undefined);
+      } else if (other && others) {
         const run = { card: cardId, agent: agent.id, ...(model ? { model } : {}) };
         await runOnOther(others.board, other, run);
         onAsked(other.name);
@@ -156,6 +164,21 @@ export function AssignDialog({
               setModel(m);
             }}
           />
+          {place === HERE && hasHere && !projectId && !savedFolder && (
+            <FolderField
+              label="Project folder (optional)"
+              placeholder="~/Documents/project"
+              value={folder}
+              disabled={starting}
+              onChange={setFolder}
+              helperText={`On ${computer}. Where the agent works on this project. Leave empty to use its work folder.`}
+            />
+          )}
+          {place === HERE && hasHere && !projectId && savedFolder && (
+            <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+              Works in {savedFolder} on {computer}. Change the folder from the project page.
+            </Typography>
+          )}
           {other && (
             <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
               It works in that computer’s copy of the project and uses its owner’s AI account. If

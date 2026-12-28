@@ -54,6 +54,22 @@ export interface ContextFile {
   version: string;
 }
 
+export interface FolderListing {
+  /** The folder being looked at, as a full path. */
+  path: string;
+  /** The same, with the computer's home shown as ~. */
+  label: string;
+  /** Its parent folder, or null at the top of the filesystem. */
+  parent: string | null;
+  folders: Array<{ name: string; path: string }>;
+  shortcuts: Array<{ name: string; path: string }>;
+  truncated?: boolean;
+}
+
+/** Folders on the home node, for the folder picker. Empty path starts at its work folder/home. */
+export const listFolders = (path?: string) =>
+  karmRequest<FolderListing>("projects/folders", path ? { path } : {});
+
 export async function saveProject(project: ProjectFields): Promise<Project> {
   const res = await karmRequest<{ project: Project }>("projects/save", { project });
   // Show it now; the computer's own update follows.

@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +12,7 @@ import { join } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { ProjectStore } from "./projects";
+import { listFolders, ProjectStore } from "./projects";
 
 let dir: string;
 let file: string;
@@ -47,6 +48,49 @@ describe("ProjectStore", () => {
     expect(p).toMatchObject({ folder: homedir(), folderLabel: "~" });
     expect(store.save({ id: p.id, folder: dir }).folderLabel).toBe(dir);
     expect(store.save({ id: p.id, folder: "" }).folderLabel).toBeUndefined();
+  });
+
+  it("lists only the folders that exist for the folder picker", () => {
+    mkdirSync(join(dir, "work", "Beta"), { recursive: true });
+    mkdirSync(join(dir, "work", "alpha"), { recursive: true });
+    mkdirSync(join(dir, "work", "empty"), { recursive: true });
+    writeFileSync(join(dir, "work", "notes.md"), "x");
+    const listing = listFolders(join(dir, "work"), { cwd: join(dir, "work") });
+    expect(listing.label).toBe(join(dir, "work"));
+    expect(listing.folders.map((f) => f.name)).toEqual(["alpha", "Beta", "docs", "empty"]);
+    expect(listing.folders[0].path).toBe(join(dir, "work", "alpha"));
+    expect(listing.parent).toBe(join(dir));
+    expect(listing.shortcuts.map((s) => s.name)).toEqual(["Home", "Work folder"]);
+    expect(() => listFolders(join(dir, "missing"))).toThrow(/no folder/);
+    expect(() => listFolders("work")).toThrow(/full path/);
+    // A folder with no child folders is still a valid place to choose.
+    expect(listFolders(join(dir, "work", "empty")).folders).toEqual([]);
+    // With no path, starts at the work folder when it exists, else the home folder.
+    expect(listFolders("", { cwd: join(dir, "work") }).label).toBe(join(dir, "work"));
+    expect(listFolders("", { cwd: join(dir, "missing") }).path).toBe(homedir());
+  });
+
+  it("says plainly when a folder can't be opened", () => {
+    if (process.getuid?.() === 0) return;
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o000);
+    try {
+      expect(() => listFolders(locked)).toThrow("You don't have permission to open this folder.");
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  it("caps a huge folder alphabetically, not in filesystem order", () => {
+    const big = join(dir, "big");
+    mkdirSync(big);
+    for (let i = 0; i < 505; i++) mkdirSync(join(big, `d${String(i).padStart(3, "0")}`));
+    const listing = listFolders(big);
+    expect(listing.truncated).toBe(true);
+    expect(listing.folders).toHaveLength(500);
+    expect(listing.folders[0].name).toBe("d000");
+    expect(listing.folders.at(-1)?.name).toBe("d499");
   });
 
   it("keeps the context file inside the project's folder", () => {
@@ -101,6 +145,22 @@ describe("ProjectStore", () => {
     expect(() => store.linkShared({ name: "Bad" }, { ...shared, coordinate: "nope" })).toThrow(
       /shared project/,
     );
+  });
+
+  it("keeps the local folder chosen for a shared project on this computer", () => {
+    const shared = { coordinate: `32301:${"a".repeat(64)}:board-2`, key: "nsec1test" };
+    const work = join(dir, "work");
+    const linked = store.linkShared({ name: "Karm", folder: work }, shared);
+    expect(linked.project).toMatchObject({ folder: work, folderLabel: work });
+
+    // A later link from a device that knows no folder keeps the one already set.
+    expect(store.linkShared({ name: "Karm" }, shared).project.folder).toBe(work);
+    // A newly chosen folder is checked on this computer and replaces it.
+    expect(store.linkShared({ name: "Karm", folder: "~" }, shared).project.folderLabel).toBe("~");
+    expect(() => store.linkShared({ name: "Karm", folder: "/no/such/folder" }, shared)).toThrow(
+      /no folder/,
+    );
+    expect(store.list()[0].folder).toBe(homedir());
   });
 
   it("refuses to start on a damaged file instead of overwriting it", () => {
