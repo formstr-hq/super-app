@@ -132,6 +132,11 @@ export class CardWork {
         return changed(this.link(project, cardId, params.target, params.title, account));
       case "_karm/board/unlink":
         return changed(this.boards.unlink(id, cardId, params.linkId));
+      case "_karm/board/assign":
+        if (!project.shared) throw new Error("Share the project first, to assign cards to people.");
+        return changed(
+          this.boards.setAssigned(id, cardId, params.person, params.assigned !== false),
+        );
       case "_karm/board/delete":
         if (this.working(this.boards.card(id, cardId)))
           throw new Error("An agent is working on this card. Stop it first.");

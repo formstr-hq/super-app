@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 
 import type { Account } from "./authors.js";
 import type { Card } from "./boards.js";
-import { cardText, othersNote, titleOf } from "./cardText.js";
+import { assignedTo, cardText, othersNote, titleOf } from "./cardText.js";
 
 export const MCP_NAME = "karm";
 export const MCP_PATH = "/mcp";
@@ -48,12 +48,13 @@ interface Tool {
   run(board: AgentBoard, args: Record<string, unknown>): string;
 }
 
-const line = (c: Card, me?: Account) => `- [${c.column}] ${titleOf(c, me)} (id: ${c.id})`;
+const line = (c: Card, me?: Account, assigned = "") =>
+  `- [${c.column}] ${titleOf(c, me)} (id: ${c.id})${assigned && ` assigned to ${assigned}`}`;
 
-function describe(c: Card, me?: Account): string {
+function describe(c: Card, me?: Account, assigned = ""): string {
   const { title, description, links, comments } = cardText(c, me);
   return [
-    `${title}\nid: ${c.id}\ncolumn: ${c.column}`,
+    `${title}\nid: ${c.id}\ncolumn: ${c.column}${assigned && `\nassigned to: ${assigned}`}`,
     description,
     links && `Links:\n${links}`,
     comments(() => true),
@@ -66,13 +67,14 @@ function describe(c: Card, me?: Account): string {
 const TOOLS: Tool[] = [
   {
     name: "list_cards",
-    description: "List the cards on this project's board, with their columns and ids.",
+    description:
+      "List the cards on this project's board, with their columns, ids and who they're assigned to.",
     properties: {},
     readOnly: true,
     run: (b) =>
       b
         .cards()
-        .map((c) => line(c, b.account()))
+        .map((c, _, all) => line(c, b.account(), assignedTo(c, all, b.account())))
         .join("\n") || "The board is empty.",
   },
   {
@@ -81,7 +83,10 @@ const TOOLS: Tool[] = [
     properties: { card_id: CARD_ID },
     required: ["card_id"],
     readOnly: true,
-    run: (b, a) => describe(b.card(a.card_id), b.account()),
+    run: (b, a) => {
+      const card = b.card(a.card_id);
+      return describe(card, b.account(), assignedTo(card, b.cards(), b.account()));
+    },
   },
   {
     name: "add_card",

@@ -4,13 +4,14 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { karmRequest, useAgentStore } from "./agentStore";
+import { AssignedToYou } from "./assignees";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
-import { attachSharedProject, findSharedProject } from "./sharing";
+import { attachSharedProject, findSharedProject, peopleOn } from "./sharing";
 import { SyncLine } from "./SyncLine";
 import { useSharedProject } from "./useSharedProject";
 
@@ -19,8 +20,9 @@ export function SharedProjectPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
+  const shared = useSharedProject(id);
   const { opened, writes, move, problem, failedMove, current, saving, again, pubkey, locked } =
-    useSharedProject(id);
+    shared;
   const card = opened?.cards.find((c) => c.id === params.get("card"));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
@@ -97,8 +99,21 @@ export function SharedProjectPage() {
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
             Agents, docs and conversations are on your computer. Connect to it to use them.
           </Typography>
-          <SyncLine current={current} saving={saving} problem={problem} board={opened.board} />
+          <SyncLine
+            current={current}
+            saving={saving}
+            problem={problem}
+            board={opened.board}
+            onCheck={() => void shared.check()}
+            checking={shared.checking}
+            checkedAt={shared.checkedAt}
+          />
           <Problem text={failedMove} />
+          <AssignedToYou
+            cards={opened.cards}
+            me={pubkey ?? undefined}
+            onOpen={(cardId) => setParams({ card: cardId })}
+          />
           <ProjectBoard
             projectId={id}
             cards={opened.cards}
@@ -115,6 +130,8 @@ export function SharedProjectPage() {
               onClose={() => setParams({})}
               board={() => Promise.resolve(opened.board)}
               projectFolder={savedFolder}
+              me={pubkey ?? undefined}
+              loadPeople={() => Promise.resolve(peopleOn(opened.board).map((p) => p.pubkey))}
               onGive={
                 onComputer
                   ? (agent, model, folder) => runOnComputer("give", agent, { model, folder })

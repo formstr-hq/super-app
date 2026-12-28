@@ -98,6 +98,7 @@ export function readCards(
         description: c.description,
         author,
         column: COLUMNS.find((x) => x.id === c.status)?.id ?? "todo",
+        assignees: c.assignees.filter((p) => HEX.test(p)),
         agent: worker?.[1] || undefined,
         agentName: nameOf(worker?.[4]),
         model: nameOf(worker?.[5]),
@@ -241,6 +242,13 @@ export function sharedWrites(
         id,
         (await linkTags(id)).filter((t) => t[1] !== linkId),
       ),
+    async assignCard(_, id, person, assigned) {
+      const { assignees } = find(await current(), id);
+      if (assignees.includes(person) === assigned) return;
+      await change(id, {
+        assignees: assigned ? [...assignees, person] : assignees.filter((p) => p !== person),
+      });
+    },
     async deleteCard(_, id) {
       const now = await current();
       changed({ card: await teamSdk.binCard(now.board, find(now, id)) });

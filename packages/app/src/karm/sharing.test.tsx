@@ -55,12 +55,18 @@ vi.mock("@formstr/core", async (original) => ({
 }));
 vi.mock("../stores", () => ({
   useAuthStore: (pick: (s: object) => unknown = (s) => s) =>
-    pick({ pubkey: "someone", locked: false }),
+    pick({ pubkey: signedIn, locked: false }),
 }));
-vi.mock("../lib/profileCache", () => ({ useProfileName: () => "", profileName: () => "" }));
+vi.mock("../lib/profileCache", () => ({
+  useProfileName: () => "",
+  useProfile: () => null,
+  profileName: () => "",
+}));
 
 import { NotSentError, RelaysUnreachableError } from "@formstr/core";
 import { LocalSigner } from "@formstr/kanban-team";
+
+import { formatNpub } from "../lib/npub";
 
 import * as agent from "./agentStore";
 import { Invitations } from "./Invitations";
@@ -72,6 +78,7 @@ import { fetchShared, sharedWrites } from "./sharedBoard";
 import { SharedProjectPage } from "./SharedProjectPage";
 import { teamRelays, teamSdk } from "./sharing";
 
+let signedIn = "someone";
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
 const as = (who: LocalSigner) => (world.signer = who);
 const project = (more: Partial<Project> = {}): Project => ({
@@ -95,6 +102,7 @@ beforeEach(async () => {
   world.events = [];
   world.reads = "answer";
   world.writes = "accept";
+  signedIn = "someone";
   shared = undefined;
   failStart = false;
   accounts = [await owner.getPublicKey(), await friend.getPublicKey()];
@@ -359,6 +367,48 @@ describe("signed in on a device that isn't connected to a computer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add card" }));
   };
 
+  it("assigns a card to someone, who then sees it as theirs", async () => {
+    const view = await share();
+    await invite();
+    view.unmount();
+    const board = (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
+    await teamSdk.createCard(board, { title: "Pick a date", status: "todo" });
+    const [me, them] = [await owner.getPublicKey(), await friend.getPublicKey()];
+    signedIn = me;
+    visit();
+    fireEvent.click(await screen.findByRole("button", { name: /^Karm/ }));
+    fireEvent.click(await screen.findByText("Pick a date"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Not assigned to anyone")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Assign" }));
+    // You come first.
+    const people = await screen.findAllByRole("menuitemcheckbox");
+    expect(people.map((p) => p.textContent)).toEqual([`${formatNpub(me)} (you)`, formatNpub(them)]);
+    const assignees = async () =>
+      (await fetchShared((await teamSdk.openTeam(shared!.coordinate, shared!.key))!)).cards[0]
+        .assignees;
+    fireEvent.click(people[1]);
+    await waitFor(async () => expect(await assignees()).toEqual([them]));
+    fireEvent.click(people[0]);
+    await waitFor(async () => expect((await assignees())!.sort()).toEqual([me, them].sort()));
+    fireEvent.click(people[1]);
+    await waitFor(async () => expect(await assignees()).toEqual([me]));
+    // On top of the board, outside it.
+    expect(await screen.findByText("Assigned to you")).toBeTruthy();
+  });
+
+  it("checks for changes when asked", async () => {
+    await openBoard();
+    // Someone else's change, and no news of it.
+    const board = (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
+    await teamSdk.createCard(board, { title: "Book the hall", status: "todo" });
+    expect(screen.queryByText("Book the hall")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Check for changes" }));
+    expect(screen.getByText("Checking for changes…")).toBeTruthy();
+    expect(await screen.findByText("Book the hall")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Checking for changes…")).toBeNull());
+  });
+
   it("closes the new card's dialog once it's saved, however slow reading is", async () => {
     await openBoard();
     // Everything but the write itself hangs, as with a relay that stopped answering.
@@ -509,6 +559,32 @@ describe("what each relay has of a shared board", () => {
     await screen.findByRole("button", { name: "Check again" });
     compare.mockRestore();
     resend.mockRestore();
+  });
+
+  it("asks the computer to check the relays, then gets its board again", async () => {
+    agent.useAgentStore.setState({ connect: async () => {} });
+    await page();
+    await waitFor(() => expect(request).toHaveBeenCalledWith("board/get", { projectId: "p1" }));
+    request.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Check for changes" }));
+    await screen.findByText(/up to date, checked /);
+    await waitFor(() =>
+      expect(request.mock.calls.map(([what]) => what)).toEqual(["share/refresh", "board/get"]),
+    );
+
+    request.mockRejectedValueOnce(new Error("Lost the connection."));
+    fireEvent.click(screen.getByRole("button", { name: "Check for changes" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Lost the connection.");
+  });
+
+  it("asks for a folder once, and only on the overview", async () => {
+    await page();
+    const tab = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
+    tab("Board");
+    tab("Overview");
+    expect(screen.getAllByText("Choose this project's folder")).toHaveLength(1);
+    tab("Board");
+    expect(screen.queryByText("Choose this project's folder")).toBeNull();
   });
 
   it("counts what's being sent, on the page and where it was shared", async () => {

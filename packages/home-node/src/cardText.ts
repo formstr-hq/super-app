@@ -25,6 +25,22 @@ export function titleOf(card: Card, me?: Account): string {
   return byOthers(card.titleBy, me) ? oneLine(card.title) : card.title;
 }
 
+/** Who a card is assigned to, by the names people have on the board; "" for nobody. */
+export function assignedTo(card: Card, all: Card[], me?: Account): string {
+  if (!card.assignees?.length) return "";
+  const names = new Map<string, Account>();
+  for (const c of all)
+    for (const a of [c.author?.account, c.runFor, ...c.comments.map((x) => x.account)])
+      if (a?.name) names.set(a.pubkey, a);
+  return card.assignees
+    .map((pubkey) =>
+      pubkey === me?.pubkey
+        ? `${accountName(me, me)} (who you work for)`
+        : accountName(names.get(pubkey) ?? { pubkey }, me),
+    )
+    .join(", ");
+}
+
 const indent = (text: string) => text.replace(/^/gm, "  ");
 
 export function cardText(card: Card, me?: Account) {

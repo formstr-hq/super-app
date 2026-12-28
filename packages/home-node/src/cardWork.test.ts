@@ -579,6 +579,27 @@ describe("projects with an account", () => {
     });
   });
 
+  it("assign a card to people once they're shared, which starts nothing, and tell agents", async () => {
+    const t = await shared();
+    const card = await t.addCard();
+    const assign = (person: unknown, assigned = true) =>
+      t.request("_karm/board/assign", { ...t.p, cardId: card.id, person, assigned });
+    expect((await assign(bob.pubkey))?.error?.message).toMatch(/Share the project first/);
+    t.projects.setShared(t.p.projectId, { coordinate: "32301:x:y", key: "nsec1" });
+    expect((await assign("Bob"))?.error?.message).toBe("Choose a person.");
+    await assign(bob.pubkey);
+    await assign(bob.pubkey);
+    await assign(alice.pubkey);
+    expect((await t.card()).assignees).toEqual([alice.pubkey, bob.pubkey].sort());
+    expect(t.sent("session/new")).toHaveLength(0);
+
+    await t.request("_karm/board/give", { ...t.p, cardId: card.id });
+    const text = t.use("get_card", { card_id: card.id });
+    expect(text).toMatch(/assigned to: .*Alice \(who you work for\)/);
+    await assign(alice.pubkey, false);
+    expect(t.use("list_cards", {})).toMatch(/assigned to npub1/);
+  });
+
   it("show an agent two accounts' comments under different names", async () => {
     const t = await shared();
     const card = await t.addCard();

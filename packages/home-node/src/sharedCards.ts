@@ -16,7 +16,14 @@ import {
 } from "@formstr/kanban-sdk";
 
 import { cleanName, type Account, type Author } from "./authors.js";
-import { isColumn, MAX, type Card, type CardComment, type CardLink } from "./boards.js";
+import {
+  cleanAssignees,
+  isColumn,
+  MAX,
+  type Card,
+  type CardComment,
+  type CardLink,
+} from "./boards.js";
 
 /** What of a card is shared, one entry per thing that changes on its own. */
 export interface SharedFields {
@@ -24,11 +31,20 @@ export interface SharedFields {
   description: string;
   place: { column: Card["column"]; rank: number };
   links: CardLink[];
+  assignees: string[];
   agent: { id: string; for?: Account; name?: string; model?: string } | null;
   review: { agent: string; account?: Account } | null;
 }
 export type Field = keyof SharedFields;
-export const FIELDS: Field[] = ["title", "description", "place", "links", "agent", "review"];
+export const FIELDS: Field[] = [
+  "title",
+  "description",
+  "place",
+  "links",
+  "assignees",
+  "agent",
+  "review",
+];
 
 /** A card as it was when both sides last agreed. */
 export interface Synced {
@@ -94,6 +110,7 @@ export function fieldsOf(card: Card): SharedFields {
       ...(l.title ? { title: l.title } : {}),
       ...(l.account ? { account: plain(l.account) } : {}),
     })),
+    assignees: cleanAssignees(card.assignees),
     agent: card.agent
       ? {
           id: card.agent,
@@ -116,7 +133,11 @@ export const changedFields = (
   here: SharedFields,
   agreed: SharedFields,
   there: SharedFields,
-): Field[] => FIELDS.filter((f) => !same(here[f], agreed[f]) && !same(here[f], there[f]));
+): Field[] => {
+  // Saved before cards could be assigned: nobody was, so what others did since comes in.
+  const before = { ...agreed, assignees: agreed.assignees ?? [] };
+  return FIELDS.filter((f) => !same(here[f], before[f]) && !same(here[f], there[f]));
+};
 
 const accountTags = (a: Account | undefined) => [a?.pubkey ?? "", a?.name ?? ""];
 
@@ -146,6 +167,8 @@ export function draftOf(fields: SharedFields, only: Field[], card: Card, me: Acc
           l.title ?? "",
           ...accountTags(l.account),
         ]);
+    } else if (field === "assignees") {
+      draft.assignees = fields.assignees;
     } else if (field === "agent") {
       extraTags.push(
         fields.agent
@@ -267,6 +290,7 @@ export function readRemote(
         description: cut(card.description, MAX.description),
         place: { column: isColumn(card.status) ? card.status : "todo", rank: card.rank },
         links,
+        assignees: cleanAssignees(card.assignees),
         agent: agent?.[1]
           ? {
               id: cut(agent[1], 100),
@@ -352,6 +376,10 @@ function merge(card: Card, started: Card, r: RemoteCard, me: Account): Card {
     next.rank = r.fields.place.rank;
   }
   if (take("links") && mark()) next.links = r.fields.links;
+  if (take("assignees") && mark()) {
+    if (r.fields.assignees.length) next.assignees = r.fields.assignees;
+    else delete next.assignees;
+  }
   if (take("agent") && mark()) {
     // Somebody else's agent has it now: our conversation about it isn't the card's any more.
     if (r.fields.agent?.for?.pubkey !== me.pubkey || r.fields.agent.id !== card.agent)

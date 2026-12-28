@@ -161,10 +161,17 @@ export class TeamBoards {
         return this.start(project.id, params);
       case "_karm/share/info":
         if (!project.shared) throw new Error("This project isn't shared.");
-        return { ...this.status(project.id), key: project.shared.key };
+        return {
+          ...this.status(project.id),
+          key: project.shared.key,
+          people: this.people(project.id),
+        };
       case "_karm/share/refresh":
         this.run(project.id).relays.wake();
-        await this.sync(project.id);
+        // One that was already going may have read the cards before the latest change.
+        await this.running.get(project.id)?.syncing;
+        // Listening again too, in case that had quietly stopped.
+        await this.sync(project.id, true);
         return { ...this.status(project.id) };
       case "_karm/share/stop":
         this.forget(project.id);
@@ -174,6 +181,12 @@ export class TeamBoards {
       default:
         throw new Error("This computer's Karm doesn't know how to do that. Update it there.");
     }
+  }
+
+  /** Who is on it, as last seen on the relays; undefined before they first answered. */
+  private people(projectId: string): string[] | undefined {
+    const board = this.running.get(projectId)?.board;
+    return board && [board.pubkey, ...board.admins, ...board.participants];
   }
 
   /**

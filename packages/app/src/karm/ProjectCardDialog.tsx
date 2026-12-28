@@ -21,6 +21,7 @@ import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
 import { AssignDialog } from "./AssignDialog";
+import { Assignees } from "./assignees";
 import {
   CardWritesContext,
   COLUMNS,
@@ -141,6 +142,8 @@ export function ProjectCardDialog({
   onAskReview: customAskReview,
   board,
   projectFolder,
+  me,
+  loadPeople,
 }: {
   project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
@@ -153,10 +156,14 @@ export function ProjectCardDialog({
   board?: () => Promise<KanbanBoard>;
   /** The connected computer's saved folder for this shared project, if it already has one. */
   projectFolder?: string;
+  /** The account work here is done as. */
+  me?: string;
+  /** Everyone on the project, if it's shared: the card can be assigned to them. */
+  loadPeople?: () => Promise<string[]>;
   onAskReview?: (agent: string, instructions: string, folder?: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
-  const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, away } =
+  const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, assignCard, away } =
     useContext(CardWritesContext);
   const navigate = useNavigate();
   const agents = useAgentStore((s) => s.agents);
@@ -302,6 +309,15 @@ export function ProjectCardDialog({
               </Button>
             )}
           </Box>
+          <Assignees
+            card={card}
+            me={me}
+            loadPeople={loadPeople}
+            busy={busy}
+            onAssign={(person, on) =>
+              void attempt(() => assignCard(project.id, card.id, person, on))
+            }
+          />
           {(card.author || !!card.editors?.length) && (
             <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
               {card.author && (

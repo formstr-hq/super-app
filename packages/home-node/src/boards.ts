@@ -64,6 +64,8 @@ export interface Card {
   titleBy?: Author[];
   descriptionBy?: Author[];
   column: ColumnId;
+  /** The people it's assigned to, by public key, on a shared board. Starts nothing on anyone's computer. */
+  assignees?: string[];
   /** Its place in the column on a shared board (sharedCards.ts). Unset until it's worked out. */
   rank?: number;
   /** The agent it was given to, and the conversation it's working in. */
@@ -102,10 +104,16 @@ const MAX_LINKS = 50;
 const MAX_REVIEWS = 50;
 const MAX_SESSIONS = 500;
 const MAX_EDITORS = 50;
+const MAX_ASSIGNEES = 50;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const now = () => new Date().toISOString();
+
+const PUBKEY = /^[0-9a-f]{64}$/;
+/** People on a card, always in the same order, so two copies can be compared. */
+export const cleanAssignees = (pubkeys: string[] = []): string[] =>
+  [...new Set(pubkeys.filter((p) => PUBKEY.test(p)))].sort().slice(0, MAX_ASSIGNEES);
 
 function text(value: unknown, field: keyof typeof MAX): string {
   const v = typeof value === "string" ? value.trim() : "";
@@ -279,6 +287,19 @@ export class BoardStore {
     const card = this.card(projectId, cardId);
     const board = this.load(projectId);
     this.write(projectId, { ...board, cards: board.cards.filter((c) => c !== card) });
+  }
+
+  /** Assign a card to someone, or take them off it. Others on it stay. */
+  setAssigned(projectId: string, cardId: unknown, person: unknown, assigned: boolean): Card {
+    if (typeof person !== "string" || !PUBKEY.test(person)) throw new Error("Choose a person.");
+    const { assignees = [] } = this.card(projectId, cardId);
+    if (assignees.includes(person) === assigned) return this.card(projectId, cardId);
+    if (assigned && assignees.length >= MAX_ASSIGNEES)
+      throw new Error("This card is assigned to too many people.");
+    const next = cleanAssignees(
+      assigned ? [...assignees, person] : assignees.filter((p) => p !== person),
+    );
+    return this.patch(projectId, cardId, { assignees: next.length ? next : undefined });
   }
 
   /** Give a card to an agent, working in a conversation. */

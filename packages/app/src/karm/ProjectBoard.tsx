@@ -16,6 +16,7 @@ import {
 import { MessageSquare, Paperclip, Plus } from "lucide-react";
 import { useContext, useMemo, useState } from "react";
 
+import { AssigneeStack } from "../components/kanban/AssigneeAvatar";
 import { BoardView } from "../components/kanban/BoardView";
 
 import { useAgentName } from "./AgentMenu";
@@ -83,7 +84,8 @@ export function ActivityLabel({ activity }: { activity: CardActivity }) {
 function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActivity }) {
   const agent = useAgentName(card.agent);
   const said = card.comments.length;
-  if (!activity && !agent && !said && !card.links.length) return null;
+  const assignees = card.assignees ?? [];
+  if (!activity && !agent && !said && !card.links.length && !assignees.length) return null;
   return (
     <Box
       sx={{
@@ -108,6 +110,7 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
           <MessageSquare size={12} aria-label="Comments" /> {said}
         </span>
       )}
+      <AssigneeStack pubkeys={assignees} max={3} />
     </Box>
   );
 }

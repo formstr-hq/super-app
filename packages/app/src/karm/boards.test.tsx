@@ -5,9 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionLost } from "../ai/acp/jsonrpc";
 import { formatNpub } from "../lib/npub";
 
-vi.mock("../lib/profileCache", () => ({ useProfileName: () => "", profileName: () => "" }));
+vi.mock("../lib/profileCache", () => ({
+  useProfileName: () => "",
+  useProfile: () => null,
+  profileName: () => "",
+}));
 
 import * as store from "./agentStore";
+import { AssignedToYou } from "./assignees";
 import { withCardMoved, type ColumnId, type ProjectCard } from "./boards";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
@@ -65,6 +70,29 @@ describe("ProjectBoard", () => {
     const el = screen.getByText("one").closest<HTMLElement>("[tabindex]")!;
     fireEvent.keyDown(el, { key: "Enter" });
     expect(onOpen).toHaveBeenCalledWith("one");
+  });
+});
+
+describe("AssignedToYou", () => {
+  const [me, other] = ["a".repeat(64), "b".repeat(64)];
+  it("lists what you still have to do, started work first", () => {
+    const onOpen = vi.fn();
+    const cards = [
+      card("later", "todo", { assignees: [me] }),
+      card("theirs", "doing", { assignees: [other] }),
+      card("started", "doing", { assignees: [other, me] }),
+      card("finished", "done", { assignees: [me] }),
+    ];
+    render(<AssignedToYou cards={cards} me={me} onOpen={onOpen} />);
+    const rows = screen.getAllByRole("button");
+    expect(rows.map((r) => r.firstChild?.textContent)).toEqual(["started", "later"]);
+    fireEvent.click(rows[0]);
+    expect(onOpen).toHaveBeenCalledWith("started");
+  });
+
+  it("isn't there without any", () => {
+    render(<AssignedToYou cards={[card("x", "todo")]} me={me} onOpen={vi.fn()} />);
+    expect(screen.queryByText("Assigned to you")).toBeNull();
   });
 });
 
