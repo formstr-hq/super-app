@@ -15,7 +15,7 @@ import { trackAgents } from "./agents.js";
 import { BoardStore } from "./boards.js";
 import { MCP_PATH } from "./boardTools.js";
 import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
-import { extendPath } from "./harnesses.js";
+import { agentDefaultEnv, extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
@@ -124,7 +124,11 @@ function main(): void {
       id: h.id,
       name: h.name,
       start: () => {
-        let env = { ...h.env, ...(h === def ? cfg.harness.env : {}) };
+        let env = {
+          ...agentDefaultEnv(h.command),
+          ...h.env,
+          ...(h === def ? cfg.harness.env : {}),
+        };
         // opencode ignores OPENCODE_MODEL for ACP sessions — the model must come
         // from its config. We point OPENCODE_CONFIG at a tiny generated file that
         // just sets `model`; opencode merges it over the user's global config.

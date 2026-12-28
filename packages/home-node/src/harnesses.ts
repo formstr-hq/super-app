@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 
 export interface KnownHarness {
   id: string;
@@ -183,6 +183,20 @@ export function bundledClaude(): DetectedHarness | null {
       ...(own ? { CLAUDE_CODE_EXECUTABLE: own } : {}),
     },
   };
+}
+
+/**
+ * Environment an agent needs however it was found (detected, or set up by hand
+ * in the config). Anything the user set themselves wins over this.
+ *
+ * opencode starts a file watcher with each project it opens. On Linux, when the
+ * user's inotify instances are used up (128 by default; a busy desktop gets
+ * there), it waits for that watcher forever and never answers session/new.
+ */
+export function agentDefaultEnv(command: string): Record<string, string> {
+  if (!/^opencode(\.(exe|cmd|bat))?$/i.test(basename(command))) return {};
+  const set = process.env.OPENCODE_FILEWATCHER_DISABLE ?? process.env.OPENCODE_DISABLE_FILEWATCHER;
+  return set === undefined ? { OPENCODE_DISABLE_FILEWATCHER: "1" } : {};
 }
 
 /** Detect which known harnesses are installed on this machine (the bundled Claude first). */
