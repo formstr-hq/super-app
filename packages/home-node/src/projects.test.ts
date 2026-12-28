@@ -103,6 +103,22 @@ describe("ProjectStore", () => {
     );
   });
 
+  it("keeps the local folder chosen for a shared project on this computer", () => {
+    const shared = { coordinate: `32301:${"a".repeat(64)}:board-2`, key: "nsec1test" };
+    const work = join(dir, "work");
+    const linked = store.linkShared({ name: "Karm", folder: work }, shared);
+    expect(linked.project).toMatchObject({ folder: work, folderLabel: work });
+
+    // A later link from a device that knows no folder keeps the one already set.
+    expect(store.linkShared({ name: "Karm" }, shared).project.folder).toBe(work);
+    // A newly chosen folder is checked on this computer and replaces it.
+    expect(store.linkShared({ name: "Karm", folder: "~" }, shared).project.folderLabel).toBe("~");
+    expect(() => store.linkShared({ name: "Karm", folder: "/no/such/folder" }, shared)).toThrow(
+      /no folder/,
+    );
+    expect(store.list()[0].folder).toBe(homedir());
+  });
+
   it("refuses to start on a damaged file instead of overwriting it", () => {
     writeFileSync(file, "{ not json");
     expect(() => new ProjectStore(file)).toThrow();

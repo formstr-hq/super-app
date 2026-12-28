@@ -77,6 +77,20 @@ describe("giving a card to an agent", () => {
     expect(onGive).not.toHaveBeenCalled();
   });
 
+  it("lets you choose the project's folder on this computer when linking a shared one", async () => {
+    const { onGive } = show({ projectId: undefined, board: async () => board });
+    fireEvent.change(await screen.findByLabelText(/folder on studio/i), {
+      target: { value: "~/work/launch" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(onGive).toHaveBeenCalledWith("claude", undefined, "~/work/launch"));
+  });
+
+  it("doesn't ask for a folder when the project is already on this computer", () => {
+    show({ projectId: "p" });
+    expect(screen.queryByLabelText(/folder on studio/i)).toBeNull();
+  });
+
   it("looks for computers by itself when none is connected, and says why there are none", async () => {
     runs.otherComputers.mockResolvedValue([]);
     show({ projectId: undefined, onGive: undefined, board: async () => board });

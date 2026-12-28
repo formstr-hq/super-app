@@ -1,10 +1,11 @@
 import { signerManager } from "@formstr/core";
-import { Box, Button, Typography } from "@mui/material";
+import { Box, Button, TextField, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 
 import { useAuthStore } from "../stores";
 
 import { AccountName } from "./accounts";
+import { savedHomeNode } from "./homeNodeLink";
 import type { Project } from "./projects";
 import {
   acceptInvitation,
@@ -24,8 +25,10 @@ export function Invitations({
   const pubkey = useAuthStore((s) => s.pubkey);
   const locked = useAuthStore((s) => s.locked);
   const [found, setFound] = useState<ProjectInvitation[] | null>(null);
+  const [folders, setFolders] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const computer = savedHomeNode()?.name ?? "your computer";
 
   const run = useCallback(async (work: () => Promise<void>) => {
     setBusy(true);
@@ -74,6 +77,18 @@ export function Invitations({
               to your computer.
             </Typography>
           </Box>
+          <TextField
+            size="small"
+            label={`Folder on ${computer} (optional)`}
+            placeholder="~/Documents/project"
+            value={folders[i.invitation.wrapId] ?? ""}
+            disabled={busy}
+            onChange={(e) =>
+              setFolders((all) => ({ ...all, [i.invitation.wrapId]: e.target.value }))
+            }
+            helperText="Leave empty to use that computer's work folder. You can change it later."
+            sx={{ flex: "1 1 220px" }}
+          />
           <Button
             color="inherit"
             disabled={busy}
@@ -89,7 +104,11 @@ export function Invitations({
           <Button
             variant="contained"
             disabled={busy}
-            onClick={() => void run(async () => onJoined(await acceptInvitation(i)))}
+            onClick={() =>
+              void run(async () =>
+                onJoined(await acceptInvitation(i, folders[i.invitation.wrapId])),
+              )
+            }
           >
             Join
           </Button>

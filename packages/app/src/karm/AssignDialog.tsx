@@ -42,7 +42,7 @@ export function AssignDialog({
   projectId?: string;
   cardId: string;
   /** Start one on the connected computer, if there is one. */
-  onGive?: (agent?: string, model?: string) => Promise<unknown>;
+  onGive?: (agent?: string, model?: string, folder?: string) => Promise<unknown>;
   /** The shared board, if it's shared. */
   board?: () => Promise<KanbanBoard>;
   /** Another computer took it. */
@@ -56,6 +56,7 @@ export function AssignDialog({
   const [place, setPlace] = useState(hasHere ? HERE : "");
   const [picked, setPicked] = useState("");
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const [folder, setFolder] = useState("");
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -103,8 +104,10 @@ export function AssignDialog({
     setStarting(true);
     setProblem(null);
     try {
-      if (place === HERE) await onGive?.(agent.id, model || undefined);
-      else if (other && others) {
+      if (place === HERE) {
+        if (projectId) await onGive?.(agent.id, model || undefined);
+        else await onGive?.(agent.id, model || undefined, folder.trim() || undefined);
+      } else if (other && others) {
         const run = { card: cardId, agent: agent.id, ...(model ? { model } : {}) };
         await runOnOther(others.board, other, run);
         onAsked(other.name);
@@ -156,6 +159,17 @@ export function AssignDialog({
               setModel(m);
             }}
           />
+          {place === HERE && hasHere && !projectId && (
+            <TextField
+              size="small"
+              label={`Folder on ${savedHomeNode()?.name ?? "your computer"} (optional)`}
+              placeholder="~/Documents/project"
+              value={folder}
+              disabled={starting}
+              onChange={(e) => setFolder(e.target.value)}
+              helperText="Where the agent works on this project. Leave empty to use that computer's work folder."
+            />
+          )}
           {other && (
             <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
               It works in that computer’s copy of the project and uses its owner’s AI account. If

@@ -147,10 +147,10 @@ export function ProjectCardDialog({
   onOpenDoc: (path: string) => void;
   onClose: () => void;
   /** Run on the connected computer when this card is only on a shared board here. */
-  onGive?: (agent?: string, model?: string) => Promise<unknown>;
+  onGive?: (agent?: string, model?: string, folder?: string) => Promise<unknown>;
   /** The board, if it's shared: teammates may let you use their computers. */
   board?: () => Promise<KanbanBoard>;
-  onAskReview?: (agent: string, instructions: string) => Promise<void>;
+  onAskReview?: (agent: string, instructions: string, folder?: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
   const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, away } =

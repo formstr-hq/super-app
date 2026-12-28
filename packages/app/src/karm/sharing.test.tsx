@@ -230,6 +230,28 @@ describe("sharing a project", () => {
     expect(screen.getByText(/already on this project/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Invite" })).toHaveProperty("disabled", true);
   });
+
+  it("saves the folder chosen for the joined project on the computer", async () => {
+    const view = await share();
+    await invite();
+    view.unmount();
+
+    as(friend);
+    request.mockClear();
+    const joined = vi.fn();
+    render(<Invitations projects={[]} onJoined={joined} />);
+    fireEvent.change(await screen.findByLabelText(/folder on .*optional/i), {
+      target: { value: "~/work/karm" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    await waitFor(() => expect(joined).toHaveBeenCalledWith("p2"));
+    expect(request).toHaveBeenCalledWith(
+      "projects/save",
+      expect.objectContaining({
+        project: expect.objectContaining({ folder: "~/work/karm" }),
+      }),
+    );
+  });
 });
 
 describe("signed in on a device that isn't connected to a computer", () => {

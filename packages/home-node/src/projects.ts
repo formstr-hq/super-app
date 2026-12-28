@@ -176,7 +176,13 @@ export class ProjectStore {
       throw new Error("That isn't a shared project.");
     if (!shared.key) throw new Error("The shared project's key is missing.");
     const existing = this.projects.find((p) => p.shared?.coordinate === shared.coordinate);
-    if (existing) return { project: existing, created: false };
+    if (existing) {
+      // A path chosen on this device is the project's folder on this computer.
+      const folder = typeof input.folder === "string" ? input.folder.trim() : "";
+      const project =
+        folder && folder !== existing.folder ? this.save({ id: existing.id, folder }) : existing;
+      return { project, created: false };
+    }
     const saved = this.save(input);
     const next: Project = { ...saved, shared };
     this.write(this.projects.map((p) => (p.id === saved.id ? next : p)));
