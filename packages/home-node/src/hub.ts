@@ -394,12 +394,11 @@ export class AgentHub {
       this.sessions.delete(sid);
       if (s.busy) this.cards?.turnEnded(sid, { error: { message: `${name} closed` } });
       for (const c of this.clients.values())
-        if (c.session === sid)
-          c.device.send({
-            jsonrpc: "2.0",
-            method: "_karm/session_ended",
-            params: { sessionId: sid, agent: agentId, reason: `${name} stopped` },
-          });
+        c.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/session_ended",
+          params: { sessionId: sid, agent: agentId, reason: `${name} stopped` },
+        });
     }
     this.announce();
   }
@@ -794,15 +793,30 @@ export class AgentHub {
     const s = this.sessions.get(sessionId);
     if (!s) return; // its agent stopped; agentGone has dealt with it
     // A message sent mid-turn overlaps the first: busy until the last one is done.
+    const wasBusy = s.busy;
     s.prompts = Math.max(0, s.prompts - 1);
     s.busy = s.prompts > 0;
-    if (!s.busy)
+    if (!s.busy) {
       this.cards?.turnEnded(sessionId, {
         error: answer.error,
         stopReason: answer.result?.stopReason,
         answer: s.answer,
       });
+      if (wasBusy) this.announceTurnDone(sessionId, answer);
+    }
     this.announce();
+  }
+
+  /** Tell every device a turn finished, so background tabs can show ready. */
+  private announceTurnDone(sessionId: string, answer: RpcMessage): void {
+    const error = answer.error ? { code: answer.error.code, message: answer.error.message } : null;
+    const params = {
+      sessionId,
+      stopReason: answer.result?.stopReason ?? null,
+      error,
+    };
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/turn_done", params });
   }
 
   /** Tell every device a board changed; those showing it fetch it again. */
@@ -842,17 +856,17 @@ export class AgentHub {
     const live = this.sessions.get(sessionId);
     if (live?.busy) throw new Error("It's working right now. Stop it first.");
 
-    // Tell anyone viewing it, then close it in the agent.
-    for (const c of this.clients.values())
-      if (c.session === sessionId) {
-        c.session = null;
-        if (c !== client)
-          c.device.send({
-            jsonrpc: "2.0",
-            method: "_karm/session_ended",
-            params: { sessionId, agent: agentId, reason: "This conversation was deleted" },
-          });
-      }
+    // Tell every other device, then close it in the agent. Even a device
+    // looking at another tab may have this conversation open in its tab strip.
+    for (const c of this.clients.values()) {
+      if (c.session === sessionId) c.session = null;
+      if (c !== client)
+        c.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/session_ended",
+          params: { sessionId, agent: agentId, reason: "This conversation was deleted" },
+        });
+    }
     for (const [key, perm] of this.permissions)
       if (perm.sessionId === sessionId) this.permissions.delete(key);
     const run = this.ensure(agentId);
