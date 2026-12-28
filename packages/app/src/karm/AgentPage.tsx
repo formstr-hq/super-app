@@ -38,7 +38,6 @@ import { KarmMark } from "./KarmMark";
 import { ConnectPrompt, KarmTabs } from "./KarmScreen";
 import { Markdown } from "./Markdown";
 import { OptionPicker } from "./OptionPicker";
-import { isDesktopApp } from "./platform";
 import { troubleLabel } from "./trouble";
 
 /** When the context is this full, suggest a new conversation. */
@@ -702,13 +701,11 @@ export function AgentPage() {
               }}
             />
           )}
-          {isDesktopApp() && (
-            <Tooltip title="Connect a device">
-              <IconButton onClick={() => navigate("/devices")} aria-label="Connect a device">
-                <MonitorSmartphone size={18} />
-              </IconButton>
-            </Tooltip>
-          )}
+          <Tooltip title="Devices & home nodes">
+            <IconButton onClick={() => navigate("/devices")} aria-label="Devices and home nodes">
+              <MonitorSmartphone size={18} />
+            </IconButton>
+          </Tooltip>
           <Tooltip title="New conversation">
             <span>
               <IconButton

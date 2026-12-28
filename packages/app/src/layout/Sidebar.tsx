@@ -25,7 +25,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { AccountMenu } from "../components/AccountMenu";
 import { Wordmark } from "../components/Wordmark";
-import { isDesktopApp } from "../karm/platform";
 import { useAuthStore } from "../stores";
 
 export const SIDEBAR_WIDTH = 240;
@@ -39,13 +38,8 @@ const NAV_ITEMS = [
   { label: "Calendar", path: "/calendar", icon: Calendar },
   { label: "Kanban", path: "/kanban", icon: SquareKanban },
   { label: "Drive", path: "/drive", icon: HardDrive },
+  { label: "Devices", path: "/devices", icon: MonitorSmartphone },
 ] as const;
-
-/** In the desktop app, also the page for connecting phones and other devices. */
-const navItems = () =>
-  isDesktopApp()
-    ? [...NAV_ITEMS, { label: "Devices", path: "/devices", icon: MonitorSmartphone } as const]
-    : NAV_ITEMS;
 
 interface SidebarProps {
   collapsed: boolean;
@@ -80,7 +74,7 @@ export function Sidebar({ collapsed, onLoginClick }: SidebarProps) {
 
       {/* Navigation */}
       <List dense disablePadding sx={{ flex: 1, overflowY: "auto", py: 1, px: 0.75 }}>
-        {navItems().map(({ label, path, icon: Icon }) => {
+        {NAV_ITEMS.map(({ label, path, icon: Icon }) => {
           const active = location.pathname.startsWith(path);
           const btn = (
             <ListItemButton

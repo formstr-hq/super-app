@@ -8,21 +8,38 @@ const OTHER_HEX = getPublicKey(generateSecretKey());
 const OTHER_NPUB = nip19.npubEncode(OTHER_HEX);
 const DEVICE_NPUB = nip19.npubEncode(getPublicKey(generateSecretKey()));
 
-const { adminApi, adminApiRaw, connectToOwnNode, signOwnerRequest, openAuthModal, auth } =
-  vi.hoisted(() => ({
-    adminApi: vi.fn(),
-    adminApiRaw: vi.fn(),
-    connectToOwnNode: vi.fn(),
-    signOwnerRequest: vi.fn(),
-    openAuthModal: vi.fn(),
-    auth: { pubkey: "", profile: null as { displayName?: string } | null },
-  }));
+const {
+  adminApi,
+  adminApiRaw,
+  connectToOwnNode,
+  signOwnerRequest,
+  openAuthModal,
+  auth,
+  native,
+  fetchNodePresence,
+} = vi.hoisted(() => ({
+  adminApi: vi.fn(),
+  adminApiRaw: vi.fn(),
+  connectToOwnNode: vi.fn(),
+  signOwnerRequest: vi.fn(),
+  openAuthModal: vi.fn(),
+  auth: { pubkey: "", profile: null as { displayName?: string } | null },
+  native: { desktop: true },
+  fetchNodePresence: vi.fn(async () => ({}) as Record<string, number>),
+}));
 
 vi.mock("./desktopNode", () => ({ adminApi, adminApiRaw, connectToOwnNode }));
+vi.mock("./homeNodeDirectory", async (orig) => ({
+  ...(await orig<object>()),
+  fetchNodePresence,
+}));
 vi.mock("./ownerRequest", () => ({ signOwnerRequest }));
 vi.mock("./RunAccess", () => ({ RunAccess: () => null }));
 vi.mock("./KarmAccount", () => ({ KarmAccount: () => null }));
-vi.mock("./platform", () => ({ isDesktopApp: () => true, webPairLink: (l: string) => l }));
+vi.mock("./platform", () => ({
+  isDesktopApp: () => native.desktop,
+  webPairLink: (l: string) => l,
+}));
 vi.mock("../ai/acp/transportIdentity", () => ({ getTransportNpub: () => DEVICE_NPUB }));
 vi.mock("../lib/profileCache", () => ({
   useProfileName: (pk: string | null) =>
@@ -37,6 +54,8 @@ vi.mock("../stores", () => ({
     }) => unknown,
   ) => selector({ pubkey: auth.pubkey, profile: auth.profile, openAuthModal }),
 }));
+
+import { useSettingsStore } from "../stores/settingsStore";
 
 import { DevicesPage } from "./DevicesPage";
 
@@ -72,8 +91,17 @@ beforeEach(() => {
   connectToOwnNode.mockReset();
   signOwnerRequest.mockReset();
   openAuthModal.mockReset();
+  fetchNodePresence.mockReset();
+  fetchNodePresence.mockResolvedValue({});
   auth.pubkey = OWNER_HEX;
   auth.profile = { displayName: "Alice" };
+  native.desktop = true;
+  useSettingsStore.setState({
+    homeNodes: [],
+    activeHomeNodeNpub: null,
+    homeNodeEnabled: false,
+    accountDevices: [],
+  });
 });
 
 describe("DevicesPage", () => {
@@ -202,5 +230,219 @@ describe("DevicesPage", () => {
     await waitFor(() =>
       expect(adminApiRaw).toHaveBeenCalledWith("/api/owner/remove", { npub: OTHER_NPUB }),
     );
+  });
+});
+
+describe("all devices and home nodes under the account", () => {
+  const nodeNpub = nip19.npubEncode(getPublicKey(generateSecretKey()));
+  const otherNodeNpub = nip19.npubEncode(getPublicKey(generateSecretKey()));
+  const phoneNpub = nip19.npubEncode(getPublicKey(generateSecretKey()));
+  const laptopNpub = nip19.npubEncode(getPublicKey(generateSecretKey()));
+
+  it("shows every home node and every device, not only this computer's node", async () => {
+    const local = status({
+      devices: [{ npub: DEVICE_NPUB, name: "This computer", platform: "desktop" }],
+    });
+    local.node.npub = nodeNpub;
+    local.node.name = "drogon";
+    connectToOwnNode.mockResolvedValue(local);
+    adminApi.mockResolvedValue(local);
+    useSettingsStore.setState({
+      homeNodes: [
+        {
+          npub: nodeNpub,
+          relays: ["ws://127.0.0.1:4578"],
+          name: "drogon",
+          cwd: "/work",
+          own: true,
+          devices: [
+            { npub: DEVICE_NPUB, name: "This computer", platform: "desktop" },
+            { npub: phoneNpub, name: "Pixel 9", platform: "android" },
+          ],
+        },
+        {
+          npub: otherNodeNpub,
+          relays: ["wss://relay.example"],
+          name: "steam-deck",
+          cwd: "/home/deck",
+          agents: [{ id: "opencode", name: "opencode" }],
+          devices: [{ npub: laptopNpub, name: "Work laptop", platform: "desktop" }],
+        },
+      ],
+      activeHomeNodeNpub: nodeNpub,
+      homeNodeEnabled: true,
+      accountDevices: [
+        { npub: phoneNpub, name: "Pixel 9", platform: "android", updatedAt: 10 },
+        { npub: laptopNpub, name: "Work laptop", platform: "desktop", updatedAt: 20 },
+      ],
+    });
+
+    render(<DevicesPage />);
+    expect(await screen.findByText("Home nodes")).toBeInTheDocument();
+    expect(screen.getAllByText(/drogon/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/^steam-deck$/)).toBeInTheDocument();
+    expect(screen.getByText("Devices on this account")).toBeInTheDocument();
+    expect(screen.getByText("Pixel 9")).toBeInTheDocument();
+    expect(screen.getByText("Work laptop")).toBeInTheDocument();
+    expect(screen.getAllByText("This computer").length).toBeGreaterThan(0);
+    expect(screen.getByText(/3 devices/)).toBeInTheDocument();
+  });
+
+  it("can be opened on a phone or the web, not only on the computer", async () => {
+    native.desktop = false;
+    useSettingsStore.setState({
+      homeNodes: [
+        {
+          npub: otherNodeNpub,
+          relays: ["wss://relay.example"],
+          name: "studio-pc",
+          cwd: "/work",
+          devices: [{ npub: laptopNpub, name: "Work laptop", platform: "desktop" }],
+        },
+      ],
+      activeHomeNodeNpub: otherNodeNpub,
+      homeNodeEnabled: true,
+      accountDevices: [{ npub: phoneNpub, name: "Pixel 9", platform: "android", updatedAt: 10 }],
+    });
+
+    render(<DevicesPage />);
+    expect(screen.getByText("Devices & home nodes")).toBeInTheDocument();
+    expect(screen.queryByText("Devices are managed from your computer")).not.toBeInTheDocument();
+    expect(screen.getAllByText(/studio-pc/).length).toBeGreaterThan(0);
+    expect(screen.getByText("Pixel 9")).toBeInTheDocument();
+    expect(screen.getByText("Work laptop")).toBeInTheDocument();
+    expect(screen.getByText("Connect to a home node")).toBeInTheDocument();
+  });
+
+  it("keeps devices and synced home nodes separate per account", () => {
+    native.desktop = false;
+    auth.pubkey = OTHER_HEX;
+    auth.profile = { displayName: "Bob" };
+    useSettingsStore.setState({
+      homeNodes: [
+        {
+          npub: nodeNpub,
+          relays: ["wss://relay.example"],
+          name: "Asha's desktop",
+          cwd: "/work",
+          account: OWNER_HEX,
+        },
+      ],
+      activeHomeNodeNpub: nodeNpub,
+      homeNodeEnabled: true,
+      accountDevices: [
+        {
+          npub: phoneNpub,
+          name: "Asha's phone",
+          platform: "android",
+          account: OWNER_HEX,
+          lastSeen: 1000,
+        },
+        {
+          npub: laptopNpub,
+          name: "Bob's phone",
+          platform: "android",
+          account: OTHER_HEX,
+          lastSeen: 2000,
+        },
+      ],
+    });
+    render(<DevicesPage />);
+    expect(screen.getByText("Bob's phone")).toBeInTheDocument();
+    expect(screen.queryByText("Asha's phone")).not.toBeInTheDocument();
+    expect(screen.queryByText("Asha's desktop")).not.toBeInTheDocument();
+  });
+
+  it("names other desktops by their computer name, not 'This computer'", () => {
+    native.desktop = false;
+    useSettingsStore.setState({
+      homeNodes: [
+        {
+          npub: otherNodeNpub,
+          relays: ["wss://relay.example"],
+          name: "steam-deck",
+          cwd: "/home/deck",
+          devices: [{ npub: laptopNpub, name: "This computer", platform: "desktop" }],
+        },
+      ],
+      activeHomeNodeNpub: otherNodeNpub,
+      homeNodeEnabled: true,
+      accountDevices: [
+        {
+          npub: laptopNpub,
+          name: "steam-deck",
+          platform: "desktop",
+          account: OWNER_HEX,
+          lastSeen: Date.now(),
+        },
+      ],
+    });
+    render(<DevicesPage />);
+    expect(screen.getAllByText("steam-deck").length).toBeGreaterThan(0);
+    expect(screen.queryByText("This computer")).not.toBeInTheDocument();
+    expect(screen.getByText(/Desktop app/)).toBeInTheDocument();
+  });
+
+  it("shows whether each home node is running, and last seen", async () => {
+    native.desktop = false;
+    const now = Date.now();
+    fetchNodePresence.mockResolvedValue({
+      [nodeNpub]: now,
+      [otherNodeNpub]: now - 120_000,
+    });
+    useSettingsStore.setState({
+      homeNodes: [
+        {
+          npub: nodeNpub,
+          relays: ["wss://relay.example"],
+          name: "drogon",
+          cwd: "/work",
+          account: OWNER_HEX,
+        },
+        {
+          npub: otherNodeNpub,
+          relays: ["wss://relay.example"],
+          name: "steam-deck",
+          cwd: "/work",
+          account: OWNER_HEX,
+        },
+      ],
+      activeHomeNodeNpub: nodeNpub,
+      homeNodeEnabled: true,
+      accountDevices: [],
+    });
+    render(<DevicesPage />);
+    const runningRow = screen.getByText("drogon · in use").parentElement!.parentElement!;
+    await waitFor(() => expect(within(runningRow).getByText(/Running/)).toBeInTheDocument());
+    const staleRow = screen.getByText("steam-deck").parentElement!.parentElement!;
+    await waitFor(() =>
+      expect(within(staleRow).getByText(/Not running · last seen/)).toBeInTheDocument(),
+    );
+  });
+
+  it("shows a last seen date and lets you remove an old device", async () => {
+    native.desktop = false;
+    const oldNpub = nip19.npubEncode(getPublicKey(generateSecretKey()));
+    useSettingsStore.setState({
+      homeNodes: [],
+      activeHomeNodeNpub: null,
+      homeNodeEnabled: false,
+      accountDevices: [
+        {
+          npub: oldNpub,
+          name: "Old phone",
+          platform: "android",
+          account: OWNER_HEX,
+          lastSeen: 1_700_000_000_000,
+          updatedAt: 1_700_000_000_000,
+        },
+      ],
+    });
+    render(<DevicesPage />);
+    expect(screen.getByText("Old phone")).toBeInTheDocument();
+    expect(screen.getByText(/Last seen/)).toBeInTheDocument();
+    const row = screen.getByText("Old phone").closest("div.MuiBox-root")!.parentElement!;
+    fireEvent.click(within(row).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(screen.queryByText("Old phone")).toBeNull());
   });
 });

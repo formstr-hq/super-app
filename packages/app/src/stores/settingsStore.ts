@@ -12,6 +12,15 @@ export interface HomeNodeAgent {
   name: string;
 }
 
+/** A device allowed to use a home node (paired, grant-added, or the computer itself). */
+export interface HomeNodeDevice {
+  npub: string;
+  name?: string;
+  platform?: string;
+  /** ISO date, when it was first allowed on that computer. */
+  addedAt?: string;
+}
+
 /** One computer running Karm's home node, as this device knows it. */
 export interface HomeNodeLink {
   npub: string;
@@ -19,6 +28,8 @@ export interface HomeNodeLink {
   name: string;
   cwd: string;
   agents?: HomeNodeAgent[];
+  /** The devices allowed on this home node, when the computer shared them. */
+  devices?: HomeNodeDevice[];
   /** The home node bundled with this desktop app. */
   own?: boolean;
   /** This device is already allowed at that computer (paired, own, or access granted). */
@@ -27,7 +38,25 @@ export interface HomeNodeLink {
   remoteRelays?: string[];
   /** Opaque id of this computer's account-directory record (never its npub). */
   directorySlot?: string;
+  /** The signed-in account whose directory supplied this computer (absent for local nodes). */
+  account?: string;
   updatedAt?: number;
+}
+
+/** One device signed in under the account, synced through the account's directory. */
+export interface AccountDevice {
+  npub: string;
+  name: string;
+  platform?: string;
+  /** When this device last reported in (or last changed its own record). */
+  lastSeen?: number;
+  updatedAt?: number;
+  /** Opaque id of this device's account-directory record (never its npub). */
+  directorySlot?: string;
+  /** The signed-in account whose directory supplied this device. */
+  account?: string;
+  /** A tombstone hiding a device removed by the account. */
+  removed?: boolean;
 }
 
 /** A reusable AI-panel prompt, inserted by typing `/keyword` in the chat input. */
@@ -168,7 +197,26 @@ function persistHomeNodes(nodes: HomeNodeLink[], active: string | null): void {
   else localStorage.removeItem("karm:active-home-node");
 }
 
+/** Read the devices the account directory has told us about. */
+function readStoredAccountDevices(): AccountDevice[] {
+  const raw = parseJson<AccountDevice[]>(localStorage.getItem("karm:account-devices"), []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (d) =>
+      d && typeof d.npub === "string" && d.npub.startsWith("npub1") && typeof d.name === "string",
+  );
+}
+
+function persistAccountDevices(devices: AccountDevice[]): void {
+  try {
+    localStorage.setItem("karm:account-devices", JSON.stringify(devices));
+  } catch {
+    /* storage unavailable: the list lasts for this run only */
+  }
+}
+
 const _home = readStoredHomeNodes();
+const _accountDevices = readStoredAccountDevices();
 
 interface SettingsStore {
   themeMode: ThemeMode;
@@ -198,6 +246,8 @@ interface SettingsStore {
   /** Every computer/home node this device knows (own, paired, or synced from the account). */
   homeNodes: HomeNodeLink[];
   activeHomeNodeNpub: string | null;
+  /** Devices published under the signed-in account (plus this device). */
+  accountDevices: AccountDevice[];
 
   toggleTheme(): void;
   toggleSidebar(): void;
@@ -218,6 +268,16 @@ interface SettingsStore {
   removeHomeNode(npub?: string): void;
   setActiveHomeNode(npub: string | null): void;
   setHomeNodeAgents(npub: string, agents: HomeNodeAgent[]): void;
+  /** Update the devices a home node allows; returns true when the list changed. */
+  setHomeNodeDevices(npub: string, devices: HomeNodeDevice[]): boolean;
+  /** Keep local computers plus the ones belonging to this account, hiding other accounts' nodes. */
+  keepHomeNodesForAccount(account: string | null): void;
+  /** Drop the device directory of other accounts (and old untagged records). */
+  keepAccountDevicesForAccount(account: string | null): void;
+  /** Add or update one device in the account's device directory. */
+  upsertAccountDevice(device: AccountDevice): void;
+  /** Merge records from the account's device directory, keeping the newest per device. */
+  mergeAccountDevices(devices: AccountDevice[], account?: string): void;
   /** Returns false (and does nothing) when the normalized keyword is empty or taken. */
   addSavedPrompt(keyword: string, prompt: string): boolean;
   updateSavedPrompt(id: string, patch: Partial<Pick<SavedPrompt, "keyword" | "prompt">>): void;
@@ -251,6 +311,7 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
   homeNodeRelays: parseJson<string[]>(localStorage.getItem("formstr:home-node-relays"), []),
   homeNodes: _home.nodes,
   activeHomeNodeNpub: _home.active,
+  accountDevices: _accountDevices,
 
   toggleTheme() {
     set((state) => {
@@ -352,6 +413,7 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
           relays: next.homeNodeRelays,
           name: existing?.name ?? localStorage.getItem("karm:home-node-name") ?? "your computer",
           cwd: next.homeNodeCwd,
+          trusted: existing?.trusted ?? true,
         };
         nodes = existing ? nodes.map((n) => (n.npub === link.npub ? link : n)) : [...nodes, link];
         if (!active) active = link.npub;
@@ -456,6 +518,135 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       );
       persistHomeNodes(nodes, state.activeHomeNodeNpub);
       return { homeNodes: nodes };
+    });
+  },
+
+  setHomeNodeDevices(npub, devices) {
+    let changed = false;
+    set((state) => {
+      const existing = state.homeNodes.find((n) => n.npub === npub);
+      if (!existing) return state;
+      const before = JSON.stringify(existing.devices ?? []);
+      const after = JSON.stringify(devices);
+      if (before === after) return state;
+      changed = true;
+      const nodes = state.homeNodes.map((n) =>
+        n.npub === npub ? { ...n, devices, updatedAt: Date.now() } : n,
+      );
+      persistHomeNodes(nodes, state.activeHomeNodeNpub);
+      return { homeNodes: nodes };
+    });
+    return changed;
+  },
+
+  keepHomeNodesForAccount(account) {
+    set((state) => {
+      const nodes = state.homeNodes.filter(
+        (n) => n.own || n.trusted || (account !== null && n.account === account),
+      );
+      if (nodes.length === state.homeNodes.length) return state;
+      const active =
+        state.activeHomeNodeNpub && nodes.some((n) => n.npub === state.activeHomeNodeNpub)
+          ? state.activeHomeNodeNpub
+          : (nodes[0]?.npub ?? null);
+      persistHomeNodes(nodes, active);
+      const current = nodes.find((n) => n.npub === active) ?? null;
+      localStorage.setItem("karm:home-node-name", current?.name ?? "");
+      localStorage.setItem("formstr:home-node-enabled", String(!!current));
+      localStorage.setItem("formstr:home-node-npub", current?.npub ?? "");
+      localStorage.setItem("formstr:home-node-cwd", current?.cwd ?? ".");
+      localStorage.setItem("formstr:home-node-relays", JSON.stringify(current?.relays ?? []));
+      return {
+        homeNodes: nodes,
+        activeHomeNodeNpub: active,
+        homeNodeEnabled: !!current,
+        homeNodeNpub: current?.npub ?? "",
+        homeNodeCwd: current?.cwd ?? ".",
+        homeNodeRelays: current?.relays ?? [],
+      };
+    });
+  },
+
+  keepAccountDevicesForAccount(account) {
+    set((state) => {
+      const devices =
+        account === null ? [] : state.accountDevices.filter((d) => d.account === account);
+      if (devices.length === state.accountDevices.length) return state;
+      persistAccountDevices(devices);
+      return { accountDevices: devices };
+    });
+  },
+
+  upsertAccountDevice(device) {
+    set((state) => {
+      const sameAccount = (a?: string, b?: string) => (a ?? "") === (b ?? "");
+      const existing = state.accountDevices.find(
+        (d) => d.npub === device.npub && sameAccount(d.account, device.account),
+      );
+      const merged: AccountDevice = existing
+        ? {
+            ...existing,
+            ...device,
+            account: device.account ?? existing.account,
+            directorySlot: device.directorySlot ?? existing.directorySlot,
+            updatedAt: Math.max(existing.updatedAt ?? 0, device.updatedAt ?? 0),
+            lastSeen:
+              device.lastSeen !== undefined || existing.lastSeen !== undefined
+                ? Math.max(existing.lastSeen ?? 0, device.lastSeen ?? 0)
+                : undefined,
+            removed: device.removed !== undefined ? device.removed : existing.removed,
+          }
+        : device;
+      if (merged.removed !== true) delete merged.removed;
+      if (merged.lastSeen === undefined) delete merged.lastSeen;
+      if (merged.directorySlot === undefined) delete merged.directorySlot;
+      const devices = existing
+        ? state.accountDevices.map((d) =>
+            d.npub === device.npub && sameAccount(d.account, device.account) ? merged : d,
+          )
+        : [...state.accountDevices, merged];
+      persistAccountDevices(devices);
+      return { accountDevices: devices };
+    });
+  },
+
+  mergeAccountDevices(records, account) {
+    set((state) => {
+      const sameAccount = (a?: string, b?: string) => (a ?? "") === (b ?? "");
+      const devices = [...state.accountDevices];
+      for (const raw of records) {
+        const rec: AccountDevice = account ? { ...raw, account } : raw;
+        const i = devices.findIndex(
+          (d) => d.npub === rec.npub && sameAccount(d.account, rec.account),
+        );
+        if (i < 0) {
+          devices.push(rec);
+          continue;
+        }
+        const existing = devices[i];
+        const newer = (rec.updatedAt ?? 0) >= (existing.updatedAt ?? 0);
+        const lastSeen = Math.max(existing.lastSeen ?? 0, rec.lastSeen ?? 0) || undefined;
+        const next: AccountDevice = newer
+          ? {
+              ...existing,
+              ...rec,
+              directorySlot: existing.directorySlot ?? rec.directorySlot,
+              updatedAt: Math.max(existing.updatedAt ?? 0, rec.updatedAt ?? 0),
+              lastSeen,
+              removed: rec.removed === true,
+            }
+          : {
+              ...existing,
+              directorySlot: existing.directorySlot ?? rec.directorySlot,
+              lastSeen,
+            };
+        if (next.removed !== true) delete next.removed;
+        if (next.lastSeen === undefined) delete next.lastSeen;
+        if (next.directorySlot === undefined) delete next.directorySlot;
+        devices[i] = next;
+      }
+      persistAccountDevices(devices);
+      return { accountDevices: devices };
     });
   },
 

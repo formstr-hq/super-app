@@ -164,7 +164,7 @@ export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: (
         </Box>
         {homeNodes.length > 0 && (
           <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1.25, mt: 1.25 }}>
-            <Typography sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>Your computers</Typography>
+            <Typography sx={{ fontWeight: 600, fontSize: 14, mb: 0.5 }}>Home nodes</Typography>
             {homeNodes.map((n) => {
               const active = n.npub === activeNpub;
               return (
@@ -207,6 +207,16 @@ export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: (
                 </Box>
               );
             })}
+            <Button
+              size="small"
+              sx={{ mt: 0.5 }}
+              onClick={() => {
+                onClose();
+                navigate("/devices");
+              }}
+            >
+              See all devices &amp; home nodes
+            </Button>
             <Button
               size="small"
               sx={{ mt: 0.5 }}
