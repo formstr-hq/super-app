@@ -67,7 +67,13 @@ public class KarmBackgroundService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_STICKY;
+        // If Android killed Karm's process and only tries to restart this service,
+        // there is no app/connection behind it: don't pretend to be listening.
+        if (intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        return START_NOT_STICKY;
     }
 
     @Override

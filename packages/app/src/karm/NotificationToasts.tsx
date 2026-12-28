@@ -18,6 +18,17 @@ function NotificationListener() {
   const { enqueueSnackbar, closeSnackbar } = useSnackbar();
   const navigate = useNavigate();
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const pendingOpen = useRef<Partial<KarmNotification> | null>(null);
+  const status = useAgentStore((s) => s.status);
+
+  useEffect(() => {
+    if (status !== "ready" && status !== "working") return;
+    const waiting = pendingOpen.current;
+    if (!waiting?.sessionId) return;
+    pendingOpen.current = null;
+    const agent = useAgentStore.getState();
+    void agent.openConversation(waiting.sessionId, undefined, waiting.agent).catch(() => {});
+  }, [status]);
 
   useEffect(() => {
     const pendingTimers = timers.current;
@@ -25,7 +36,11 @@ function NotificationListener() {
       navigate("/agent");
       const agent = useAgentStore.getState();
       if (n.sessionId && (agent.status === "ready" || agent.status === "working")) {
+        pendingOpen.current = null;
         void agent.openConversation(n.sessionId, undefined, n.agent).catch(() => {});
+      } else if (n.sessionId) {
+        // App was closed or still connecting: open it once the connection is ready.
+        pendingOpen.current = n;
       }
     };
 

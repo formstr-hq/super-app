@@ -21,6 +21,7 @@ export type { KarmNotification };
 export type NotificationPermissionStatus = "granted" | "denied" | "default" | "unsupported";
 
 const ENABLED_KEY = "karm:notifications-enabled";
+const BACKGROUND_KEY = "karm:notifications-background-enabled";
 const SEEN_PREFIX = "karm:notifications-seen:";
 const MAX_SEEN = 200;
 
@@ -91,6 +92,23 @@ export function setNotificationsEnabled(on: boolean): void {
   }
 }
 
+/** The separate background-service switch on Android (on unless turned off). */
+export function readBackgroundNotificationsEnabled(): boolean {
+  try {
+    return localStorage.getItem(BACKGROUND_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function setBackgroundNotificationsEnabled(on: boolean): void {
+  try {
+    localStorage.setItem(BACKGROUND_KEY, String(on));
+  } catch {
+    /* storage unavailable: lasts for this run only */
+  }
+}
+
 let backgroundWatching = false;
 let backgroundRequest = 0;
 
@@ -101,12 +119,15 @@ export function backgroundWatchingActive(): boolean {
 
 /** Start or stop the Android background connection to match this device's settings. */
 export async function setBackgroundWatching(active: boolean): Promise<void> {
-  const wanted = active && isPhoneApp();
   const request = ++backgroundRequest;
   if (!isPhoneApp()) {
     backgroundWatching = false;
     return;
   }
+  let wanted = active;
+  // Without notification permission nothing could be shown; don't wake the phone for nothing.
+  if (wanted && (await notificationPermission()) !== "granted") wanted = false;
+  if (request !== backgroundRequest) return;
   backgroundWatching = wanted;
   try {
     const result = await phoneNotifications().setBackground?.({ active: wanted });
@@ -117,9 +138,11 @@ export async function setBackgroundWatching(active: boolean): Promise<void> {
   }
 }
 
-/** Keep the phone foreground service in step with the saved computer and notification switch. */
+/** Keep the phone foreground service in step with the saved computer and both switches. */
 export function syncBackgroundWatching(): void {
-  void setBackgroundWatching(!!savedHomeNode() && readNotificationsEnabled());
+  void setBackgroundWatching(
+    !!savedHomeNode() && readNotificationsEnabled() && readBackgroundNotificationsEnabled(),
+  );
 }
 
 export async function notificationPermission(): Promise<NotificationPermissionStatus> {
@@ -331,7 +354,8 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
     try {
       let permission = await notificationPermission();
       if (permission === "default") permission = await requestNotificationPermission();
-      if (permission === "granted")
+      if (permission === "granted") {
+        syncBackgroundWatching();
         await phoneNotifications().notify({
           title,
           body,
@@ -339,6 +363,7 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
           ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
           ...(notification.agent ? { agent: notification.agent } : {}),
         });
+      }
     } catch {
       /* the in-app toast still showed */
     }

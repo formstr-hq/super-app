@@ -562,6 +562,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
         void deliverNotification(missed[0], { viewing: false, hideSystemWhenVisible: true });
         return;
       }
+      const approvals = missed.filter((n) => n.kind === "permission");
+      if (approvals.length) {
+        const latest = approvals[approvals.length - 1];
+        const others = missed.length - 1;
+        const parts = [
+          approvals.length > 1 ? latest.title : "",
+          latest.body ?? (approvals.length > 1 ? "" : latest.title),
+          others ? `${others} more update${others === 1 ? "" : "s"} while you were away` : "",
+        ].filter(Boolean);
+        const waiting: KarmNotification = {
+          ...latest,
+          id: `catch-up:${latest.id}:${missed.length}`,
+          title: approvals.length > 1 ? `${approvals.length} approvals waiting` : latest.title,
+          ...(parts.length ? { body: parts.join(" · ") } : {}),
+        };
+        void deliverNotification(waiting, { viewing: false, hideSystemWhenVisible: true });
+        return;
+      }
       const latest = missed[missed.length - 1];
       const summary: KarmNotification = {
         id: `catch-up:${latest.id}:${missed.length}`,
@@ -1254,7 +1272,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
 export function watchConnection(): () => void {
   const inUse = () => !["unpaired", "idle"].includes(useAgentStore.getState().status);
   return watchComebacks({
-    opened: () => inUse() && useAgentStore.getState().retryNow(),
+    opened: () => {
+      if (!inUse()) return;
+      syncBackgroundWatching();
+      useAgentStore.getState().retryNow();
+    },
     networkChanged() {
       if (!inUse()) return;
       if (!tunnel) {

@@ -45,6 +45,33 @@ describe("agent notifications", () => {
     await until(() => summary.length > 0, 5000);
     expect(summary).toEqual(["20 updates while you were away"]);
     stopSummary();
+
+    // A waiting approval isn't hidden behind the updates summary.
+    state().disconnect({ keepSession: true });
+    await until(() => computer.hub!.live().length === 0, 5000);
+    computer.hub!.notify({
+      title: "Stand-in needs your approval",
+      body: "Wants to run: npm publish",
+      kind: "permission",
+      sessionId: "s1",
+    });
+    for (let i = 1; i <= 5; i++)
+      computer.hub!.notify({ title: `Update ${i} of 5`, kind: "agent", sessionId: "s1" });
+    const waiting: Array<{ title: string; body?: string; sessionId?: string }> = [];
+    const stopWaiting = notices.subscribeNotificationToasts((n) =>
+      waiting.push({ title: n.title, body: n.body, sessionId: n.sessionId }),
+    );
+    void state().connect();
+    await ready();
+    await until(() => waiting.length > 0, 5000);
+    expect(waiting).toEqual([
+      {
+        title: "Stand-in needs your approval",
+        body: "Wants to run: npm publish · 5 more updates while you were away",
+        sessionId: "s1",
+      },
+    ]);
+    stopWaiting();
   }, 30_000);
 
   it("notifies on another page even when the conversation is still the last opened", async () => {

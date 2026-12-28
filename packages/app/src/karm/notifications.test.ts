@@ -5,8 +5,10 @@ import {
   hasSeenNotification,
   initializeNotificationSeen,
   notificationsReady,
+  readBackgroundNotificationsEnabled,
   readNotificationsEnabled,
   rememberNotification,
+  setBackgroundNotificationsEnabled,
   setNotificationsEnabled,
   subscribeNotificationToasts,
 } from "./notifications";
@@ -54,6 +56,14 @@ describe("notification settings", () => {
     expect(readNotificationsEnabled()).toBe(false);
     setNotificationsEnabled(true);
     expect(readNotificationsEnabled()).toBe(true);
+  });
+
+  it("has a separate background switch for Android", () => {
+    expect(readBackgroundNotificationsEnabled()).toBe(true);
+    setBackgroundNotificationsEnabled(false);
+    expect(readBackgroundNotificationsEnabled()).toBe(false);
+    setBackgroundNotificationsEnabled(true);
+    expect(readBackgroundNotificationsEnabled()).toBe(true);
   });
 
   it("remembers which notifications this device has seen, per computer", () => {

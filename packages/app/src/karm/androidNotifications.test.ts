@@ -23,5 +23,6 @@ describe("Android notifications", () => {
     const service = read("java/com/formstr/karm/KarmBackgroundService.java");
     expect(service).toContain("startForeground(");
     expect(service).toContain("PARTIAL_WAKE_LOCK");
+    expect(service).toContain("START_NOT_STICKY");
   });
 });
