@@ -146,6 +146,9 @@ Follow-ups:
   keystore, then GitHub Releases on tag.
 - Admin port 4577 is fixed; a second home node on the same machine will fail to start.
 
+- **Linux AppImage:** it points programs to the libraries it carries (`LD_LIBRARY_PATH`, `PYTHONHOME`, `PATH`…), which
+  broke `git` over https and Python for agents. The home node takes those out when it starts (`appImage.ts`).
+
 ### Phone + pairing (branch `feat/karm-phone`, 23 Dec)
 
 Design first: `marketing/karma-people/prototype/phone.html` (pairing handoff, desktop + phone side
