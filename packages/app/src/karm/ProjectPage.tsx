@@ -21,13 +21,15 @@ import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
 import { ago } from "./ConversationList";
+import { FolderField } from "./FolderPicker";
+import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
 import { PeopleDialog } from "./PeopleDialog";
 import { ActivityLabel, ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { DocRow, ProjectDoc, ProjectDocs, useDocs } from "./ProjectDocs";
-import { EditableText, message, Problem, Section } from "./projectParts";
+import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import {
   deleteProject,
   projectIntro,
@@ -220,6 +222,65 @@ function Glance({
   );
 }
 
+/** Shown on a project that has no folder yet, so it can be given one where it lives. */
+export function ProjectFolderPrompt({
+  project,
+  disabled,
+}: {
+  project: Project;
+  disabled?: boolean;
+}) {
+  const [folder, setFolder] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const computer = savedHomeNode()?.name ?? "your computer";
+  const save = async () => {
+    const chosen = folder.trim();
+    if (!chosen) return;
+    setSaving(true);
+    setProblem(null);
+    try {
+      await saveProject({ id: project.id, folder: chosen });
+      setFolder("");
+    } catch (e) {
+      setProblem(notSaved(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Box
+      sx={{ mt: 1.5, p: 1.5, border: 1, borderColor: "divider", borderRadius: 2 }}
+      aria-label="Choose the project's folder"
+    >
+      <Typography sx={{ fontWeight: 600, fontSize: 14 }}>Choose this project's folder</Typography>
+      <Typography sx={{ fontSize: 13, color: "text.secondary", mt: 0.25, mb: 1 }}>
+        Agents on {computer} work in this folder for this project. Leave it empty to use {computer}
+        's work folder instead.
+      </Typography>
+      <FolderField
+        label={`Folder on ${computer} (optional)`}
+        placeholder="~/Documents/launch"
+        helperText="Choose an existing folder, or type its path."
+        value={folder}
+        disabled={disabled || saving}
+        onChange={setFolder}
+      />
+      <Box sx={{ display: "flex", justifyContent: "flex-end", mt: 1 }}>
+        <Button
+          size="small"
+          variant="contained"
+          disabled={disabled || saving || !folder.trim()}
+          onClick={() => void save()}
+        >
+          {saving ? "Saving…" : "Save folder"}
+        </Button>
+      </Box>
+      <Problem text={problem} />
+    </Box>
+  );
+}
+
 /** One project: an overview, its board and its docs. */
 export function ProjectPage() {
   const { id } = useParams();
@@ -357,12 +418,14 @@ export function ProjectPage() {
           {project.goal && (
             <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>{project.goal}</Typography>
           )}
-          {project.folder && (
+          {project.folder ? (
             <Typography
               sx={{ mt: 0.5, fontSize: 13, color: "text.secondary", wordBreak: "break-all" }}
             >
               {project.folderLabel ?? project.folder}
             </Typography>
+          ) : (
+            <ProjectFolderPrompt project={project} disabled={!connected} />
           )}
           {project.account && (
             <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>
