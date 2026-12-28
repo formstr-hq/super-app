@@ -19,6 +19,7 @@ import { agentDefaultEnv, extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
+import { NotificationStore } from "./notifications.js";
 import { Owner } from "./owner.js";
 import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
@@ -181,6 +182,11 @@ function main(): void {
     log: (line) => console.log(line),
     accepted: new AcceptedMessages(join(dirname(cfg.path), "accepted-messages.json"), (line) =>
       console.error(line),
+    ),
+    notifications: new NotificationStore(
+      join(dirname(cfg.path), "notifications.json"),
+      undefined,
+      (line) => console.error(line),
     ),
     // What you last picked for each agent (the older dashboard "model" setting
     // counts as opencode's).

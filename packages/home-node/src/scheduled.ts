@@ -77,6 +77,8 @@ export interface TaskTalk {
   /** Get rid of a conversation that was started for nothing. */
   discard(sessionId: string): Promise<void>;
   changed(news: TaskNews): void;
+  /** Tell the person on their devices that a run couldn't even start. */
+  notify?(input: { title: string; body?: string; kind?: string }): void;
 }
 
 type Params = Record<string, unknown>;
@@ -284,8 +286,15 @@ export class ScheduledTasks {
         { type: "text", text: briefing(task, project) },
       ]);
     } catch (e) {
-      if (still())
-        this.patchRun(run.id, { state: "failed", problem: (e as Error).message.slice(0, 1000) });
+      if (still()) {
+        const problem = (e as Error).message.slice(0, 1000);
+        this.patchRun(run.id, { state: "failed", problem });
+        this.talk.notify?.({
+          title: `Scheduled task failed: ${task.name}`,
+          body: problem,
+          kind: "scheduled",
+        });
+      }
     }
   }
 
@@ -366,6 +375,8 @@ function briefing(task: Task, p?: Project): string {
     p?.status && `Where it stands: ${p.status}`,
     p?.folder && p.context && `Before starting, read ${p.context} for context.`,
     p && "Leave the project's board alone unless the task asks for changes to it.",
+    "If you have the notify_user tool, notify the person with a short result when you finish, " +
+      "and use it sooner if something needs their attention.",
     "</karm-project>",
   ]
     .filter(Boolean)

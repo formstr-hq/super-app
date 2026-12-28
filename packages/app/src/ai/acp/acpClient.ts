@@ -111,6 +111,21 @@ export interface AgentCommand {
   hint?: string;
 }
 
+/** A notification the home node sent for the person, on every connected device. */
+export interface KarmNotification {
+  id: string;
+  title: string;
+  body?: string;
+  /** Milliseconds since the epoch, the computer's clock. */
+  at: number;
+  /** "agent", "turn_done", "permission", "scheduled", … */
+  kind?: string;
+  sessionId?: string;
+  projectId?: string;
+  cardId?: string;
+  agent?: string;
+}
+
 export interface AcpEvents {
   onMessageChunk?(text: string): void;
   /** Your own message: replayed when a conversation opens, or typed on another device. */
@@ -125,6 +140,10 @@ export interface AcpEvents {
   onLive?(sessions: LiveSession[]): void;
   /** A turn finished, including in a conversation this device is not viewing. */
   onTurnDone?(info: TurnDoneInfo): void;
+  /** The person was notified (explicitly by an agent, or when one needs them). */
+  onNotification?(notification: KarmNotification): void;
+  /** A system notification is no longer relevant (e.g. an approval was answered). */
+  onNotificationCleared?(notificationId: string): void;
   /** A conversation's agent stopped, or the conversation was deleted. */
   onSessionEnded?(sessionId: string, reason: string): void;
   /** The projects on the home node changed. */
@@ -157,6 +176,23 @@ function textOf(content: unknown): string {
   return "";
 }
 
+function notificationOf(params: RpcParams): KarmNotification | null {
+  if (typeof params.id !== "string" || typeof params.title !== "string") return null;
+  const text = (key: string) =>
+    typeof params[key] === "string" ? (params[key] as string) : undefined;
+  return {
+    id: params.id,
+    title: params.title,
+    at: typeof params.at === "number" ? params.at : Date.now(),
+    ...(text("body") !== undefined ? { body: text("body")! } : {}),
+    ...(text("kind") !== undefined ? { kind: text("kind")! } : {}),
+    ...(text("sessionId") !== undefined ? { sessionId: text("sessionId")! } : {}),
+    ...(text("projectId") !== undefined ? { projectId: text("projectId")! } : {}),
+    ...(text("cardId") !== undefined ? { cardId: text("cardId")! } : {}),
+    ...(text("agent") !== undefined ? { agent: text("agent")! } : {}),
+  };
+}
+
 /**
  * Drives an ACP agent (opencode) over the transport duplex. We declare NO
  * fs/terminal client capabilities, so the agent uses its own local tools on the
@@ -180,6 +216,14 @@ export class AcpClient {
         "_karm/projects": (params) =>
           this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
         "_karm/scheduled": (params) => this.events.onScheduled?.(params),
+        "_karm/notification": (params) => {
+          const notification = notificationOf(params);
+          if (notification) this.events.onNotification?.(notification);
+        },
+        "_karm/notification_cleared": (params) => {
+          if (typeof params.notificationId === "string" && params.notificationId)
+            this.events.onNotificationCleared?.(params.notificationId);
+        },
         "_karm/board": (params) =>
           this.events.onBoard?.(
             String(params.projectId),
@@ -379,6 +423,18 @@ export class AcpClient {
   /** Ask the Karm home node itself (`_karm/…`), not the agent. */
   karm<T>(method: string, params: RpcParams = {}): Promise<T> {
     return this.peer.request<T>(`_karm/${method}`, params);
+  }
+
+  /** Notifications on the computer, oldest first (for ones missed while away). */
+  async listNotifications(since?: number): Promise<KarmNotification[]> {
+    const res = await this.peer.request<{ notifications?: unknown }>(
+      "_karm/notifications/list",
+      since === undefined ? {} : { since },
+    );
+    if (!Array.isArray(res?.notifications)) return [];
+    return res.notifications
+      .map((raw) => notificationOf((raw ?? {}) as RpcParams))
+      .filter((n): n is KarmNotification => !!n);
   }
 
   /**

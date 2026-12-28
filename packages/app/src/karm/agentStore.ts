@@ -21,6 +21,7 @@ import {
   type AgentInfo,
   type ConfigOption,
   type ContextUsage,
+  type KarmNotification,
   type LiveSession,
   type PermissionOption,
   type SessionSummary,
@@ -48,6 +49,18 @@ import {
 } from "./conversationTabState";
 import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
+import {
+  askForNotificationsOnGesture,
+  backgroundWatchingActive,
+  deliverNotification,
+  dismissNotification,
+  hasSeenNotification,
+  initializeNotificationSeen,
+  notificationsReady,
+  rememberNotification,
+  seenNotificationIds,
+  syncBackgroundWatching,
+} from "./notifications";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
 import { playReplyPop } from "./replySound";
@@ -296,6 +309,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
   const relays = () => homeNodeRelays(savedHomeNode()?.relays);
   const reachable = () => getTransportRuntime().reachable(relays());
+  const connectionWanted = () => onScreen() || backgroundWatchingActive();
 
   /** No connection: say why, and try again soon if anyone is looking. */
   const lost = (why?: string) => {
@@ -319,10 +333,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
     if (readyAt && Date.now() - readyAt >= STEADY_MS) delay = retries = 0;
     else retries++;
     readyAt = 0;
-    // Out of sight: coming back retries at once (retryNow).
-    if (!onScreen()) return;
+    // Out of sight: coming back retries at once (retryNow), unless the phone's
+    // background service is keeping the connection open on purpose.
+    if (!connectionWanted()) return;
     retryTimer = setTimeout(() => {
-      if (!client && get().status === "offline") void get().connect();
+      if (!client && get().status === "offline" && connectionWanted()) void get().connect();
     }, delay);
   };
 
@@ -351,7 +366,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (!up) return notice();
       clearTimeout(troubleTimer);
       if (tunnel || connecting) set({ trouble: null });
-      else if (get().status === "offline" && onScreen()) void get().connect();
+      else if (get().status === "offline" && connectionWanted()) void get().connect();
     });
     if (!reachable()) notice();
   };
@@ -505,6 +520,80 @@ export const useAgentStore = create<AgentState>((set, get) => {
     return opened.sessionId;
   };
 
+  const onConversationPage = () =>
+    typeof window !== "undefined" && /^\/agent(?:\/|$)/.test(window.location.pathname);
+
+  const viewingNotification = (n: KarmNotification) =>
+    onConversationPage() &&
+    !!n.sessionId &&
+    get().sessionId === n.sessionId &&
+    document.visibilityState !== "hidden";
+
+  /** A notification arrived live; every visible tab shows its toast, one shows the system one. */
+  const receiveNotification = (n: KarmNotification) => {
+    const node = savedHomeNode();
+    if (!node) return;
+    const unseen = !hasSeenNotification(node.npub, n.id);
+    if (unseen) rememberNotification(node.npub, n.id);
+    void deliverNotification(n, {
+      viewing: viewingNotification(n),
+      allowSystem: unseen,
+    });
+  };
+
+  /** Collect notifications that arrived while this device was away. */
+  const fetchMissedNotifications = async (c: AcpClient, nodeNpub: string) => {
+    try {
+      const notifications = await c.listNotifications();
+      if (client !== c) return;
+      if (!notificationsReady(nodeNpub)) {
+        initializeNotificationSeen(
+          nodeNpub,
+          notifications.map((n) => n.id),
+        );
+        return;
+      }
+      const seen = seenNotificationIds(nodeNpub);
+      const missed = notifications.filter((n) => !seen.has(n.id)).sort((a, b) => a.at - b.at);
+      if (!missed.length || client !== c) return;
+      for (const n of missed) rememberNotification(nodeNpub, n.id);
+      if (client !== c) return;
+      if (missed.length === 1) {
+        void deliverNotification(missed[0], { viewing: false, hideSystemWhenVisible: true });
+        return;
+      }
+      const approvals = missed.filter((n) => n.kind === "permission");
+      if (approvals.length) {
+        // Each approval keeps its own id, so answering it elsewhere takes it down.
+        const others = missed.length - approvals.length;
+        const more = others
+          ? `${others} more update${others === 1 ? "" : "s"} while you were away`
+          : "";
+        approvals.forEach((n, i) => {
+          const last = i === approvals.length - 1;
+          const body = [n.body, last ? more : ""].filter(Boolean).join(" · ");
+          void deliverNotification(
+            { ...n, ...(body ? { body } : {}) },
+            { viewing: false, hideSystemWhenVisible: true },
+          );
+        });
+        return;
+      }
+      const latest = missed[missed.length - 1];
+      const summary: KarmNotification = {
+        id: `catch-up:${latest.id}:${missed.length}`,
+        title: `${missed.length} updates while you were away`,
+        body:
+          missed.length <= 3 ? missed.map((n) => n.title).join(" · ") : `Latest: ${latest.title}`,
+        at: Date.now(),
+        kind: "catch_up",
+      };
+      void deliverNotification(summary, { viewing: false, hideSystemWhenVisible: true });
+    } catch {
+      /* an older computer doesn't know notifications */
+    }
+  };
+
   /** Load a tab into the one viewed conversation on this device. */
   const openTab = async (c: AcpClient, tab: ConversationTab | null): Promise<boolean> => {
     try {
@@ -552,6 +641,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         set({ status: "unpaired" });
         return Promise.resolve();
       }
+      syncBackgroundWatching();
       if (tabsNode !== node.npub) {
         const loaded = loadConversationTabs(node.npub);
         tabsNode = node.npub;
@@ -597,6 +687,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
             onAccepted: arrived,
+            onNotification: receiveNotification,
+            onNotificationCleared: dismissNotification,
             onUserChunk(text, from, messageId) {
               if (isBookkeeping(text)) return;
               // Ours, sent just before the connection dropped.
@@ -782,6 +874,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
               push({ kind: "user", id: m.id, text: m.text });
           client = c;
           readyAt = Date.now();
+          // Pick up notifications sent while this device was closed or asleep.
+          void fetchMissedNotifications(c, node.npub);
           rememberNodeAccess(node);
           useSettingsStore.getState().setHomeNodeAgents(
             node.npub,
@@ -825,6 +919,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       const t = text.trim();
       const node = savedHomeNode();
       if (!t || !node) return;
+      askForNotificationsOnGesture();
       const active = activeTabNow();
       const message: Unsent = {
         id: uuid(),
@@ -1164,6 +1259,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         about: null,
         live: [],
       });
+      syncBackgroundWatching();
     },
   };
 });
@@ -1175,11 +1271,15 @@ export const useAgentStore = create<AgentState>((set, get) => {
 export function watchConnection(): () => void {
   const inUse = () => !["unpaired", "idle"].includes(useAgentStore.getState().status);
   return watchComebacks({
-    opened: () => inUse() && useAgentStore.getState().retryNow(),
+    opened: () => {
+      if (!inUse()) return;
+      syncBackgroundWatching();
+      useAgentStore.getState().retryNow();
+    },
     networkChanged() {
       if (!inUse()) return;
       if (!tunnel) {
-        if (onScreen()) useAgentStore.getState().retryNow();
+        if (onScreen() || backgroundWatchingActive()) useAgentStore.getState().retryNow();
         return;
       }
       getTransportRuntime().wake();

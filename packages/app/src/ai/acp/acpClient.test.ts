@@ -107,4 +107,57 @@ describe("AcpClient", () => {
     expect(updates).toEqual(["failed"]);
     await client.close();
   });
+
+  it("receives notifications and can fetch the ones it missed", async () => {
+    const { a, b } = duplexPair();
+    const peer = new JsonRpcPeer(b, {
+      requests: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {} }),
+        "session/new": () => ({ sessionId: "s1" }),
+        "session/prompt": () => {
+          peer.notify("_karm/notification", {
+            id: "n1",
+            title: "Task done",
+            body: "All green",
+            at: 123,
+            kind: "agent",
+            sessionId: "s1",
+          });
+          peer.notify("_karm/notification_cleared", { notificationId: "n1" });
+          return { stopReason: "end_turn" };
+        },
+        "_karm/notifications/list": () => ({
+          notifications: [
+            { id: "n0", title: "Older", at: 100, kind: "turn_done" },
+            { id: "n1", title: "Task done", body: "All green", at: 123, kind: "agent" },
+          ],
+        }),
+      },
+    });
+    void peer;
+    const got: unknown[] = [];
+    const cleared: string[] = [];
+    const client = new AcpClient(a, {
+      onNotification: (n) => got.push(n),
+      onNotificationCleared: (id) => cleared.push(id),
+    });
+    await client.connect();
+    await client.prompt("hi");
+    expect(got).toEqual([
+      {
+        id: "n1",
+        title: "Task done",
+        body: "All green",
+        at: 123,
+        kind: "agent",
+        sessionId: "s1",
+      },
+    ]);
+    expect(cleared).toEqual(["n1"]);
+    expect(await client.listNotifications()).toMatchObject([
+      { id: "n0", title: "Older" },
+      { id: "n1", title: "Task done", body: "All green" },
+    ]);
+    await client.close();
+  });
 });
