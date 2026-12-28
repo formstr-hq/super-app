@@ -55,5 +55,7 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Scanning the pairing code. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Agent notifications (Android 13+ asks once). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

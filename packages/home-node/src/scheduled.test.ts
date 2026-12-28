@@ -122,7 +122,10 @@ describe("scheduled tasks", () => {
     await t.due(0);
     expect(t.sent("session/new")).toHaveLength(0);
     await t.due(1);
-    expect(t.sent("session/new")[0].params).toMatchObject({ cwd: "/work", mcpServers: [] });
+    expect(t.sent("session/new")[0].params).toMatchObject({
+      cwd: "/work",
+      mcpServers: [{ name: "karm" }],
+    });
     const [said, briefing] = t.sent("session/prompt")[0].params.prompt;
     expect(said.text).toBe("Sum up the news");
     expect(briefing.text).toMatch(/^<karm-project>[\s\S]*scheduled task "News"/);
@@ -188,6 +191,11 @@ describe("scheduled tasks", () => {
     t.broken = true;
     await t.due(1);
     expect(t.task().runs[0]).toMatchObject({ state: "failed", problem: "Not signed in" });
+    expect(t.inbox.filter((m) => m.method === "_karm/notification").at(-1)?.params).toMatchObject({
+      kind: "scheduled",
+      title: "Scheduled task failed: News",
+      body: "Not signed in",
+    });
     t.broken = false;
     await t.due(2);
     t.crash();

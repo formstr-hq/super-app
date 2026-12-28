@@ -40,8 +40,9 @@ import type { RunAgent } from "@formstr/nostr-transport";
 import { AcceptedMessages } from "./acceptedMessages.js";
 import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import type { BoardStore } from "./boards.js";
-import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
+import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
+import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import { listFolders, type Project, type ProjectStore } from "./projects.js";
 import { ScheduledTasks, type TaskNews } from "./scheduled.js";
@@ -127,9 +128,9 @@ interface ProjectTools {
   pages: boolean;
 }
 
-/** What a board tools token opens. */
+/** What a tools token opens: always notifications, and a project's board if any. */
 interface Grant {
-  projectId: string;
+  projectId?: string;
   agent: string;
 }
 
@@ -164,6 +165,8 @@ interface Live {
   cwd?: string;
   /** While a device is loading this conversation, its replay goes only to it. */
   replayTo: Client | null;
+  /** The agent used notify_user during this turn, so its end needn't notify again. */
+  notified?: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -172,6 +175,8 @@ interface Running {
   link: AgentLink;
   /** Its answer to `initialize`. */
   ready: Promise<RpcMessage>;
+  /** Once known: the same answer, to build tools without waiting a tick. */
+  init?: RpcMessage;
   startedAt: number;
 }
 
@@ -211,6 +216,8 @@ export interface HubOptions {
   models?: AgentModels;
   /** Messages the agents already have. Default: remembered until Karm stops. */
   accepted?: AcceptedMessages;
+  /** Recent notifications for devices (`_karm/notifications/*`). Default: remembered until Karm stops. */
+  notifications?: NotificationStore;
   log?: (line: string) => void;
 }
 
@@ -247,6 +254,7 @@ export class AgentHub {
   readonly team?: TeamBoards;
   /** Not there if their file can't be read. */
   readonly scheduled?: ScheduledTasks;
+  readonly notifications: NotificationStore;
   private readonly models: AgentModels;
   private readonly accepted: AcceptedMessages;
   private seq = 0;
@@ -254,6 +262,7 @@ export class AgentHub {
   constructor(private readonly opts: HubOptions) {
     this.accepted = opts.accepted ?? new AcceptedMessages();
     this.models = opts.models ?? new AgentModels();
+    this.notifications = opts.notifications ?? new NotificationStore();
     this.cards =
       opts.projects && opts.boards
         ? new CardWork(opts.projects, opts.boards, {
@@ -279,6 +288,9 @@ export class AgentHub {
           },
           discard: (sessionId) => this.discard(sessionId),
           changed: (news) => this.announceScheduled(news),
+          notify: (input) => {
+            this.notify(input);
+          },
         },
         opts.scheduledFile,
       );
@@ -291,12 +303,46 @@ export class AgentHub {
     });
   }
 
-  /** An agent's call to its board tools. Undefined if the token opens nothing. */
+  /** An agent's call to the Karm tools. Undefined if the token opens nothing. */
   mcp(token: string, msg: object): object | null | undefined {
     const grant = this.grants.get(token);
-    if (!grant || !this.cards?.hasProject(grant.projectId)) return undefined;
+    if (!grant) return undefined;
+    if (grant.projectId && !this.cards?.hasProject(grant.projectId)) return undefined;
     const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
-    return answerMcp(this.cards.agentBoard(grant.projectId, grant.agent, sessionId), msg);
+    const board =
+      grant.projectId && this.cards
+        ? this.cards.agentBoard(grant.projectId, grant.agent, sessionId)
+        : undefined;
+    const tools: AgentTools = {
+      ...(board ? { board } : {}),
+      notify: (input) => {
+        this.notify({
+          ...input,
+          kind: "agent",
+          sessionId,
+          agent: grant.agent,
+        });
+      },
+    };
+    return answerMcp(tools, msg);
+  }
+
+  /**
+   * Notify the person on every connected device, and keep it for devices that
+   * were away. An explicit notification from notify_user replaces the automatic
+   * "turn finished" one for the same turn.
+   */
+  notify(input: NotificationInput): Notification {
+    const projectId =
+      input.projectId ?? (input.sessionId ? this.cards?.projectOf(input.sessionId) : undefined);
+    const notification = this.notifications.add({ ...input, projectId });
+    if (input.kind === "agent" && input.sessionId) {
+      const s = this.sessions.get(input.sessionId);
+      if (s) s.notified = true;
+    }
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/notification", params: notification });
+    return notification;
   }
 
   /** The default agent's pid (for the dashboard). */
@@ -414,8 +460,11 @@ export class AgentHub {
       else if (p.client && p.clientId !== null && this.clients.has(p.client.device.id))
         p.client.device.send({ jsonrpc: "2.0", id: p.clientId, error });
     }
-    for (const [key, perm] of this.permissions)
-      if (perm.agent === agentId) this.permissions.delete(key);
+    for (const [key, perm] of this.permissions) {
+      if (perm.agent !== agentId) continue;
+      this.permissions.delete(key);
+      this.notifications.removePermissions(perm.sessionId);
+    }
     // Devices viewing its conversations hear it ended; reopening restarts it.
     for (const [sid, s] of this.sessions) {
       if (s.agent !== agentId) continue;
@@ -524,6 +573,13 @@ export class AgentHub {
             error: { code: -32000, message: e.message },
           }),
       );
+    if (method === "_karm/notifications/list") {
+      const since = typeof msg.params?.since === "number" ? msg.params.since : undefined;
+      const notifications = this.notifications
+        .list()
+        .filter((n) => since === undefined || n.at > since);
+      return client.device.send({ jsonrpc: "2.0", id: msg.id, result: { notifications } });
+    }
     if (method === "_karm/messages/accepted") {
       const ids = (Array.isArray(msg.params?.ids) ? msg.params.ids : []) as unknown[];
       const known = ids.filter((id) => typeof id === "string" && this.accepted.has(id));
@@ -588,9 +644,9 @@ export class AgentHub {
       run.link.send({ jsonrpc: "2.0", id, method, params });
     };
     const projectId = this.projectFor(method, params);
-    if (!projectId) return forward(params);
-    // About a project: it gets the project's tools.
-    void run.ready.then((init) => {
+    // Every conversation gets the Karm tools (at least notify_user); a project
+    // conversation also gets its board.
+    const withTools = (init: RpcMessage) => {
       if (this.running.get(agentId) !== run)
         return client.device.send({
           jsonrpc: "2.0",
@@ -599,7 +655,9 @@ export class AgentHub {
         });
       const tools = this.projectTools(init, projectId, agentId, params.sessionId);
       forward({ ...params, mcpServers: [...(params.mcpServers ?? []), ...tools.servers] }, tools);
-    });
+    };
+    if (run.init) withTools(run.init);
+    else void run.ready.then(withTools);
   }
 
   // ── projects' boards ───────────────────────────────────────────────────
@@ -617,15 +675,15 @@ export class AgentHub {
     return undefined;
   }
 
-  /** Everything a conversation about a project gets. */
+  /** Everything a conversation gets: the Karm tools, and for a project its board and docs tools. */
   private projectTools(
     init: RpcMessage,
-    projectId: string,
+    projectId: string | undefined,
     agent: string,
     sessionId?: string,
   ): ProjectTools {
     const { servers, token } = this.boardTools(init, projectId, agent, sessionId);
-    const pages = this.pagesTools(projectId);
+    const pages = projectId ? this.pagesTools(projectId) : undefined;
     if (sessionId) this.notePages(sessionId, !!pages);
     return { servers: pages ? [...servers, pages] : servers, token, pages: !!pages };
   }
@@ -647,10 +705,10 @@ export class AgentHub {
     else this.withPages.delete(sessionId);
   }
 
-  /** The board as an MCP server, for agents that can use one over HTTP. */
+  /** The Karm MCP server, for agents that can use one over HTTP. */
   private boardTools(
     init: RpcMessage,
-    projectId: string,
+    projectId: string | undefined,
     agent: string,
     sessionId?: string,
   ): { servers: object[]; token?: string } {
@@ -673,10 +731,11 @@ export class AgentHub {
     };
   }
 
-  /** A conversation about a project has started. */
-  private belongsTo(projectId: string, sessionId: string, tools?: ProjectTools): void {
+  /** A conversation has started; remember the tools it was given. */
+  private belongsTo(projectId: string | undefined, sessionId: string, tools?: ProjectTools): void {
     if (tools?.token) this.tokens.set(sessionId, tools.token);
     this.notePages(sessionId, !!tools?.pages);
+    if (!projectId) return;
     try {
       this.cards?.grant(projectId, sessionId);
     } catch (e) {
@@ -703,9 +762,7 @@ export class AgentHub {
   ): Promise<Started & { cwd: string }> {
     const { id, init } = await this.readyAgent(agentId);
     const cwd = folder ?? this.opts.workFolder();
-    const tools: ProjectTools = projectId
-      ? this.projectTools(init, projectId, id)
-      : { servers: [], pages: false };
+    const tools: ProjectTools = this.projectTools(init, projectId, id);
     const answer = await this.ask(id, "session/new", { cwd, mcpServers: tools.servers });
     const sessionId = answer.result?.sessionId as string | undefined;
     if (!sessionId) {
@@ -722,7 +779,7 @@ export class AgentHub {
       throw e;
     }
     this.session(sessionId, id).cwd = cwd;
-    if (projectId) this.belongsTo(projectId, sessionId, tools);
+    this.belongsTo(projectId, sessionId, tools);
     return { sessionId, agent: id, model: working, cwd };
   }
 
@@ -774,6 +831,7 @@ export class AgentHub {
           params: { sessionId, requestId, toolCallId: p.params?.toolCall?.toolCallId },
         });
     }
+    this.notifications.removePermissions(sessionId);
     this.announce();
     setTimeout(() => {
       if (this.sessions.get(sessionId) === s && s.busy) run.link.stop();
@@ -786,9 +844,7 @@ export class AgentHub {
     const { id, init } = await this.readyAgent(agentId ?? this.knownOwner.get(sessionId));
     const cwd = folder ?? this.opts.workFolder();
     const projectId = this.cards?.projectOf(sessionId);
-    const { servers } = projectId
-      ? this.projectTools(init, projectId, id, sessionId)
-      : { servers: [] };
+    const { servers } = this.projectTools(init, projectId, id, sessionId);
     const answer = await this.ask(id, "session/load", { sessionId, cwd, mcpServers: servers });
     if (answer.error) throw new Error(`Couldn't open its conversation: ${answer.error.message}`);
     this.session(sessionId, id).cwd ??= cwd;
@@ -817,7 +873,10 @@ export class AgentHub {
   ): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
-    if (!s.prompts) s.answer = "";
+    if (!s.prompts) {
+      s.answer = "";
+      s.notified = false;
+    }
     s.prompts++;
     s.busy = true;
     for (const block of prompt)
@@ -854,9 +913,53 @@ export class AgentHub {
         stopReason: answer.result?.stopReason,
         answer: s.answer,
       });
-      if (wasBusy) this.announceTurnDone(sessionId, answer);
+      if (wasBusy) {
+        this.announceTurnDone(sessionId, answer);
+        this.notifyTurnDone(sessionId, answer);
+      }
     }
     this.announce();
+  }
+
+  /** Tell the person an agent finished, unless it already notified them itself. */
+  private notifyTurnDone(sessionId: string, answer: RpcMessage): void {
+    const s = this.sessions.get(sessionId);
+    const explicit = s?.notified ?? false;
+    if (s) s.notified = false;
+    if (explicit) return;
+    const stopReason = answer.result?.stopReason as string | undefined;
+    if (!answer.error && stopReason === "cancelled") return;
+    const agentId = s?.agent ?? this.knownOwner.get(sessionId);
+    const name = this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
+    const error = answer.error?.message as string | undefined;
+    if (error) {
+      this.notify({
+        title: `${name} stopped`,
+        body: preview(error),
+        kind: "turn_done",
+        sessionId,
+        ...(agentId ? { agent: agentId } : {}),
+      });
+      return;
+    }
+    const said = preview(s?.answer ?? "");
+    if (stopReason && stopReason !== "end_turn") {
+      this.notify({
+        title: `${name} stopped early`,
+        body: said || "Open the conversation to see how far it got.",
+        kind: "turn_done",
+        sessionId,
+        ...(agentId ? { agent: agentId } : {}),
+      });
+      return;
+    }
+    this.notify({
+      title: `${name} finished`,
+      body: said || "Open the conversation to see what it said.",
+      kind: "turn_done",
+      sessionId,
+      ...(agentId ? { agent: agentId } : {}),
+    });
   }
 
   private turnEnded(sessionId: string, end: TurnEnd): void {
@@ -932,6 +1035,7 @@ export class AgentHub {
     }
     for (const [key, perm] of this.permissions)
       if (perm.sessionId === sessionId) this.permissions.delete(key);
+    this.notifications.removePermissions(sessionId);
     const run = this.ensure(agentId);
     const init = run ? await run.ready : null;
     const caps = init?.result?.agentCapabilities?.sessionCapabilities ?? {};
@@ -1146,6 +1250,8 @@ export class AgentHub {
       // doesn't get to cancel this one's question for everyone else.
       if (client.session !== p.sessionId) return;
       this.permissions.delete(p.key);
+      if (![...this.permissions.values()].some((x) => x.sessionId === p.sessionId))
+        this.notifications.removePermissions(p.sessionId);
       this.running
         .get(p.agent)
         ?.link.send({ jsonrpc: "2.0", id: p.agentId, result: msg.result, error: msg.error });
@@ -1206,6 +1312,8 @@ export class AgentHub {
     this.pending.delete(id);
 
     if (p.method === "initialize") {
+      const run = this.running.get(agentId);
+      if (run) run.init = msg;
       (p.params.resolve as (m: RpcMessage) => void)(msg);
       return;
     }
@@ -1287,7 +1395,7 @@ export class AgentHub {
         }
         if (ok && msg.result?.sessionId) {
           const projectId = this.projectFor("session/new", p.params);
-          if (projectId) this.belongsTo(projectId, msg.result.sessionId, p.tools);
+          this.belongsTo(projectId, msg.result.sessionId, p.tools);
         }
         break;
       case "session/load":
@@ -1344,7 +1452,7 @@ export class AgentHub {
     // and publishing and reading pages. Nor does what a scheduled task may do.
     const call = msg.params?.toolCall;
     if (
-      (this.tokens.has(sessionId) && isBoardTool(call)) ||
+      (this.tokens.has(sessionId) && isKarmTool(call)) ||
       (this.withPages.has(sessionId) && isAllowedPagesTool(call)) ||
       this.taskMay(sessionId, call)
     ) {
@@ -1371,6 +1479,15 @@ export class AgentHub {
     this.permissions.set(perm.key, perm);
     for (const c of this.clients.values())
       if (c.session === sessionId) this.showPermission(perm, c);
+    const agentName = this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
+    const what = typeof call?.title === "string" ? call.title.trim() : "";
+    this.notify({
+      title: `${agentName} needs your approval`,
+      body: what ? `Wants to run: ${what}` : "Open Karm to answer its question.",
+      kind: "permission",
+      sessionId,
+      agent: agentId,
+    });
     this.cards?.waiting(sessionId);
     this.announce();
   }
@@ -1489,6 +1606,12 @@ export class AgentHub {
 function messageIdOf(params: any): string | undefined {
   const id = params?._meta?.karm?.messageId as unknown;
   return typeof id === "string" && id && id.length <= 64 ? id : undefined;
+}
+
+/** The start of an answer, on one line, for a notification. */
+function preview(text: string): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > 240 ? `${oneLine.slice(0, 239)}…` : oneLine;
 }
 
 /** Keep what the agent said last (see Live.answer). */

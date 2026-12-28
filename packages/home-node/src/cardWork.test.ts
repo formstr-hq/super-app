@@ -230,7 +230,8 @@ describe("cards worked on by agents", () => {
     expect(asked()).toBe(2);
 
     await t.request("session/new", { cwd: "." });
-    expect(t.sent("session/new")[1].params.mcpServers ?? []).toHaveLength(0);
+    // Without a project it still gets Karm's notification tool, but no board.
+    expect(t.sent("session/new")[1].params.mcpServers).toMatchObject([{ name: "karm" }]);
   });
 
   describe("reviews", () => {

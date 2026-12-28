@@ -3,6 +3,7 @@ import { LayoutGrid, List, Moon, Sun } from "lucide-react";
 
 import { useSettingsStore } from "../../stores/settingsStore";
 
+import { NotificationSettings } from "./NotificationSettings";
 import { Row } from "./Row";
 import { UpdateSettings } from "./UpdateSettings";
 
@@ -50,6 +51,8 @@ export function GeneralSettings() {
             </ToggleButton>
           </ToggleButtonGroup>
         </Row>
+
+        <NotificationSettings />
 
         <UpdateSettings />
       </Box>

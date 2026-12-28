@@ -7,9 +7,10 @@ import { RouterProvider } from "react-router-dom";
 
 import "./index.css";
 import { AuthDialogs } from "./components/AuthDialogs";
-import { watchConnection } from "./karm/agentStore";
+import { useAgentStore, watchConnection } from "./karm/agentStore";
 import { listenForPairLinks } from "./karm/deepLinks";
 import { connectToOwnNode } from "./karm/desktopNode";
+import { savedHomeNode } from "./karm/homeNodeLink";
 import { resyncAccount, startHomeNodeSync } from "./karm/homeNodeSync";
 import { isDesktopApp } from "./karm/platform";
 import { startUpdates } from "./karm/updates";
@@ -30,6 +31,8 @@ startHomeNodeSync();
 listenForPairLinks((to) => void router.navigate(to));
 // Reconnect as soon as Karm is opened again or the network changes.
 watchConnection();
+// Stay connected while Karm is open so the computer can notify this device anywhere in the app.
+if (savedHomeNode()) void useAgentStore.getState().connect();
 // The desktop and phone apps keep themselves up to date.
 void startUpdates();
 

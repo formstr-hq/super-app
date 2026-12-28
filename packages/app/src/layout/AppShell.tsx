@@ -8,6 +8,7 @@ import { AIChatPanel } from "../components/ai/AIChatPanel";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
+import { NotificationToasts } from "../karm/NotificationToasts";
 import { UpdateBar } from "../karm/UpdateBar";
 import { accentVars, moduleForPath } from "../lib/moduleAccent";
 import { useAuthStore, useSettingsStore, useInvitationsStore } from "../stores";
@@ -183,6 +184,7 @@ export function AppShell() {
         </Box>
       )}
 
+      <NotificationToasts />
       <MigrationDialog />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <CommandPalette

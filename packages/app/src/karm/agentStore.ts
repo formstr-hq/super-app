@@ -21,6 +21,7 @@ import {
   type AgentInfo,
   type ConfigOption,
   type ContextUsage,
+  type KarmNotification,
   type LiveSession,
   type PermissionOption,
   type SessionSummary,
@@ -48,6 +49,14 @@ import {
 } from "./conversationTabState";
 import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
+import {
+  deliverNotification,
+  hasSeenNotification,
+  initializeNotificationSeen,
+  notificationsReady,
+  rememberNotification,
+  seenNotificationIds,
+} from "./notifications";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
 import { playReplyPop } from "./replySound";
@@ -505,6 +514,42 @@ export const useAgentStore = create<AgentState>((set, get) => {
     return opened.sessionId;
   };
 
+  const viewingNotification = (n: KarmNotification) =>
+    !!n.sessionId && get().sessionId === n.sessionId && document.visibilityState !== "hidden";
+
+  /** A notification arrived live; keep it for this device, then show it. */
+  const receiveNotification = (n: KarmNotification) => {
+    const node = savedHomeNode();
+    if (!node) return;
+    if (hasSeenNotification(node.npub, n.id)) return;
+    rememberNotification(node.npub, n.id);
+    void deliverNotification(n, { viewing: viewingNotification(n) });
+  };
+
+  /** Collect notifications that arrived while this device was away. */
+  const fetchMissedNotifications = async (c: AcpClient, nodeNpub: string) => {
+    try {
+      const notifications = await c.listNotifications();
+      if (client !== c) return;
+      if (!notificationsReady(nodeNpub)) {
+        initializeNotificationSeen(
+          nodeNpub,
+          notifications.map((n) => n.id),
+        );
+        return;
+      }
+      const seen = seenNotificationIds(nodeNpub);
+      const missed = notifications.filter((n) => !seen.has(n.id)).sort((a, b) => a.at - b.at);
+      for (const n of missed) {
+        rememberNotification(nodeNpub, n.id);
+        if (client !== c) return;
+        void deliverNotification(n, { viewing: false });
+      }
+    } catch {
+      /* an older computer doesn't know notifications */
+    }
+  };
+
   /** Load a tab into the one viewed conversation on this device. */
   const openTab = async (c: AcpClient, tab: ConversationTab | null): Promise<boolean> => {
     try {
@@ -597,6 +642,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
             onAccepted: arrived,
+            onNotification: receiveNotification,
             onUserChunk(text, from, messageId) {
               if (isBookkeeping(text)) return;
               // Ours, sent just before the connection dropped.
@@ -782,6 +828,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
               push({ kind: "user", id: m.id, text: m.text });
           client = c;
           readyAt = Date.now();
+          // Pick up notifications sent while this device was closed or asleep.
+          void fetchMissedNotifications(c, node.npub);
           rememberNodeAccess(node);
           useSettingsStore.getState().setHomeNodeAgents(
             node.npub,

@@ -28,6 +28,14 @@ export interface AgentBoard {
   link(id: unknown, target: unknown, title: unknown): Card;
 }
 
+/** What the Karm tools expose to one conversation. */
+export interface AgentTools {
+  /** Only present for conversations about a project. */
+  board?: AgentBoard;
+  /** Send the person a notification on their devices. */
+  notify(input: { title: string; body?: string }): void;
+}
+
 const str = (description: string) => ({ type: "string", description });
 const CARD_ID = str("The card's id, from list_cards");
 
@@ -129,27 +137,44 @@ const TOOLS: Tool[] = [
   },
 ];
 
-const INSTRUCTIONS =
+const BOARD_INSTRUCTIONS =
   "The board of the Karm project this conversation is about. Use it when work belongs to a card: " +
   "move the card to doing when you start, comment briefly on what happened, and move it to review " +
   "when you're finished. Don't add cards the person didn't ask for. In a git repository, put notes and " +
   "research in the project's .karm/ folder, which git ignores, unless they're meant to be committed.";
+const NOTIFY_INSTRUCTIONS =
+  "Use notify_user to send the person a notification on all their devices when something needs " +
+  "their attention or you finish a long task. Keep it to a title and a line or two, and never " +
+  "put passwords, keys or other secrets in it.";
+const NOTIFY_TOOL = {
+  name: "notify_user",
+  description:
+    "Send the person a notification on all their devices. Use it when you need their attention, " +
+    "finish a long task, or a scheduled task ends. Keep it short; never include secrets.",
+  properties: {
+    title: str("Short title, e.g. 'Scheduled task finished'"),
+    body: str("One or two lines about what happened"),
+  },
+  required: ["title"],
+};
 
 /** The names Claude Code gives these tools; Karm allows them without asking. */
-const CLAUDE_NAMES = new Set(TOOLS.map((t) => `mcp__${MCP_NAME}__${t.name}`));
+const CLAUDE_NAMES = new Set(
+  [...TOOLS.map((t) => t.name), NOTIFY_TOOL.name].map((name) => `mcp__${MCP_NAME}__${name}`),
+);
 
 /**
  * Is this permission question about one of our own tools? The name alone
  * isn't enough: a shell command's title is the command itself, so the kind has
  * to be a plain tool too.
  */
-export function isBoardTool(toolCall: { title?: string; kind?: string } | undefined): boolean {
+export function isKarmTool(toolCall: { title?: string; kind?: string } | undefined): boolean {
   return (
     !!toolCall && CLAUDE_NAMES.has(toolCall.title ?? "") && (toolCall.kind ?? "other") === "other"
   );
 }
 
-export const TOOL_NAMES = TOOLS.map((t) => t.name);
+export const TOOL_NAMES = [...TOOLS.map((t) => t.name), NOTIFY_TOOL.name];
 
 interface McpMessage {
   jsonrpc?: string;
@@ -159,9 +184,10 @@ interface McpMessage {
 }
 
 /** Answer one MCP message; null when there's nothing to say (a notification). */
-export function answerMcp(board: AgentBoard, msg: McpMessage): object | null {
+export function answerMcp(tools: AgentTools, msg: McpMessage): object | null {
   if (msg.id === undefined || msg.id === null) return null;
   const reply = (body: object) => ({ jsonrpc: "2.0", id: msg.id, ...body });
+  const available = tools.board ? [...TOOLS, NOTIFY_TOOL] : [NOTIFY_TOOL];
   switch (msg.method) {
     case "initialize":
       return reply({
@@ -169,7 +195,9 @@ export function answerMcp(board: AgentBoard, msg: McpMessage): object | null {
           protocolVersion: msg.params?.protocolVersion ?? "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: MCP_NAME, version: "0.1.0" },
-          instructions: INSTRUCTIONS,
+          instructions: [tools.board && BOARD_INSTRUCTIONS, NOTIFY_INSTRUCTIONS]
+            .filter(Boolean)
+            .join(" "),
         },
       });
     case "ping":
@@ -177,7 +205,7 @@ export function answerMcp(board: AgentBoard, msg: McpMessage): object | null {
     case "tools/list":
       return reply({
         result: {
-          tools: TOOLS.map((t) => ({
+          tools: available.map((t) => ({
             name: t.name,
             description: t.description,
             inputSchema: {
@@ -185,17 +213,28 @@ export function answerMcp(board: AgentBoard, msg: McpMessage): object | null {
               properties: t.properties,
               required: t.required ?? [],
             },
-            annotations: { readOnlyHint: !!t.readOnly, destructiveHint: false },
+            annotations: {
+              readOnlyHint: "readOnly" in t ? !!t.readOnly : false,
+              destructiveHint: false,
+            },
           })),
         },
       });
     case "tools/call": {
-      const tool = TOOLS.find((t) => t.name === msg.params?.name);
-      if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });
+      const args = (msg.params?.arguments as Record<string, unknown>) ?? {};
       const say = (text: string, isError = false) =>
         reply({ result: { content: [{ type: "text", text }], isError } });
       try {
-        return say(tool.run(board, (msg.params?.arguments as Record<string, unknown>) ?? {}));
+        if (msg.params?.name === NOTIFY_TOOL.name) {
+          tools.notify({
+            title: typeof args.title === "string" ? args.title : "",
+            ...(typeof args.body === "string" ? { body: args.body } : {}),
+          });
+          return say("Notification sent to the person's devices.");
+        }
+        const tool = tools.board ? TOOLS.find((t) => t.name === msg.params?.name) : undefined;
+        if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });
+        return say(tool.run(tools.board!, args));
       } catch (e) {
         return say((e as Error).message, true);
       }

@@ -659,7 +659,8 @@ function cardBriefing(p: Project, card: Card, me?: Account): string {
     card,
     me,
     "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
-      "comment on the card in a line or two and move it to review. Put longer findings in a " +
+      "comment on the card in a line or two and move it to review. If you have notify_user, notify " +
+      "the person when you finish or need an answer. Put longer findings in a " +
       `markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)}`,
   );
 }
