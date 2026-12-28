@@ -15,10 +15,16 @@ import {
 } from "@formstr/core";
 import { nip19, type Event } from "nostr-tools";
 
-import { useSettingsStore, type HomeNodeLink } from "../stores/settingsStore";
+import {
+  useSettingsStore,
+  type AccountDevice,
+  type HomeNodeDevice,
+  type HomeNodeLink,
+} from "../stores/settingsStore";
 
 export const HOME_NODE_EVENT_KIND = 30078;
 export const HOME_NODE_DTAG_PREFIX = "karm:home-node:";
+export const DEVICE_DTAG_PREFIX = "karm:device:";
 
 /**
  * An opaque id for a computer's directory record. It must not be derived from
@@ -40,6 +46,7 @@ interface NodeRecord {
   name: string;
   cwd: string;
   agents?: Array<{ id: string; name: string }>;
+  devices?: HomeNodeDevice[];
   updatedAt: number;
 }
 
@@ -65,6 +72,23 @@ function isNpub(value: unknown): value is string {
   }
 }
 
+function devicesOf(value: unknown): HomeNodeDevice[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: HomeNodeDevice[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const d = item as Partial<HomeNodeDevice>;
+    if (!isNpub(d.npub)) continue;
+    out.push({
+      npub: d.npub,
+      name: typeof d.name === "string" && d.name ? d.name : undefined,
+      platform: typeof d.platform === "string" && d.platform ? d.platform : undefined,
+      addedAt: typeof d.addedAt === "string" && d.addedAt ? d.addedAt : undefined,
+    });
+  }
+  return out;
+}
+
 function recordOf(value: unknown): NodeRecord | null {
   if (!value || typeof value !== "object") return null;
   const r = value as Partial<NodeRecord>;
@@ -82,23 +106,55 @@ function recordOf(value: unknown): NodeRecord | null {
             !!a && typeof a.id === "string" && typeof a.name === "string",
         )
       : undefined,
+    devices: devicesOf(r.devices),
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
   };
 }
 
-/** Read the account's directory records from its relay events, newest per d tag. */
-export function recordsFromEvents(events: Event[]): Array<{ slot: string; ev: Event }> {
+interface DeviceRecord {
+  version: 1;
+  npub: string;
+  name: string;
+  platform?: string;
+  updatedAt: number;
+}
+
+function deviceRecordOf(value: unknown): DeviceRecord | null {
+  if (!value || typeof value !== "object") return null;
+  const r = value as Partial<DeviceRecord>;
+  if (r.version !== 1 || !isNpub(r.npub)) return null;
+  return {
+    version: 1,
+    npub: r.npub,
+    name: typeof r.name === "string" && r.name ? r.name : "A device",
+    platform: typeof r.platform === "string" && r.platform ? r.platform : undefined,
+    updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
+  };
+}
+
+/** Read one kind of directory record from relay events, newest per d tag. */
+function recordsWithPrefix(events: Event[], prefix: string): Array<{ slot: string; ev: Event }> {
   const newest = new Map<string, Event>();
   for (const ev of events) {
     if (ev.kind !== HOME_NODE_EVENT_KIND) continue;
     const d = ev.tags.find((t) => t[0] === "d")?.[1];
-    if (!d?.startsWith(HOME_NODE_DTAG_PREFIX)) continue;
-    const slot = d.slice(HOME_NODE_DTAG_PREFIX.length);
+    if (!d?.startsWith(prefix)) continue;
+    const slot = d.slice(prefix.length);
     if (!slot) continue;
     const prev = newest.get(slot);
     if (!prev || ev.created_at > prev.created_at) newest.set(slot, ev);
   }
   return [...newest.entries()].map(([slot, ev]) => ({ slot, ev }));
+}
+
+/** Read the account's home-node directory records, newest per d tag. */
+export function recordsFromEvents(events: Event[]): Array<{ slot: string; ev: Event }> {
+  return recordsWithPrefix(events, HOME_NODE_DTAG_PREFIX);
+}
+
+/** Read the account's device directory records, newest per d tag. */
+export function deviceRecordsFromEvents(events: Event[]): Array<{ slot: string; ev: Event }> {
+  return recordsWithPrefix(events, DEVICE_DTAG_PREFIX);
 }
 
 /** Decrypt directory events into home-node links. */
@@ -117,6 +173,7 @@ export async function decodeNodeRecords(events: Event[]): Promise<HomeNodeLink[]
         name: record.name,
         cwd: record.cwd,
         agents: record.agents,
+        devices: record.devices,
         // Older records put the npub in the d tag; drop it so the next publish
         // gets an opaque slot instead.
         directorySlot: slot === record.npub ? undefined : slot,
@@ -129,17 +186,36 @@ export async function decodeNodeRecords(events: Event[]): Promise<HomeNodeLink[]
   return out;
 }
 
-/**
- * Fetch the signed-in account's home nodes. Never prompts: returns [] when
- * locked, unsupported, or no relay answers.
- */
-export async function fetchAccountNodes(pubkey: string): Promise<HomeNodeLink[]> {
+/** Decrypt device directory events into the account's devices. */
+export async function decodeDeviceRecords(events: Event[]): Promise<AccountDevice[]> {
   const signer = signerManager.getSignerIfAvailable();
   if (!signer?.nip44Decrypt) return [];
-  let events: Event[];
+  const out: AccountDevice[] = [];
+  for (const { slot, ev } of deviceRecordsFromEvents(events)) {
+    try {
+      const text = await nip44SelfDecrypt(signer, ev.content);
+      const record = deviceRecordOf(JSON.parse(text));
+      if (!record) continue;
+      out.push({
+        npub: record.npub,
+        name: record.name,
+        platform: record.platform,
+        directorySlot: slot === record.npub ? undefined : slot,
+        updatedAt: record.updatedAt,
+      });
+    } catch {
+      /* encrypted for another account, or not ours */
+    }
+  }
+  return out;
+}
+
+async function queryDirectoryEvents(pubkey: string): Promise<Event[]> {
+  const signer = signerManager.getSignerIfAvailable();
+  if (!signer?.nip44Decrypt) return [];
   try {
     directoryNet.wake();
-    events = await directoryNet.querySync(
+    return await directoryNet.querySync(
       directoryRelays(),
       { kinds: [HOME_NODE_EVENT_KIND], authors: [pubkey] },
       6_000,
@@ -147,7 +223,25 @@ export async function fetchAccountNodes(pubkey: string): Promise<HomeNodeLink[]>
   } catch {
     return [];
   }
-  return decodeNodeRecords(events);
+}
+
+/**
+ * Fetch the signed-in account's home nodes. Never prompts: returns [] when
+ * locked, unsupported, or no relay answers.
+ */
+export async function fetchAccountNodes(pubkey: string): Promise<HomeNodeLink[]> {
+  return decodeNodeRecords(await queryDirectoryEvents(pubkey));
+}
+
+/** Fetch both home nodes and signed-in devices with one relay query. */
+export async function fetchAccountDirectory(
+  pubkey: string,
+): Promise<{ nodes: HomeNodeLink[]; devices: AccountDevice[] }> {
+  const events = await queryDirectoryEvents(pubkey);
+  return {
+    nodes: await decodeNodeRecords(events),
+    devices: await decodeDeviceRecords(events),
+  };
 }
 
 /** Publish (or update) one computer's record under the signed-in account. */
@@ -173,6 +267,7 @@ export async function publishNodeRecord(link: HomeNodeLink): Promise<boolean> {
     name: link.name,
     cwd: link.cwd,
     agents: link.agents,
+    devices: link.devices,
     updatedAt: link.updatedAt ?? Date.now(),
   };
   try {
@@ -199,14 +294,61 @@ export async function publishNodeRecord(link: HomeNodeLink): Promise<boolean> {
   }
 }
 
+/** Publish (or update) this device's record under the signed-in account. */
+export async function publishDeviceRecord(device: AccountDevice): Promise<boolean> {
+  const signer = signerManager.getSignerIfAvailable();
+  if (!signer?.nip44Encrypt) return false;
+  if (!isNpub(device.npub)) return false;
+  let me: string;
+  try {
+    me = await signer.getPublicKey();
+  } catch {
+    return false;
+  }
+  const current = useSettingsStore.getState().accountDevices.find((d) => d.npub === device.npub);
+  const slot = device.directorySlot || current?.directorySlot || newDirectorySlot();
+  const record: DeviceRecord = {
+    version: 1,
+    npub: device.npub,
+    name: device.name || "A device",
+    platform: device.platform,
+    updatedAt: device.updatedAt ?? Date.now(),
+  };
+  try {
+    const content = await nip44SelfEncrypt(signer, JSON.stringify(record));
+    const signed = await signer.signEvent({
+      kind: HOME_NODE_EVENT_KIND,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["d", `${DEVICE_DTAG_PREFIX}${slot}`]],
+      content,
+    });
+    if (signed.pubkey !== me) return false;
+    directoryNet.wake();
+    await directoryNet.publish(directoryRelays(), signed);
+    const latest = useSettingsStore.getState().accountDevices.find((d) => d.npub === device.npub);
+    if (latest && latest.directorySlot !== slot)
+      useSettingsStore.getState().upsertAccountDevice({ ...latest, directorySlot: slot });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A publish is only needed when something about the node changed. */
 export function sameNodeRecord(a: HomeNodeLink, b: HomeNodeLink): boolean {
   const agents = (n: HomeNodeLink) => JSON.stringify(n.agents ?? []);
+  const devices = (n: HomeNodeLink) => JSON.stringify(n.devices ?? []);
   return (
     a.npub === b.npub &&
     a.name === b.name &&
     a.cwd === b.cwd &&
     JSON.stringify(a.relays) === JSON.stringify(b.relays) &&
-    agents(a) === agents(b)
+    agents(a) === agents(b) &&
+    devices(a) === devices(b)
   );
+}
+
+/** A device publish is only needed when its name or platform changed. */
+export function sameDeviceRecord(a: AccountDevice, b: AccountDevice): boolean {
+  return a.npub === b.npub && a.name === b.name && a.platform === b.platform;
 }

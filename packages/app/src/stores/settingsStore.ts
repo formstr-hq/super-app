@@ -12,6 +12,15 @@ export interface HomeNodeAgent {
   name: string;
 }
 
+/** A device allowed to use a home node (paired, grant-added, or the computer itself). */
+export interface HomeNodeDevice {
+  npub: string;
+  name?: string;
+  platform?: string;
+  /** ISO date, when it was first allowed on that computer. */
+  addedAt?: string;
+}
+
 /** One computer running Karm's home node, as this device knows it. */
 export interface HomeNodeLink {
   npub: string;
@@ -19,6 +28,8 @@ export interface HomeNodeLink {
   name: string;
   cwd: string;
   agents?: HomeNodeAgent[];
+  /** The devices allowed on this home node, when the computer shared them. */
+  devices?: HomeNodeDevice[];
   /** The home node bundled with this desktop app. */
   own?: boolean;
   /** This device is already allowed at that computer (paired, own, or access granted). */
@@ -28,6 +39,16 @@ export interface HomeNodeLink {
   /** Opaque id of this computer's account-directory record (never its npub). */
   directorySlot?: string;
   updatedAt?: number;
+}
+
+/** One device signed in under the account, synced through the account's directory. */
+export interface AccountDevice {
+  npub: string;
+  name: string;
+  platform?: string;
+  updatedAt?: number;
+  /** Opaque id of this device's account-directory record (never its npub). */
+  directorySlot?: string;
 }
 
 /** A reusable AI-panel prompt, inserted by typing `/keyword` in the chat input. */
@@ -168,7 +189,26 @@ function persistHomeNodes(nodes: HomeNodeLink[], active: string | null): void {
   else localStorage.removeItem("karm:active-home-node");
 }
 
+/** Read the devices the account directory has told us about. */
+function readStoredAccountDevices(): AccountDevice[] {
+  const raw = parseJson<AccountDevice[]>(localStorage.getItem("karm:account-devices"), []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (d) =>
+      d && typeof d.npub === "string" && d.npub.startsWith("npub1") && typeof d.name === "string",
+  );
+}
+
+function persistAccountDevices(devices: AccountDevice[]): void {
+  try {
+    localStorage.setItem("karm:account-devices", JSON.stringify(devices));
+  } catch {
+    /* storage unavailable: the list lasts for this run only */
+  }
+}
+
 const _home = readStoredHomeNodes();
+const _accountDevices = readStoredAccountDevices();
 
 interface SettingsStore {
   themeMode: ThemeMode;
@@ -198,6 +238,8 @@ interface SettingsStore {
   /** Every computer/home node this device knows (own, paired, or synced from the account). */
   homeNodes: HomeNodeLink[];
   activeHomeNodeNpub: string | null;
+  /** Devices published under the signed-in account (plus this device). */
+  accountDevices: AccountDevice[];
 
   toggleTheme(): void;
   toggleSidebar(): void;
@@ -218,6 +260,12 @@ interface SettingsStore {
   removeHomeNode(npub?: string): void;
   setActiveHomeNode(npub: string | null): void;
   setHomeNodeAgents(npub: string, agents: HomeNodeAgent[]): void;
+  /** Update the devices a home node allows; returns true when the list changed. */
+  setHomeNodeDevices(npub: string, devices: HomeNodeDevice[]): boolean;
+  /** Add or update one device in the account's device directory. */
+  upsertAccountDevice(device: AccountDevice): void;
+  /** Merge records from the account's device directory, keeping the newest per device. */
+  mergeAccountDevices(devices: AccountDevice[]): void;
   /** Returns false (and does nothing) when the normalized keyword is empty or taken. */
   addSavedPrompt(keyword: string, prompt: string): boolean;
   updateSavedPrompt(id: string, patch: Partial<Pick<SavedPrompt, "keyword" | "prompt">>): void;
@@ -251,6 +299,7 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
   homeNodeRelays: parseJson<string[]>(localStorage.getItem("formstr:home-node-relays"), []),
   homeNodes: _home.nodes,
   activeHomeNodeNpub: _home.active,
+  accountDevices: _accountDevices,
 
   toggleTheme() {
     set((state) => {
@@ -456,6 +505,66 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
       );
       persistHomeNodes(nodes, state.activeHomeNodeNpub);
       return { homeNodes: nodes };
+    });
+  },
+
+  setHomeNodeDevices(npub, devices) {
+    let changed = false;
+    set((state) => {
+      const existing = state.homeNodes.find((n) => n.npub === npub);
+      if (!existing) return state;
+      const before = JSON.stringify(existing.devices ?? []);
+      const after = JSON.stringify(devices);
+      if (before === after) return state;
+      changed = true;
+      const nodes = state.homeNodes.map((n) =>
+        n.npub === npub ? { ...n, devices, updatedAt: Date.now() } : n,
+      );
+      persistHomeNodes(nodes, state.activeHomeNodeNpub);
+      return { homeNodes: nodes };
+    });
+    return changed;
+  },
+
+  upsertAccountDevice(device) {
+    set((state) => {
+      const existing = state.accountDevices.find((d) => d.npub === device.npub);
+      const merged: AccountDevice = existing
+        ? {
+            ...existing,
+            ...device,
+            directorySlot: device.directorySlot ?? existing.directorySlot,
+            updatedAt: Math.max(existing.updatedAt ?? 0, device.updatedAt ?? 0),
+          }
+        : device;
+      const devices = existing
+        ? state.accountDevices.map((d) => (d.npub === device.npub ? merged : d))
+        : [...state.accountDevices, merged];
+      persistAccountDevices(devices);
+      return { accountDevices: devices };
+    });
+  },
+
+  mergeAccountDevices(records) {
+    set((state) => {
+      const devices = [...state.accountDevices];
+      for (const rec of records) {
+        const i = devices.findIndex((d) => d.npub === rec.npub);
+        if (i < 0) {
+          devices.push(rec);
+          continue;
+        }
+        const existing = devices[i];
+        const newer = (rec.updatedAt ?? 0) >= (existing.updatedAt ?? 0);
+        devices[i] = {
+          ...existing,
+          ...(newer ? rec : {}),
+          directorySlot: existing.directorySlot ?? rec.directorySlot,
+          updatedAt: Math.max(existing.updatedAt ?? 0, rec.updatedAt ?? 0),
+        };
+      }
+      persistAccountDevices(devices);
+      return { accountDevices: devices };
     });
   },
 

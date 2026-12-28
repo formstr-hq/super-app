@@ -5,17 +5,19 @@
  */
 import { signerManager } from "@formstr/core";
 
+import { getTransportNpub } from "../ai/acp/transportIdentity";
 import { useAuthStore } from "../stores/authStore";
-import { useSettingsStore, type HomeNodeLink } from "../stores/settingsStore";
+import { useSettingsStore, type AccountDevice, type HomeNodeLink } from "../stores/settingsStore";
 
 import { useAgentStore } from "./agentStore";
 import { ensureOwnNodeHasAccount } from "./desktopNode";
-import { fetchAccountNodes, publishNodeRecord } from "./homeNodeDirectory";
+import { fetchAccountDirectory, publishDeviceRecord, publishNodeRecord } from "./homeNodeDirectory";
 import { isHomeNodeForgotten, savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
-import { isDesktopApp } from "./platform";
+import { deviceName, devicePlatform, isDesktopApp } from "./platform";
 import { setSignOutHandler } from "./signOut";
 
 const PUBLISHED_KEY = "karm:home-node-published";
+const DEVICE_PUBLISHED_KEY = "karm:device-directory-published";
 
 function fingerprint(node: HomeNodeLink): string {
   const relays = node.remoteRelays?.length ? node.remoteRelays : node.relays;
@@ -25,7 +27,12 @@ function fingerprint(node: HomeNodeLink): string {
     name: node.name,
     cwd: node.cwd,
     agents: node.agents ?? [],
+    devices: node.devices ?? [],
   });
+}
+
+function deviceFingerprint(device: AccountDevice): string {
+  return JSON.stringify({ npub: device.npub, name: device.name, platform: device.platform });
 }
 
 function readPublished(): Record<string, string> {
@@ -53,6 +60,29 @@ function markPublished(account: string, npub: string, value: string): void {
 
 function alreadyPublished(account: string, node: HomeNodeLink): boolean {
   return readPublished()[publishedKey(account, node.npub)] === fingerprint(node);
+}
+
+function readDevicePublished(): Record<string, string> {
+  try {
+    return JSON.parse(localStorage.getItem(DEVICE_PUBLISHED_KEY) ?? "{}") as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function markDevicePublished(account: string, npub: string, value: string): void {
+  try {
+    localStorage.setItem(
+      DEVICE_PUBLISHED_KEY,
+      JSON.stringify({ ...readDevicePublished(), [publishedKey(account, npub)]: value }),
+    );
+  } catch {
+    /* storage unavailable: publishing again next time is harmless */
+  }
+}
+
+function alreadyPublishedDevice(account: string, device: AccountDevice): boolean {
+  return readDevicePublished()[publishedKey(account, device.npub)] === deviceFingerprint(device);
 }
 
 async function activeAccount(): Promise<string | null> {
@@ -87,6 +117,7 @@ export function mergeAccountNodes(records: HomeNodeLink[]): void {
       name: rec.name || existing.name,
       cwd: rec.cwd || existing.cwd,
       agents: rec.agents ?? existing.agents,
+      devices: rec.devices ?? existing.devices,
       directorySlot: existing.directorySlot ?? rec.directorySlot,
       updatedAt: Math.max(existing.updatedAt ?? 0, rec.updatedAt ?? 0),
     };
@@ -95,6 +126,37 @@ export function mergeAccountNodes(records: HomeNodeLink[]): void {
     else if (rec.relays.length) next.relays = rec.relays;
     store.upsertHomeNode(next, { activate: false });
   }
+}
+
+/** Add what the account's device directory knows, keeping the newest per device. */
+export function mergeAccountDevices(records: AccountDevice[]): void {
+  useSettingsStore.getState().mergeAccountDevices(records);
+}
+
+/** Publish this device under the signed-in account, once per change. */
+export async function publishOwnDevice(): Promise<boolean> {
+  const account = await activeAccount();
+  if (!account) return false;
+  const npub = getTransportNpub();
+  const name = await deviceName();
+  const platform = devicePlatform();
+  const store = useSettingsStore.getState();
+  const existing = store.accountDevices.find((d) => d.npub === npub);
+  const same = existing?.name === name && existing?.platform === platform;
+  const device: AccountDevice = {
+    ...existing,
+    npub,
+    name,
+    platform,
+    updatedAt: same ? (existing?.updatedAt ?? Date.now()) : Date.now(),
+  };
+  if (!existing || !same) store.upsertAccountDevice(device);
+  if (alreadyPublishedDevice(account, device)) return true;
+  if (await publishDeviceRecord(device)) {
+    markDevicePublished(account, npub, deviceFingerprint(device));
+    return true;
+  }
+  return false;
 }
 
 /** Publish this desktop's own computer under the signed-in account, once per change. */
@@ -152,10 +214,13 @@ export function syncAccount(pubkey: string): Promise<void> {
   const holder: { promise?: Promise<void> } = {};
   const run = (async () => {
     try {
-      const records = await fetchAccountNodes(pubkey);
+      const { nodes: records, devices } = await fetchAccountDirectory(pubkey);
       mergeAccountNodes(records);
+      mergeAccountDevices(devices);
       if (isDesktopApp()) await ensureOwnNodeHasAccount(pubkey);
-      const published = await publishOwnNodes();
+      const publishedNodes = await publishOwnNodes();
+      const publishedDevice = await publishOwnDevice();
+      const published = publishedNodes && publishedDevice;
       if (published) stopRetry();
       else retryLater();
       // Pick a computer if none is in use yet.

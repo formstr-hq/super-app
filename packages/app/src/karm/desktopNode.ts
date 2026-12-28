@@ -10,8 +10,8 @@ import { getTransportNpub } from "../ai/acp/transportIdentity";
 import { npubToHex } from "../lib/npub";
 
 import { isHomeNodeForgotten, rememberHomeNode, savedHomeNode } from "./homeNodeLink";
-import { signOwnerRequest } from "./ownerRequest";
 import { clearOwnerRemoved, wasOwnerRemoved } from "./ownerRemoval";
+import { signOwnerRequest } from "./ownerRequest";
 import { isDesktopApp } from "./platform";
 
 interface HomeNodeInfo {
@@ -140,6 +140,12 @@ export async function connectToOwnNode(): Promise<NodeStatus | null> {
             name: status.node.name,
             cwd: status.node.cwd ?? ".",
             agents: status.node.exposed.map((h) => ({ id: h.id, name: h.name })),
+            devices: status.devices.map((d) => ({
+              npub: d.npub,
+              name: d.name,
+              platform: d.platform,
+              addedAt: d.addedAt,
+            })),
             own: true,
             updatedAt: Date.now(),
           },

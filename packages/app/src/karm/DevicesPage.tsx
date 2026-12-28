@@ -1,17 +1,20 @@
 /**
- * On the computer: connect a device (QR code + three-picture check) and manage
- * the devices that can use this computer's agent.
+ * Your devices and home nodes: see every device signed in to the account and
+ * every home node it knows. On the computer, also connect phones/tablets (QR
+ * code + three-picture check) and manage the devices that can use its agent.
  */
 import { Box, Button, Dialog, TextField, Typography } from "@mui/material";
-import { Check, Copy, Laptop, MonitorSmartphone, Smartphone } from "lucide-react";
+import { Check, Copy, Laptop, MonitorSmartphone, Server, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { getTransportNpub } from "../ai/acp/transportIdentity";
 import { formatNpub, npubToHex } from "../lib/npub";
 import { useProfileName } from "../lib/profileCache";
 import { useAuthStore } from "../stores";
+import { useSettingsStore, type HomeNodeLink } from "../stores/settingsStore";
 
+import { useAgentStore } from "./agentStore";
 import {
   adminApi,
   adminApiRaw,
@@ -20,6 +23,7 @@ import {
   type OwnerResult,
   type PairStatus,
 } from "./desktopNode";
+import { resyncAccount } from "./homeNodeSync";
 import { KarmAccount } from "./KarmAccount";
 import { clearOwnerRemoved, markOwnerRemoved } from "./ownerRemoval";
 import { signOwnerRequest } from "./ownerRequest";
@@ -121,6 +125,288 @@ function AccountRow({
   );
 }
 
+function platformLabel(platform?: string): string | null {
+  if (!platform) return null;
+  if (platform === "android") return "Android";
+  if (platform === "ios") return "iPhone / iPad";
+  if (platform === "desktop") return "Desktop app";
+  if (platform === "web") return "Web browser";
+  return platform;
+}
+
+function shortNpub(npub: string): string {
+  const hex = npubToHex(npub);
+  if (hex) return formatNpub(hex);
+  return npub.length > 22 ? `${npub.slice(0, 12)}…${npub.slice(-6)}` : npub;
+}
+
+interface OverviewDevice {
+  npub: string;
+  name?: string;
+  platform?: string;
+  addedAt?: string;
+  updatedAt?: number;
+  own: boolean;
+  signedIn: boolean;
+  local: boolean;
+  online: boolean;
+  nodes: string[];
+}
+
+/** Every device under the account, and every home node this account knows. */
+function AccountOverview({
+  status,
+  me,
+  signedIn,
+}: {
+  status: NodeStatus | null;
+  me: string;
+  signedIn: boolean;
+}) {
+  const homeNodes = useSettingsStore((s) => s.homeNodes);
+  const activeNpub = useSettingsStore((s) => s.activeHomeNodeNpub);
+  const accountDevices = useSettingsStore((s) => s.accountDevices);
+  const switchNode = useAgentStore((s) => s.switchNode);
+  const agentStatus = useAgentStore((s) => s.status);
+
+  const devices = useMemo(() => {
+    const map = new Map<string, OverviewDevice>();
+    const merge = (
+      npub: string,
+      patch: Partial<Omit<OverviewDevice, "npub" | "nodes">> & {
+        nodes?: string[];
+        name?: string;
+      },
+    ) => {
+      const prev = map.get(npub) ?? {
+        npub,
+        own: npub === me,
+        signedIn: false,
+        local: false,
+        online: false,
+        nodes: [],
+      };
+      const nextNodes = [...new Set([...prev.nodes, ...(patch.nodes ?? [])])];
+      map.set(npub, {
+        ...prev,
+        ...patch,
+        name: patch.name ?? prev.name,
+        platform: patch.platform ?? prev.platform,
+        addedAt: patch.addedAt ?? prev.addedAt,
+        updatedAt: patch.updatedAt ?? prev.updatedAt,
+        own: prev.own || npub === me,
+        signedIn: prev.signedIn || !!patch.signedIn,
+        local: prev.local || !!patch.local,
+        online: prev.online || !!patch.online,
+        nodes: nextNodes,
+      });
+    };
+
+    // This device is always known, even before signing in.
+    merge(me, { signedIn });
+
+    if (signedIn) {
+      for (const d of accountDevices) {
+        merge(d.npub, {
+          name: d.name,
+          platform: d.platform,
+          updatedAt: d.updatedAt,
+          signedIn: true,
+        });
+      }
+    }
+
+    for (const node of homeNodes) {
+      for (const d of node.devices ?? []) {
+        merge(d.npub, {
+          name: d.name,
+          platform: d.platform,
+          addedAt: d.addedAt,
+          nodes: [node.name],
+        });
+      }
+    }
+
+    const online = new Set(
+      (status?.sessions ?? [])
+        .filter((session) => session.status === "active")
+        .map((session) => session.peerNpub),
+    );
+    const localName = status?.node.name ?? homeNodes.find((n) => n.own)?.name;
+    for (const d of status?.devices ?? []) {
+      merge(d.npub, {
+        name: d.name,
+        platform: d.platform,
+        addedAt: d.addedAt,
+        local: true,
+        online: online.has(d.npub),
+        nodes: localName ? [localName] : [],
+      });
+    }
+
+    return [...map.values()].sort(
+      (a, b) =>
+        Number(b.own) - Number(a.own) ||
+        Number(b.online) - Number(a.online) ||
+        (a.name ?? "").localeCompare(b.name ?? ""),
+    );
+  }, [accountDevices, homeNodes, me, signedIn, status]);
+
+  const nodes = useMemo(() => {
+    const list: HomeNodeLink[] = [...homeNodes];
+    if (status && !list.some((n) => n.npub === status.node.npub)) {
+      list.unshift({
+        npub: status.node.npub,
+        relays: [],
+        name: status.node.name,
+        cwd: status.node.cwd ?? ".",
+        agents: status.node.exposed.map((h) => ({ id: h.id, name: h.name })),
+        devices: status.devices,
+        own: true,
+      });
+    }
+    return list;
+  }, [homeNodes, status]);
+
+  return (
+    <Box sx={{ mb: 3 }}>
+      <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, mt: 1, mb: 0.5 }}>
+        <Typography component="h2" variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
+          Home nodes
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          {nodes.length} {nodes.length === 1 ? "computer" : "computers"}
+        </Typography>
+      </Box>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        Computers running Karm under this account. Pick one to use its agent.
+      </Typography>
+      {nodes.length === 0 ? (
+        <Typography color="text.secondary" sx={{ py: 1, fontSize: 14 }}>
+          No home nodes yet. Install Karm on a computer, or connect one below.
+        </Typography>
+      ) : (
+        <Box sx={{ borderTop: 1, borderColor: "divider" }}>
+          {nodes.map((node) => {
+            const active = node.npub === activeNpub;
+            const isThis = node.own || node.npub === status?.node.npub;
+            const agents = node.agents?.length ? node.agents.map((a) => a.name).join(", ") : null;
+            const details = [
+              agents,
+              node.cwd && node.cwd !== "." ? node.cwd : null,
+              node.devices?.length
+                ? `${node.devices.length} device${node.devices.length === 1 ? "" : "s"}`
+                : null,
+            ].filter(Boolean);
+            return (
+              <Box
+                key={node.npub}
+                sx={{
+                  display: "flex",
+                  gap: 1.5,
+                  alignItems: "center",
+                  py: 1.25,
+                  borderBottom: 1,
+                  borderColor: "divider",
+                }}
+              >
+                <Server size={18} />
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography sx={{ fontWeight: 600 }}>
+                    {node.name}
+                    {active ? " · in use" : ""}
+                    {isThis && isDesktopApp() ? " · this computer" : ""}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {[
+                      details.join(" · ") || null,
+                      active && agentStatus === "ready" ? "Connected" : null,
+                      shortNpub(node.npub),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Typography>
+                </Box>
+                {!active && (
+                  <Button size="small" onClick={() => void switchNode(node.npub)}>
+                    Use
+                  </Button>
+                )}
+              </Box>
+            );
+          })}
+        </Box>
+      )}
+
+      <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, mt: 3, mb: 0.5 }}>
+        <Typography component="h2" variant="subtitle1" sx={{ fontWeight: 600, flex: 1 }}>
+          Devices on this account
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          {devices.length} {devices.length === 1 ? "device" : "devices"}
+        </Typography>
+      </Box>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        {signedIn
+          ? "Every device connected under this account, from all its home nodes."
+          : "Sign in to see the devices connected under the same Nostr account."}
+      </Typography>
+      <Box sx={{ borderTop: 1, borderColor: "divider" }}>
+        {devices.map((device) => {
+          const phone = device.platform === "android" || device.platform === "ios";
+          const title = device.own
+            ? isDesktopApp()
+              ? "This computer"
+              : "This device"
+            : device.name || "A device";
+          const genericName =
+            !device.name ||
+            device.name === "This computer" ||
+            device.name === "This device" ||
+            device.name === "A device";
+          const details = [
+            device.own && !genericName ? device.name : null,
+            platformLabel(device.platform),
+            shortNpub(device.npub),
+          ].filter(Boolean);
+          const badges = [
+            device.online ? "Online now" : null,
+            device.signedIn ? "Signed in" : null,
+            device.nodes.length ? `On ${device.nodes.join(", ")}` : null,
+            device.addedAt ? `Connected ${new Date(device.addedAt).toLocaleDateString()}` : null,
+          ].filter(Boolean);
+          return (
+            <Box
+              key={device.npub}
+              sx={{
+                display: "flex",
+                gap: 1.5,
+                alignItems: "center",
+                py: 1.25,
+                borderBottom: 1,
+                borderColor: "divider",
+              }}
+            >
+              {phone ? <Smartphone size={18} /> : <Laptop size={18} />}
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography>{title}</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {details.join(" · ")}
+                </Typography>
+                {badges.length > 0 && (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                    {badges.join(" · ")}
+                  </Typography>
+                )}
+              </Box>
+            </Box>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
 export function DevicesPage() {
   const [status, setStatus] = useState<NodeStatus | null>(null);
   const [pair, setPair] = useState<PairStatus | null>(null);
@@ -151,20 +437,31 @@ export function DevicesPage() {
   const accountName =
     profile?.displayName || profile?.name || (pubkey ? formatNpub(pubkey) : "this account");
 
+  const applyStatus = useCallback((next: NodeStatus) => {
+    setStatus(next);
+    // Keep this computer's device list in the account directory so other
+    // devices can see everyone connected to it.
+    const changed = useSettingsStore.getState().setHomeNodeDevices(
+      next.node.npub,
+      next.devices.map((d) => ({ ...d })),
+    );
+    if (changed) void resyncAccount();
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
-      setStatus(await adminApi<NodeStatus>("/api/status"));
+      applyStatus(await adminApi<NodeStatus>("/api/status"));
     } catch {
       setProblem("Karm's home node isn't answering. Try restarting Karm.");
     }
-  }, []);
+  }, [applyStatus]);
 
   useEffect(() => {
     if (!isDesktopApp()) return;
     void connectToOwnNode().then((s) =>
-      s ? setStatus(s) : setProblem("Karm's home node didn't start. Try restarting Karm."),
+      s ? applyStatus(s) : setProblem("Karm's home node didn't start. Try restarting Karm."),
     );
-  }, []);
+  }, [applyStatus]);
 
   // Relays come and go: keep "listening" true while the page is open.
   const [now, setNow] = useState(() => Date.now());
@@ -172,10 +469,10 @@ export function DevicesPage() {
     if (!isDesktopApp()) return;
     const t = setInterval(() => {
       setNow(Date.now());
-      adminApi<NodeStatus>("/api/status").then(setStatus, () => {});
+      adminApi<NodeStatus>("/api/status").then(applyStatus, () => {});
     }, 5000);
     return () => clearInterval(t);
-  }, []);
+  }, [applyStatus]);
   const reach = reachability(status?.relayStatus, now);
   const [showRelays, setShowRelays] = useState(false);
 
@@ -307,16 +604,23 @@ export function DevicesPage() {
 
   if (!isDesktopApp())
     return (
-      <Box sx={{ maxWidth: 520, mx: "auto", py: 8, textAlign: "center" }}>
-        <Box sx={{ display: "flex", justifyContent: "flex-end", mb: 2 }}>
+      <Box sx={{ maxWidth: 720, mx: "auto", px: { xs: 2, sm: 4 }, py: 4 }}>
+        <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 2 }}>
+          <Box sx={{ flex: 1 }}>
+            <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>
+              Devices &amp; home nodes
+            </Typography>
+            <Typography color="text.secondary">
+              Every device connected under your Nostr account and every computer running Karm for
+              it.
+            </Typography>
+          </Box>
           <KarmAccount />
         </Box>
-        <Typography variant="h5" sx={{ fontWeight: 600, mb: 1 }}>
-          Devices are managed from your computer
-        </Typography>
-        <Typography color="text.secondary">
-          Open the Karm app on the computer your agent runs on.
-        </Typography>
+        <AccountOverview status={null} me={me} signedIn={!!pubkey} />
+        <Button variant="contained" href="/pair">
+          Connect to a home node
+        </Button>
       </Box>
     );
 
@@ -343,6 +647,8 @@ export function DevicesPage() {
           {problem}
         </Typography>
       )}
+
+      <AccountOverview status={status} me={me} signedIn={!!pubkey} />
 
       <Row
         ok={!!status}

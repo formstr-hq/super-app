@@ -111,6 +111,12 @@ export function ConnectPrompt() {
           >
             See my shared projects
           </Button>
+          <Button
+            sx={{ display: "block", mx: "auto", mt: 0.5 }}
+            onClick={() => navigate("/devices")}
+          >
+            Devices &amp; home nodes
+          </Button>
         </>
       ) : (
         <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>

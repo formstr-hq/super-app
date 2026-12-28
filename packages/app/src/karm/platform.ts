@@ -13,7 +13,7 @@ export function isPhoneApp(): boolean {
 /** A friendly name for this device, shown on the computer when pairing. */
 export async function deviceName(): Promise<string> {
   const ua = navigator.userAgent;
-  const app = isPhoneApp() ? "" : " (browser)";
+  const app = isPhoneApp() || isDesktopApp() ? "" : " (browser)";
   if (/Android/.test(ua)) {
     // Android hides the model in the user agent now ("Android 15; K"); the
     // browser engine still tells us if we ask.

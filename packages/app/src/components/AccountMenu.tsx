@@ -1,5 +1,15 @@
 import { Avatar, Box, Divider, Menu, MenuItem, Typography } from "@mui/material";
-import { Check, ChevronDown, Copy, KeyRound, Lock, LogOut, Plus, Settings } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  KeyRound,
+  Lock,
+  LogOut,
+  MonitorSmartphone,
+  Plus,
+  Settings,
+} from "lucide-react";
 import { nip19 } from "nostr-tools";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -179,6 +189,17 @@ export function AccountMenu({ variant = "header" }: AccountMenuProps) {
         >
           <Plus size={14} />
           Add account
+        </MenuItem>
+        <MenuItem
+          dense
+          onClick={() => {
+            navigate("/devices");
+            close();
+          }}
+          sx={{ gap: 1.5, fontSize: 13 }}
+        >
+          <MonitorSmartphone size={14} />
+          Devices &amp; home nodes
         </MenuItem>
         <MenuItem
           dense

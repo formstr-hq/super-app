@@ -1,7 +1,13 @@
 import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { HOME_NODE_DTAG_PREFIX, newDirectorySlot, recordsFromEvents } from "./homeNodeDirectory";
+import {
+  DEVICE_DTAG_PREFIX,
+  HOME_NODE_DTAG_PREFIX,
+  deviceRecordsFromEvents,
+  newDirectorySlot,
+  recordsFromEvents,
+} from "./homeNodeDirectory";
 import {
   forgetHomeNode,
   listHomeNodes,
@@ -97,6 +103,28 @@ describe("home-node directory records", () => {
     ]);
     expect(found.map((f) => f.slot)).toEqual([slot, other]);
     expect(found.find((f) => f.slot === slot)?.ev.created_at).toBe(200);
+  });
+
+  it("keeps home-node and device directory records apart", () => {
+    const slot = newDirectorySlot();
+    const event = (d: string) =>
+      ({
+        id: d,
+        kind: 30078,
+        pubkey: "aa".repeat(32),
+        created_at: 100,
+        tags: [["d", d]],
+        content: "",
+        sig: "",
+      }) as Parameters<typeof recordsFromEvents>[0][number];
+    expect(DEVICE_DTAG_PREFIX).toBe("karm:device:");
+    const events = [
+      event(`${HOME_NODE_DTAG_PREFIX}${slot}`),
+      event(`${DEVICE_DTAG_PREFIX}${slot}`),
+    ];
+    expect(recordsFromEvents(events).map((r) => r.slot)).toEqual([slot]);
+    expect(deviceRecordsFromEvents(events).map((r) => r.slot)).toEqual([slot]);
+    expect(recordsFromEvents(events)[0].ev.tags[0][1]).toBe(`karm:home-node:${slot}`);
   });
 });
 
