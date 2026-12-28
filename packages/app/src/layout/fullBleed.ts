@@ -5,7 +5,15 @@
  * out of the wrapper. (The public form-filler `/forms/fill/:naddr` is a
  * separate route outside the app shell and is unaffected.)
  */
-const FULL_BLEED_PREFIXES = ["/agent", "/projects", "/forms", "/calendar", "/kanban", "/drive"];
+const FULL_BLEED_PREFIXES = [
+  "/agent",
+  "/projects",
+  "/scheduled",
+  "/forms",
+  "/calendar",
+  "/kanban",
+  "/drive",
+];
 
 export function isFullBleedRoute(pathname: string): boolean {
   return FULL_BLEED_PREFIXES.some(

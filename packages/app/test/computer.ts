@@ -49,6 +49,7 @@ export class Computer {
   mute = false;
   private pendingPrompts: Array<{ sessionId: string; answer: (result: unknown) => void }> = [];
   private stopNow: (() => void) | null = null;
+  hub: AgentHub | null = null;
   phone = "";
 
   get prompts(): string[] {
@@ -64,6 +65,7 @@ export class Computer {
       workFolder: () => "/w",
       accepted: new AcceptedMessages(this.file),
     });
+    this.hub = hub;
     listener.onConnection((duplex) => {
       const writer = duplex.writable.getWriter();
       const decode = new TextDecoder();
@@ -202,6 +204,16 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
+
+/** Another computer this device knows, but isn't connected to. */
+export async function another(name: string) {
+  const computer = new Computer().start();
+  cleanups.push(() => computer.crash());
+  const { rememberHomeNode } = await import("../src/karm/homeNodeLink");
+  const link = { npub: computer.npub, relays: [relay.url], name, cwd: "." };
+  rememberHomeNode(link);
+  return { computer, link };
+}
 
 export async function connected() {
   const computer = new Computer();

@@ -14,6 +14,7 @@ import { MONO_FONT } from "../theme";
 const NAV_ITEMS = [
   { label: "Conversations", path: "/agent" },
   { label: "Projects", path: "/projects" },
+  { label: "Scheduled", path: "/scheduled" },
   { label: "Forms", path: "/forms" },
   { label: "Calendar", path: "/calendar" },
   { label: "Kanban", path: "/kanban" },
@@ -27,6 +28,7 @@ const navItems = () =>
 const ROUTE_LABELS: Record<string, string> = {
   "/agent": "Karm",
   "/projects": "Projects",
+  "/scheduled": "Scheduled",
   "/forms": "Forms",
   "/calendar": "Calendar",
   "/kanban": "Kanban",

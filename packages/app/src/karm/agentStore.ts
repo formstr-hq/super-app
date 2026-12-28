@@ -51,6 +51,7 @@ import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
 import { playReplyPop } from "./replySound";
+import { applyNews, type ScheduledTask } from "./taskNews";
 import { diagnose, troubleText, type Trouble } from "./trouble";
 
 export type AgentStatus = "unpaired" | "idle" | "connecting" | "ready" | "working" | "offline";
@@ -126,6 +127,10 @@ interface AgentState {
   starting: { name: string; since: number } | null;
   /** Projects on the computer; null until known, or if its Karm is too old for them. */
   projects: Project[] | null;
+  /** Scheduled tasks on the computer; null until known, `false` if it can't do them. */
+  scheduled: ScheduledTask[] | null | false;
+  /** The computer's time zone, which their times are in. */
+  scheduledZone?: string;
   /** Goes up when a project's board changes, so whoever shows it fetches it again. */
   boardChanges: Record<string, number>;
   /** The project this new conversation is about, until your first message tells the agent. */
@@ -533,6 +538,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     agent: null,
     starting: null,
     projects: null,
+    scheduled: null,
     boardChanges: {},
     about: null,
     tabs: initialTabs?.tabs ?? [],
@@ -645,6 +651,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
               projectsTold = true;
               set({ projects: projects as Project[] });
             },
+            onScheduled(news) {
+              // Before the list there's nothing to change; the list will have it.
+              set((s) => (s.scheduled ? { scheduled: applyNews(s.scheduled, news) } : {}));
+            },
             onBoard(projectId, cards) {
               set((s) => ({
                 boardChanges: {
@@ -737,6 +747,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
             // Not on a dropped connection: that would close what you're editing.
             (e) => e instanceof JsonRpcError && set({ projects: null }),
+          );
+          void c.karm<{ tasks?: ScheduledTask[]; zone?: string }>("scheduled/list").then(
+            (res) => set({ scheduled: res?.tasks ?? false, scheduledZone: res?.zone }),
+            (e) => e instanceof JsonRpcError && set({ scheduled: false }),
           );
           const there = await findArrived(c);
           // Reopen the active tab's conversation; else start a new one.
@@ -1146,6 +1160,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         sessionId: null,
         sessions: null,
         projects: null,
+        scheduled: null,
         about: null,
         live: [],
       });

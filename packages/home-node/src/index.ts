@@ -156,6 +156,7 @@ function main(): void {
   const hub = new AgentHub({
     projects,
     boards,
+    scheduledFile: join(dirname(cfg.path), "scheduled.json"),
     ...(projects && {
       team: (changed: (projectId: string) => void) =>
         new TeamBoards({
@@ -205,6 +206,14 @@ function main(): void {
         .heard(projectId, event)
         .catch((e: Error) => console.log(`a teammate's request failed: ${e.message}`));
   }
+  // Often enough to be on time, and soon after the computer wakes up.
+  const schedule = setInterval(
+    () =>
+      void hub.scheduled
+        ?.runDue()
+        .catch((e: Error) => console.error(`a scheduled task failed: ${e.message}`)),
+    20_000,
+  );
   listener.onConnection((duplex: NostrDuplex) => {
     const npub = nip19.npubEncode(duplex.peer);
     const name = cfg.raw.devices?.[npub]?.name ?? "A device";
@@ -236,6 +245,7 @@ function main(): void {
     admin.close();
     stopPairing();
     stopWatching();
+    clearInterval(schedule);
     localRelay?.close();
     hub.stop();
     void listener.close().finally(() => process.exit(0));

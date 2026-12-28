@@ -599,3 +599,27 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
 - **On the card:** work is recorded as the computer's account; a note says who gave it to whose agent. The agent takes
   the words of whoever asked as its task and gets everyone else's quoted. Its questions go to the computer's owner.
 - Agents no longer get `HOME_NODE_ADMIN_TOKEN` in their environment. There's no sandbox: an agent runs as you.
+
+### Scheduled tasks (branch `feat/karm-scheduled-tasks`, 28 Dec)
+
+- **Their own section, "Scheduled"** (`ScheduledPage.tsx`, `TaskDialog.tsx`), next to Conversations and Projects. The
+  founder decided against doing this from the board: tasks aren't cards, and a run puts nothing on a board.
+- **A task** has a name, instructions, times (hourly, daily, weekdays, weekly or cron), an agent and model, and maybe a
+  project, whose folder and tools it then gets. It can be turned off, or started now.
+- **Computer and agent** are chosen per task. Each computer keeps and runs its own tasks; the page connects to every
+  known computer while it's open (`scheduled.ts: useTaskComputers`) and shows them together, without switching the device
+  over. Changing a task's computer moves it. Opening a run elsewhere switches this device to that computer.
+- **Each run is an ordinary conversation** the home node starts (`home-node/src/scheduled.ts`). The last 20 are listed
+  with how they went. An agent that asks for permission waits, and the run says "Needs you"; the
+  task doesn't run again until it's answered. Quitting Karm marks a run stopped, not failed. An agent that starts only
+  after the 60 s limit has its empty conversation removed.
+- **What it may do without asking** (`taskAccess.ts`) is chosen per task, and is nothing by default. "Change files in its
+  folder" allows edits really inside the folder, but not hidden files (`.git/hooks`, `.bashrc`), since those run commands
+  later; commands still ask. "Anything" allows everything. The hub answers the agent's questions, once each and only
+  while that run works, so it's the same for every agent and doesn't carry over to a conversation continued by hand.
+- **When** (`runDue`, checked every 20 s): Karm has to be running, and times are the computer's own; the page names its zone if its
+  clock differs from the device's. Times missed while
+  it was closed or asleep are made up for once. A time is skipped while the last run still works. At least 5 min apart.
+- **Kept on the computer** in `scheduled.json`. Devices use `_karm/scheduled/{list,save,delete,run}` and hear
+  `_karm/scheduled`, which says only what changed (`taskNews.ts`); the list is sent when asked for. Agents have no tool
+  for it.

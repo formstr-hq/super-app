@@ -1,5 +1,5 @@
 import { Box, Button, ButtonBase, Link, Typography } from "@mui/material";
-import { FolderKanban, MessagesSquare } from "lucide-react";
+import { CalendarClock, FolderKanban, MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -14,9 +14,10 @@ const DOWNLOAD_URL = "https://github.com/formstr-hq/super-app/releases";
 const TABS = [
   { label: "Conversations", path: "/agent", icon: MessagesSquare },
   { label: "Projects", path: "/projects", icon: FolderKanban },
+  { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
 ];
 
-/** On phones: Conversations and Projects, one tap apart. */
+/** On phones: Conversations, Projects and Scheduled, one tap apart. */
 export function KarmTabs() {
   const { pathname } = useLocation();
   const navigate = useNavigate();

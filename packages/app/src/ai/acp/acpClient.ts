@@ -129,6 +129,8 @@ export interface AcpEvents {
   onSessionEnded?(sessionId: string, reason: string): void;
   /** The projects on the home node changed. */
   onProjects?(projects: unknown[]): void;
+  /** A scheduled task on the home node, or a run of one, changed. */
+  onScheduled?(news: Record<string, unknown>): void;
   /** A project's board changed; `cards` counts them by column. */
   onBoard?(projectId: string, cards: Record<string, number> | undefined): void;
   /** Another device answered a permission question first. */
@@ -177,6 +179,7 @@ export class AcpClient {
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
         "_karm/projects": (params) =>
           this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
+        "_karm/scheduled": (params) => this.events.onScheduled?.(params),
         "_karm/board": (params) =>
           this.events.onBoard?.(
             String(params.projectId),
