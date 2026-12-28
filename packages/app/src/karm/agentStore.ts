@@ -45,7 +45,7 @@ import {
   updateTabState,
   type ConversationTab,
   type ConversationTabsState,
-} from "./conversationTabs";
+} from "./conversationTabState";
 import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";

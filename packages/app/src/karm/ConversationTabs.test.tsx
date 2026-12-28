@@ -6,7 +6,7 @@ import { getTheme } from "../theme";
 
 import { useAgentStore } from "./agentStore";
 import { ConversationTabs } from "./ConversationTabs";
-import { newConversationTab } from "./conversationTabs";
+import { newConversationTab } from "./conversationTabState";
 
 const a = newConversationTab({ key: "a", sessionId: "sa", title: "Fix tab loading state" });
 const b = newConversationTab({ key: "b", sessionId: "sb", title: "Plan card assign dialog" });

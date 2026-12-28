@@ -3,7 +3,7 @@ import { Plus, X } from "lucide-react";
 import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import { useAgentStore } from "./agentStore";
-import { tabTitle, type ConversationTab } from "./conversationTabs";
+import { tabTitle, type ConversationTab } from "./conversationTabState";
 
 /**
  * Open conversations as tabs on a quiet surface rail, under the Conversations

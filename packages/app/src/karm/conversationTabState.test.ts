@@ -16,7 +16,7 @@ import {
   tabsStorageKey,
   updateTabState,
   type ConversationTabsState,
-} from "./conversationTabs";
+} from "./conversationTabState";
 
 const NODE = "npub1test";
 
