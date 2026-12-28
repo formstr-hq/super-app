@@ -12,6 +12,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 
 import { useAccountName } from "./accounts";
+import { AgentFields } from "./AgentFields";
 import { savedHomeNode } from "./homeNodeLink";
 import { message, Problem } from "./projectParts";
 import { agentsHere, otherComputers, runOnOther, type OtherComputer, type RunAgent } from "./runs";
@@ -145,51 +146,16 @@ export function AssignDialog({
               ))}
             </TextField>
           )}
-          {agent && (
-            <TextField
-              select
-              size="small"
-              label="Agent"
-              value={agent.id}
-              disabled={starting}
-              onChange={(e) => {
-                setPicked(e.target.value);
-                setModel(DEFAULT_MODEL);
-              }}
-            >
-              {agents.map((a) => (
-                <MenuItem key={a.id} value={a.id}>
-                  {a.name}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
-          {agent && agent.models.length > 0 && (
-            <TextField
-              select
-              size="small"
-              label="Model"
-              value={model}
-              disabled={starting}
-              onChange={(e) => setModel(e.target.value)}
-              slotProps={{
-                select: { displayEmpty: true },
-                inputLabel: { shrink: true },
-              }}
-            >
-              <MenuItem value={DEFAULT_MODEL}>The one it normally uses</MenuItem>
-              {agent.models.map((m) => (
-                <MenuItem key={m.id} value={m.id}>
-                  {m.name}
-                </MenuItem>
-              ))}
-            </TextField>
-          )}
-          {agent && agent.models.length === 0 && (
-            <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
-              It uses its normal model. You can choose one here once it has been used in Karm.
-            </Typography>
-          )}
+          <AgentFields
+            agents={agents}
+            agent={agent}
+            model={model}
+            disabled={starting}
+            onChange={(id, m) => {
+              setPicked(id);
+              setModel(m);
+            }}
+          />
           {other && (
             <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
               It works in that computer’s copy of the project and uses its owner’s AI account. If

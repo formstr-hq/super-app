@@ -28,7 +28,8 @@
  *   `_karm/accepted` says it did.
  * - Conversations about a project get that project's board as tools (an MCP
  *   server on this computer), and Formstr Pages if it keeps its docs there. A card given to an agent becomes a
- *   conversation the hub starts itself (cardWork.ts).
+ *   conversation the hub starts itself (cardWork.ts), and so does each run of a
+ *   scheduled task (scheduled.ts).
  *
  * Request ids are rewritten on the way through, because several devices
  * share one id space on each agent's side. Agents never know there's more
@@ -40,9 +41,10 @@ import { AcceptedMessages } from "./acceptedMessages.js";
 import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
-import { CardWork, type Said, type Started } from "./cardWork.js";
+import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import type { Project, ProjectStore } from "./projects.js";
+import { ScheduledTasks } from "./scheduled.js";
 import type { TeamBoards } from "./teamBoards.js";
 
 export type RpcId = string | number;
@@ -196,6 +198,8 @@ export interface HubOptions {
   projects?: ProjectStore;
   /** Their boards (`_karm/board/*`). Needs `projects`. */
   boards?: BoardStore;
+  /** Where scheduled tasks are kept (`_karm/scheduled/*`). Default: remembered until Karm stops. */
+  scheduledFile?: string;
   /** Projects shared with other people (`_karm/share/*`), once the hub can announce changes. */
   team?: (changed: (projectId: string) => void) => TeamBoards;
   /** Where agents on this computer reach the board tools (see `mcp`). */
@@ -237,6 +241,8 @@ export class AgentHub {
   private readonly withPages = new Set<string>();
   readonly cards: CardWork | null;
   readonly team?: TeamBoards;
+  /** Not there if their file can't be read. */
+  readonly scheduled?: ScheduledTasks;
   private readonly models: AgentModels;
   private readonly accepted: AcceptedMessages;
   private seq = 0;
@@ -258,6 +264,22 @@ export class AgentHub {
             projectsChanged: () => this.announceProjects(),
           })
         : null;
+    try {
+      this.scheduled = new ScheduledTasks(
+        {
+          start: (agent, cwd, projectId, model) => this.startFor(agent, cwd, projectId, model),
+          say: (sessionId, blocks) => this.say(sessionId, blocks, "a scheduled task"),
+          project: (id) => {
+            if (!opts.projects) throw new Error("Projects aren't available on this computer.");
+            return opts.projects.find(id);
+          },
+          changed: () => this.announceScheduled(),
+        },
+        opts.scheduledFile,
+      );
+    } catch (e) {
+      opts.log?.(`scheduled tasks can't be read: ${(e as Error).message}`);
+    }
     this.team = opts.team?.((projectId) => {
       this.announceBoard(projectId);
       this.announceProjects();
@@ -392,7 +414,7 @@ export class AgentHub {
       if (s.agent !== agentId) continue;
       clearTimeout(s.idleTimer);
       this.sessions.delete(sid);
-      if (s.busy) this.cards?.turnEnded(sid, { error: { message: `${name} closed` } });
+      if (s.busy) this.turnEnded(sid, { error: { message: `${name} closed` } });
       for (const c of this.clients.values())
         if (c.session === sid)
           c.device.send({
@@ -470,6 +492,25 @@ export class AgentHub {
         Promise.reject(new Error("Projects can't be shared from this computer."))
       ).then(
         (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
+    if (method.startsWith("_karm/scheduled/"))
+      return void (
+        this.scheduled?.request(method, msg.params ?? {}) ??
+        Promise.reject(new Error("The scheduled tasks on this computer can't be read."))
+      ).then(
+        // With which runs wait for an answer: a device only here for this hasn't heard.
+        (tasks) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { tasks, live: this.live() },
+          }),
         (e: Error) =>
           client.device.send({
             jsonrpc: "2.0",
@@ -651,12 +692,14 @@ export class AgentHub {
   private async startFor(
     agentId: string | undefined,
     folder: string | undefined,
-    projectId: string,
+    projectId: string | undefined,
     model?: string,
-  ): Promise<Started> {
+  ): Promise<Started & { cwd: string }> {
     const { id, init } = await this.readyAgent(agentId);
     const cwd = folder ?? this.opts.workFolder();
-    const tools = this.projectTools(init, projectId, id);
+    const tools: ProjectTools = projectId
+      ? this.projectTools(init, projectId, id)
+      : { servers: [], pages: false };
     const answer = await this.ask(id, "session/new", { cwd, mcpServers: tools.servers });
     const sessionId = answer.result?.sessionId as string | undefined;
     if (!sessionId) {
@@ -673,8 +716,8 @@ export class AgentHub {
       throw e;
     }
     this.session(sessionId, id).cwd = cwd;
-    this.belongsTo(projectId, sessionId, tools);
-    return { sessionId, agent: id, model: working };
+    if (projectId) this.belongsTo(projectId, sessionId, tools);
+    return { sessionId, agent: id, model: working, cwd };
   }
 
   /**
@@ -746,11 +789,11 @@ export class AgentHub {
   }
 
   /** A message of the hub's own, on the person's behalf. */
-  private say(sessionId: string, prompt: Said[]): void {
+  private say(sessionId: string, prompt: Said[], from = "the board"): void {
     const agentId = this.sessions.get(sessionId)?.agent;
-    if (!agentId) return this.cards?.turnEnded(sessionId, { error: { message: "it closed" } });
+    if (!agentId) return this.turnEnded(sessionId, { error: { message: "it closed" } });
     this.session(sessionId, agentId);
-    this.promptStarted(sessionId, prompt);
+    this.promptStarted(sessionId, prompt, undefined, undefined, from);
     void this.ask(agentId, "session/prompt", { sessionId, prompt }).then((answer) => {
       this.promptEnded(sessionId, answer);
       if (!this.isViewed(sessionId)) this.maybeIdle(sessionId);
@@ -763,6 +806,8 @@ export class AgentHub {
     prompt: Array<{ type: string }>,
     from?: Client,
     messageId?: string,
+    /** Who says it, if it isn't a device. */
+    source?: string,
   ): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
@@ -778,7 +823,7 @@ export class AgentHub {
           params: {
             sessionId,
             update: { sessionUpdate: "user_message_chunk", content: block },
-            _meta: { karm: { from: from?.device.name ?? "the board", messageId } },
+            _meta: { karm: { from: from?.device.name ?? source, messageId } },
           },
         },
         from,
@@ -797,12 +842,24 @@ export class AgentHub {
     s.prompts = Math.max(0, s.prompts - 1);
     s.busy = s.prompts > 0;
     if (!s.busy)
-      this.cards?.turnEnded(sessionId, {
+      this.turnEnded(sessionId, {
         error: answer.error,
         stopReason: answer.result?.stopReason,
         answer: s.answer,
       });
     this.announce();
+  }
+
+  private turnEnded(sessionId: string, end: TurnEnd): void {
+    this.cards?.turnEnded(sessionId, end);
+    this.scheduled?.turnEnded(sessionId, end);
+  }
+
+  /** Tell every device the scheduled tasks or their runs changed. */
+  private announceScheduled(): void {
+    const tasks = this.scheduled?.list();
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/scheduled", params: { tasks } });
   }
 
   /** Tell every device a board changed; those showing it fetch it again. */
@@ -876,6 +933,7 @@ export class AgentHub {
     this.tokens.delete(sessionId);
     this.withPages.delete(sessionId);
     this.cards?.forgetConversation(sessionId);
+    this.scheduled?.forgetConversation(sessionId);
     if (this.opts.projects?.forgetConversation(sessionId)) this.announceProjects();
     this.announce();
   }

@@ -35,6 +35,7 @@ import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
+import type { ScheduledTask } from "./scheduled";
 import { diagnose, troubleText, type Trouble } from "./trouble";
 
 export type AgentStatus = "unpaired" | "idle" | "connecting" | "ready" | "working" | "offline";
@@ -110,6 +111,8 @@ interface AgentState {
   starting: { name: string; since: number } | null;
   /** Projects on the computer; null until known, or if its Karm is too old for them. */
   projects: Project[] | null;
+  /** Scheduled tasks on the computer; null until known, `false` if it can't do them. */
+  scheduled: ScheduledTask[] | null | false;
   /** Goes up when a project's board changes, so whoever shows it fetches it again. */
   boardChanges: Record<string, number>;
   /** The project this new conversation is about, until your first message tells the agent. */
@@ -476,6 +479,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     agent: null,
     starting: null,
     projects: null,
+    scheduled: null,
     boardChanges: {},
     about: null,
 
@@ -507,6 +511,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
           // A change on another device can land together with our first list,
           // which is then already out of date.
           let projectsTold = false;
+          let scheduledTold = false;
           const c = new AcpClient(duplex, {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
@@ -558,6 +563,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onProjects(projects) {
               projectsTold = true;
               set({ projects: projects as Project[] });
+            },
+            onScheduled(tasks) {
+              scheduledTold = true;
+              set({ scheduled: tasks as ScheduledTask[] });
             },
             onBoard(projectId, cards) {
               set((s) => ({
@@ -624,6 +633,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
             // Not on a dropped connection: that would close what you're editing.
             (e) => e instanceof JsonRpcError && set({ projects: null }),
+          );
+          void c.karm<{ tasks?: ScheduledTask[] }>("scheduled/list").then(
+            (res) => {
+              if (!scheduledTold) set({ scheduled: res?.tasks ?? false });
+            },
+            (e) => e instanceof JsonRpcError && set({ scheduled: false }),
           );
           const there = await findArrived(c);
           // Reopen the conversation this device was on; else start a new one.
@@ -902,6 +917,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         sessionId: null,
         sessions: null,
         projects: null,
+        scheduled: null,
         about: null,
         live: [],
       });

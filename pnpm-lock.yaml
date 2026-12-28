@@ -265,6 +265,9 @@ importers:
       '@zed-industries/claude-agent-acp':
         specifier: ^0.23.1
         version: 0.23.1
+      croner:
+        specifier: ^11.2.1
+        version: 11.2.1
       nostr-tools:
         specifier: ^2.16.0
         version: 2.24.3(typescript@5.9.3)
@@ -2284,6 +2287,10 @@ packages:
   cosmiconfig@7.1.0:
     resolution: {integrity: sha512-AdmX6xUzdNASswsFtmwSt7Vj8po9IuqXm0UXz7QKPuEUmPB4XyjGfaAr2PSuELMwkRMVH1EpIkX5bTZGRB3eCA==}
     engines: {node: '>=10'}
+
+  croner@11.2.1:
+    resolution: {integrity: sha512-hjI6YpuuHXKEuNp6JvNqqtz0KUxgTFGBoqQQ9A77kN5kF+INZdQoqFI9J7nQF8H9LXK/vKMVBt27X2qSljrd5A==}
+    engines: {node: '>=18.0'}
 
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
@@ -6388,6 +6395,8 @@ snapshots:
       parse-json: 5.2.0
       path-type: 4.0.0
       yaml: 1.10.3
+
+  croner@11.2.1: {}
 
   cross-spawn@7.0.6:
     dependencies:

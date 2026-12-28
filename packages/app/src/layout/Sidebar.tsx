@@ -13,6 +13,7 @@ import { useTheme } from "@mui/material/styles";
 import {
   FileText,
   Calendar,
+  CalendarClock,
   HardDrive,
   SquareKanban,
   LogIn,
@@ -33,6 +34,7 @@ export const SIDEBAR_COLLAPSED_WIDTH = 56;
 const NAV_ITEMS = [
   { label: "Conversations", path: "/agent", icon: Sparkles },
   { label: "Projects", path: "/projects", icon: FolderKanban },
+  { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
   { label: "Forms", path: "/forms", icon: FileText },
   { label: "Calendar", path: "/calendar", icon: Calendar },
   { label: "Kanban", path: "/kanban", icon: SquareKanban },
