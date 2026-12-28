@@ -55,6 +55,15 @@ export const CHECK_RETRY_MS = 1_500;
 export const CHECK_TIMEOUT_MS = 4_000;
 
 /**
+ * Public presence of a running home node: one addressable NIP-78 event signed
+ * by the node's own key. Other devices treat it as alive while it is fresh.
+ */
+export const NODE_PRESENCE_KIND = 30078;
+export const NODE_PRESENCE_DTAG = "karm:home-node-presence";
+export const NODE_PRESENCE_INTERVAL_MS = 20_000;
+export const NODE_PRESENCE_STALE_MS = 60_000;
+
+/**
  * How long a session outlives a gap: the responder keeps one whose peer went
  * silent, and the initiator one while none of its own relays can be reached.
  */

@@ -22,6 +22,7 @@ import { resolveAdminHosts, toUrl } from "./net.js";
 import { Owner } from "./owner.js";
 import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
 import { Pairing } from "./pairing.js";
+import { startNodePresence } from "./presence.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { RunAccess } from "./runAccess.js";
@@ -225,6 +226,14 @@ function main(): void {
   void listener.announce([...cfg.whitelist].filter((pk) => pk !== myPubkey));
   const pairing = new Pairing({ cfg, runtime, signer, myPubkey, relays, state });
   const stopPairing = pairing.start();
+  // Tell the account's other devices this computer is running, and stop when
+  // it freezes or exits so they can say it isn't.
+  const presence = startNodePresence({
+    runtime,
+    signer,
+    relays: cfg.relays,
+    log: (line) => console.log(line),
+  });
   const admin = startAdminServer({
     cfg,
     state,
@@ -244,6 +253,7 @@ function main(): void {
     console.log("\nshutting down…");
     admin.close();
     stopPairing();
+    presence.stop();
     stopWatching();
     clearInterval(schedule);
     localRelay?.close();

@@ -10,7 +10,10 @@ const {
 } = vi.hoisted(() => ({
   publishNodeRecord: vi.fn(async (_link: unknown) => true),
   publishDeviceRecord: vi.fn(async (_device: unknown) => true),
-  fetchAccountDirectory: vi.fn(async () => ({ nodes: [], devices: [] })),
+  fetchAccountDirectory: vi.fn(async () => ({
+    nodes: [] as Array<Record<string, unknown>>,
+    devices: [] as Array<Record<string, unknown>>,
+  })),
   ensureOwnNodeHasAccount: vi.fn(async () => true),
   signer: {
     getPublicKey: async () => "aa".repeat(32),
@@ -53,6 +56,8 @@ import {
   publishOwnDevice,
   publishOwnNodes,
   publishPairedNode,
+  removeAccountDevice,
+  syncAccount,
 } from "./homeNodeSync";
 
 const npub = () => nip19.npubEncode(getPublicKey(generateSecretKey()));
@@ -187,5 +192,121 @@ describe("the account's device directory", () => {
     expect(await publishOwnDevice()).toBe(false);
     expect(await publishOwnDevice()).toBe(true);
     expect(publishDeviceRecord).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes last seen on a later sync without republishing every moment", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      expect(await publishOwnDevice()).toBe(true);
+      expect(await publishOwnDevice()).toBe(true);
+      expect(publishDeviceRecord).toHaveBeenCalledTimes(1);
+      now += 61_000;
+      expect(await publishOwnDevice()).toBe(true);
+      expect(publishDeviceRecord).toHaveBeenCalledTimes(2);
+      expect(useSettingsStore.getState().accountDevices[0].lastSeen).toBe(now);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("publishes a tombstone and hides a removed device", async () => {
+    const phone = npub();
+    mergeAccountDevices([
+      { npub: phone, name: "Old phone", platform: "android", updatedAt: 100, lastSeen: 120 },
+    ]);
+    await removeAccountDevice("aa".repeat(32), phone);
+    expect(publishDeviceRecord).toHaveBeenCalledTimes(1);
+    expect(publishDeviceRecord.mock.calls[0][0]).toMatchObject({
+      npub: phone,
+      removed: true,
+    });
+    expect(useSettingsStore.getState().accountDevices.find((d) => d.npub === phone)).toMatchObject({
+      removed: true,
+    });
+  });
+});
+
+describe("full account sync", () => {
+  it("keeps this computer's fresh device list instead of the relay's older copy, then publishes it", async () => {
+    const pc = npub();
+    const tablet = npub();
+    saveHomeNode({
+      npub: pc,
+      relays: ["ws://127.0.0.1:4578"],
+      remoteRelays: ["wss://relay.example"],
+      name: "drogon",
+      cwd: "/fresh",
+      agents: [{ id: "opencode", name: "opencode" }],
+      devices: [{ npub: tablet, name: "Asha's tablet", platform: "android" }],
+      own: true,
+      updatedAt: 2_000,
+    });
+    fetchAccountDirectory.mockResolvedValueOnce({
+      nodes: [
+        {
+          npub: pc,
+          relays: ["wss://relay.example"],
+          name: "old name",
+          cwd: "/old",
+          agents: [{ id: "old", name: "Old agent" }],
+          devices: [],
+          updatedAt: 100,
+        },
+      ],
+      devices: [],
+    });
+    await syncAccount("aa".repeat(32));
+
+    const own = useSettingsStore.getState().homeNodes.find((n) => n.npub === pc);
+    expect(own).toMatchObject({
+      name: "drogon",
+      cwd: "/fresh",
+      agents: [{ id: "opencode", name: "opencode" }],
+      devices: [{ npub: tablet, name: "Asha's tablet", platform: "android" }],
+    });
+    expect(publishNodeRecord).toHaveBeenCalledTimes(1);
+    expect(publishNodeRecord.mock.calls[0][0]).toMatchObject({
+      npub: pc,
+      devices: [{ npub: tablet, name: "Asha's tablet", platform: "android" }],
+    });
+  });
+
+  it("drops another account's synced home nodes and tags the new account's records", async () => {
+    const oldNode = npub();
+    const newNode = npub();
+    const oldDevice = npub();
+    const newDevice = npub();
+    const accountA = "aa".repeat(32);
+    const accountB = "bb".repeat(32);
+    useSettingsStore.setState({
+      homeNodes: [
+        {
+          npub: oldNode,
+          relays: ["wss://old"],
+          name: "Old computer",
+          cwd: ".",
+          account: accountA,
+        },
+      ],
+      accountDevices: [
+        { npub: oldDevice, name: "Old phone", platform: "android", account: accountA },
+      ],
+      activeHomeNodeNpub: oldNode,
+    });
+    fetchAccountDirectory.mockResolvedValueOnce({
+      nodes: [{ npub: newNode, relays: ["wss://new"], name: "New computer", cwd: "." }],
+      devices: [{ npub: newDevice, name: "New phone", platform: "android", updatedAt: 50 }],
+    });
+    signer.getPublicKey = async () => accountB;
+    await syncAccount(accountB);
+
+    const state = useSettingsStore.getState();
+    expect(state.homeNodes.map((n) => n.npub)).toEqual([newNode]);
+    expect(state.homeNodes[0]).toMatchObject({ account: accountB });
+    expect(state.accountDevices.find((d) => d.npub === newDevice)).toMatchObject({
+      account: accountB,
+    });
+    expect(state.accountDevices.find((d) => d.npub === oldDevice)).toBeUndefined();
   });
 });

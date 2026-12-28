@@ -45,6 +45,7 @@ async function androidModel(): Promise<string | null> {
 }
 
 export function devicePlatform(): string {
+  if (isDesktopApp()) return "desktop";
   return isPhoneApp() ? Capacitor.getPlatform() : "web";
 }
 

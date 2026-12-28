@@ -21,7 +21,14 @@ export type {
 } from "./types";
 export { RelayLinks, isClockRefusal, relayKey } from "./relayLinks";
 export type { RelayLinkStatus, RelayLinksOptions } from "./relayLinks";
-export { WIRE_KIND_NIP44, WIRE_KIND_NIP59 } from "./constants";
+export {
+  WIRE_KIND_NIP44,
+  WIRE_KIND_NIP59,
+  NODE_PRESENCE_KIND,
+  NODE_PRESENCE_DTAG,
+  NODE_PRESENCE_INTERVAL_MS,
+  NODE_PRESENCE_STALE_MS,
+} from "./constants";
 export { FrameType } from "./frame";
 export type { Frame } from "./frame";
 export {

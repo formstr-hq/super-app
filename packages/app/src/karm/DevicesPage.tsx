@@ -3,6 +3,7 @@
  * every home node it knows. On the computer, also connect phones/tablets (QR
  * code + three-picture check) and manage the devices that can use its agent.
  */
+import { NODE_PRESENCE_STALE_MS } from "@formstr/nostr-transport";
 import { Box, Button, Dialog, TextField, Typography } from "@mui/material";
 import { Check, Copy, Laptop, MonitorSmartphone, Server, Smartphone } from "lucide-react";
 import QRCode from "qrcode";
@@ -23,7 +24,8 @@ import {
   type OwnerResult,
   type PairStatus,
 } from "./desktopNode";
-import { resyncAccount } from "./homeNodeSync";
+import { fetchNodePresence } from "./homeNodeDirectory";
+import { removeAccountDevice, resyncAccount } from "./homeNodeSync";
 import { KarmAccount } from "./KarmAccount";
 import { clearOwnerRemoved, markOwnerRemoved } from "./ownerRemoval";
 import { signOwnerRequest } from "./ownerRequest";
@@ -134,6 +136,24 @@ function platformLabel(platform?: string): string | null {
   return platform;
 }
 
+function genericDeviceName(name?: string): boolean {
+  return (
+    !name ||
+    name === "This computer" ||
+    name === "This device" ||
+    name === "A device" ||
+    name === "your computer"
+  );
+}
+
+function ago(at: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return new Date(at).toLocaleDateString();
+}
+
 function shortNpub(npub: string): string {
   const hex = npubToHex(npub);
   if (hex) return formatNpub(hex);
@@ -146,6 +166,7 @@ interface OverviewDevice {
   platform?: string;
   addedAt?: string;
   updatedAt?: number;
+  lastSeen?: number;
   own: boolean;
   signedIn: boolean;
   local: boolean;
@@ -156,18 +177,69 @@ interface OverviewDevice {
 /** Every device under the account, and every home node this account knows. */
 function AccountOverview({
   status,
+  statusAt,
   me,
-  signedIn,
+  pubkey,
+  onRemoveDevice,
 }: {
   status: NodeStatus | null;
+  statusAt: number | null;
   me: string;
-  signedIn: boolean;
+  pubkey: string | null;
+  onRemoveDevice?: (npub: string) => void;
 }) {
-  const homeNodes = useSettingsStore((s) => s.homeNodes);
+  const storedHomeNodes = useSettingsStore((s) => s.homeNodes);
+  const homeNodes = useMemo(
+    () => storedHomeNodes.filter((n) => !n.account || (pubkey !== null && n.account === pubkey)),
+    [storedHomeNodes, pubkey],
+  );
   const activeNpub = useSettingsStore((s) => s.activeHomeNodeNpub);
   const accountDevices = useSettingsStore((s) => s.accountDevices);
   const switchNode = useAgentStore((s) => s.switchNode);
   const agentStatus = useAgentStore((s) => s.status);
+  const signedIn = !!pubkey;
+  const [presence, setPresence] = useState<Record<string, number>>({});
+  const [presenceChecked, setPresenceChecked] = useState(false);
+
+  const nodeKey = homeNodes
+    .map((n) => `${n.npub}|${(n.remoteRelays?.length ? n.remoteRelays : n.relays).join(",")}`)
+    .join(";");
+  useEffect(() => {
+    const list = useSettingsStore.getState().homeNodes;
+    if (!list.length) {
+      setPresence({});
+      setPresenceChecked(true);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      void fetchNodePresence(list).then(
+        (found) => {
+          if (cancelled) return;
+          setPresence(found);
+          setPresenceChecked(true);
+        },
+        () => {
+          if (!cancelled) setPresenceChecked(true);
+        },
+      );
+    };
+    load();
+    const timer = setInterval(load, 10_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [nodeKey]);
+
+  const accountRecords = useMemo(
+    () => (signedIn ? accountDevices.filter((d) => !d.account || d.account === pubkey) : []),
+    [accountDevices, signedIn, pubkey],
+  );
+  const hiddenDevices = useMemo(
+    () => new Set(accountRecords.filter((d) => d.removed).map((d) => d.npub)),
+    [accountRecords],
+  );
 
   const devices = useMemo(() => {
     const map = new Map<string, OverviewDevice>();
@@ -186,14 +258,20 @@ function AccountOverview({
         online: false,
         nodes: [],
       };
+      const nextName = !genericDeviceName(patch.name)
+        ? patch.name
+        : genericDeviceName(prev.name)
+          ? (patch.name ?? prev.name)
+          : prev.name;
       const nextNodes = [...new Set([...prev.nodes, ...(patch.nodes ?? [])])];
       map.set(npub, {
         ...prev,
         ...patch,
-        name: patch.name ?? prev.name,
+        name: nextName,
         platform: patch.platform ?? prev.platform,
         addedAt: patch.addedAt ?? prev.addedAt,
         updatedAt: patch.updatedAt ?? prev.updatedAt,
+        lastSeen: patch.lastSeen ?? prev.lastSeen,
         own: prev.own || npub === me,
         signedIn: prev.signedIn || !!patch.signedIn,
         local: prev.local || !!patch.local,
@@ -205,19 +283,9 @@ function AccountOverview({
     // This device is always known, even before signing in.
     merge(me, { signedIn });
 
-    if (signedIn) {
-      for (const d of accountDevices) {
-        merge(d.npub, {
-          name: d.name,
-          platform: d.platform,
-          updatedAt: d.updatedAt,
-          signedIn: true,
-        });
-      }
-    }
-
     for (const node of homeNodes) {
       for (const d of node.devices ?? []) {
+        if (hiddenDevices.has(d.npub)) continue;
         merge(d.npub, {
           name: d.name,
           platform: d.platform,
@@ -234,6 +302,7 @@ function AccountOverview({
     );
     const localName = status?.node.name ?? homeNodes.find((n) => n.own)?.name;
     for (const d of status?.devices ?? []) {
+      if (hiddenDevices.has(d.npub)) continue;
       merge(d.npub, {
         name: d.name,
         platform: d.platform,
@@ -244,13 +313,28 @@ function AccountOverview({
       });
     }
 
+    // The device directory is the device's own name; prefer it over names
+    // stored on a home node ("This computer" / "Linux computer").
+    if (signedIn) {
+      for (const d of accountRecords) {
+        if (d.removed) continue;
+        merge(d.npub, {
+          name: d.name,
+          platform: d.platform,
+          updatedAt: d.updatedAt,
+          lastSeen: d.lastSeen ?? d.updatedAt,
+          signedIn: true,
+        });
+      }
+    }
+
     return [...map.values()].sort(
       (a, b) =>
         Number(b.own) - Number(a.own) ||
         Number(b.online) - Number(a.online) ||
         (a.name ?? "").localeCompare(b.name ?? ""),
     );
-  }, [accountDevices, homeNodes, me, signedIn, status]);
+  }, [accountRecords, hiddenDevices, homeNodes, me, signedIn, status]);
 
   const nodes = useMemo(() => {
     const list: HomeNodeLink[] = [...homeNodes];
@@ -290,12 +374,28 @@ function AccountOverview({
           {nodes.map((node) => {
             const active = node.npub === activeNpub;
             const isThis = node.own || node.npub === status?.node.npub;
+            const now = Date.now();
+            const localFresh =
+              isThis && !!status && !!statusAt && now - statusAt <= NODE_PRESENCE_STALE_MS;
+            const presenceAt = presence[node.npub];
+            const running =
+              localFresh || (!!presenceAt && now - presenceAt <= NODE_PRESENCE_STALE_MS);
+            const stateText = running
+              ? "Running"
+              : presenceAt
+                ? `Not running · last seen ${ago(presenceAt, now)}`
+                : presenceChecked || (isThis && !status)
+                  ? "Not running"
+                  : "Checking…";
             const agents = node.agents?.length ? node.agents.map((a) => a.name).join(", ") : null;
+            const visibleDeviceCount = (node.devices ?? []).filter(
+              (d) => !hiddenDevices.has(d.npub),
+            ).length;
             const details = [
               agents,
               node.cwd && node.cwd !== "." ? node.cwd : null,
-              node.devices?.length
-                ? `${node.devices.length} device${node.devices.length === 1 ? "" : "s"}`
+              visibleDeviceCount
+                ? `${visibleDeviceCount} device${visibleDeviceCount === 1 ? "" : "s"}`
                 : null,
             ].filter(Boolean);
             return (
@@ -319,6 +419,7 @@ function AccountOverview({
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
                     {[
+                      stateText,
                       details.join(" · ") || null,
                       active && agentStatus === "ready" ? "Connected" : null,
                       shortNpub(node.npub),
@@ -354,26 +455,28 @@ function AccountOverview({
       <Box sx={{ borderTop: 1, borderColor: "divider" }}>
         {devices.map((device) => {
           const phone = device.platform === "android" || device.platform === "ios";
+          const genericName = genericDeviceName(device.name);
           const title = device.own
             ? isDesktopApp()
               ? "This computer"
               : "This device"
-            : device.name || "A device";
-          const genericName =
-            !device.name ||
-            device.name === "This computer" ||
-            device.name === "This device" ||
-            device.name === "A device";
+            : !genericName
+              ? device.name!
+              : platformLabel(device.platform) || "A device";
           const details = [
             device.own && !genericName ? device.name : null,
             platformLabel(device.platform),
             shortNpub(device.npub),
           ].filter(Boolean);
+          const seenAt = device.lastSeen ?? device.updatedAt;
           const badges = [
             device.online ? "Online now" : null,
             device.signedIn ? "Signed in" : null,
             device.nodes.length ? `On ${device.nodes.join(", ")}` : null,
-            device.addedAt ? `Connected ${new Date(device.addedAt).toLocaleDateString()}` : null,
+            seenAt && !device.online ? `Last seen ${new Date(seenAt).toLocaleDateString()}` : null,
+            device.addedAt && !seenAt
+              ? `Connected ${new Date(device.addedAt).toLocaleDateString()}`
+              : null,
           ].filter(Boolean);
           return (
             <Box
@@ -399,6 +502,11 @@ function AccountOverview({
                   </Typography>
                 )}
               </Box>
+              {!device.own && signedIn && onRemoveDevice && (
+                <Button size="small" color="inherit" onClick={() => onRemoveDevice(device.npub)}>
+                  Remove
+                </Button>
+              )}
             </Box>
           );
         })}
@@ -421,6 +529,7 @@ export function DevicesPage() {
   const [removeAccount, setRemoveAccount] = useState<string | null>(null);
   const [ownerBusy, setOwnerBusy] = useState(false);
   const [ownerError, setOwnerError] = useState<string | null>(null);
+  const [statusAt, setStatusAt] = useState<number | null>(null);
   const me = getTransportNpub();
   const pubkey = useAuthStore((s) => s.pubkey);
   const profile = useAuthStore((s) => s.profile);
@@ -439,6 +548,7 @@ export function DevicesPage() {
 
   const applyStatus = useCallback((next: NodeStatus) => {
     setStatus(next);
+    setStatusAt(Date.now());
     // Keep this computer's device list in the account directory so other
     // devices can see everyone connected to it.
     const changed = useSettingsStore.getState().setHomeNodeDevices(
@@ -455,6 +565,18 @@ export function DevicesPage() {
       setProblem("Karm's home node isn't answering. Try restarting Karm.");
     }
   }, [applyStatus]);
+
+  const removeOverviewDevice = useCallback(
+    async (npub: string) => {
+      if (!pubkey || npub === me) return;
+      if (isDesktopApp() && status?.devices.some((d) => d.npub === npub)) {
+        await adminApi("/api/whitelist", { npub, action: "remove" });
+      }
+      await removeAccountDevice(pubkey, npub);
+      await refresh();
+    },
+    [pubkey, me, status, refresh],
+  );
 
   useEffect(() => {
     if (!isDesktopApp()) return;
@@ -617,7 +739,13 @@ export function DevicesPage() {
           </Box>
           <KarmAccount />
         </Box>
-        <AccountOverview status={null} me={me} signedIn={!!pubkey} />
+        <AccountOverview
+          status={null}
+          statusAt={null}
+          me={me}
+          pubkey={pubkey}
+          onRemoveDevice={(npub) => void removeOverviewDevice(npub)}
+        />
         <Button variant="contained" href="/pair">
           Connect to a home node
         </Button>
@@ -648,7 +776,13 @@ export function DevicesPage() {
         </Typography>
       )}
 
-      <AccountOverview status={status} me={me} signedIn={!!pubkey} />
+      <AccountOverview
+        status={status}
+        statusAt={statusAt}
+        me={me}
+        pubkey={pubkey}
+        onRemoveDevice={(npub) => void removeOverviewDevice(npub)}
+      />
 
       <Row
         ok={!!status}

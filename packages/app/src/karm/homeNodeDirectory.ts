@@ -13,6 +13,7 @@ import {
   SharedRelays,
   signerManager,
 } from "@formstr/core";
+import { NODE_PRESENCE_DTAG, NODE_PRESENCE_KIND } from "@formstr/nostr-transport";
 import { nip19, type Event } from "nostr-tools";
 
 import {
@@ -116,6 +117,8 @@ interface DeviceRecord {
   npub: string;
   name: string;
   platform?: string;
+  lastSeen?: number;
+  removed?: boolean;
   updatedAt: number;
 }
 
@@ -128,6 +131,8 @@ function deviceRecordOf(value: unknown): DeviceRecord | null {
     npub: r.npub,
     name: typeof r.name === "string" && r.name ? r.name : "A device",
     platform: typeof r.platform === "string" && r.platform ? r.platform : undefined,
+    lastSeen: typeof r.lastSeen === "number" ? r.lastSeen : undefined,
+    removed: r.removed === true ? true : undefined,
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
   };
 }
@@ -200,6 +205,8 @@ export async function decodeDeviceRecords(events: Event[]): Promise<AccountDevic
         npub: record.npub,
         name: record.name,
         platform: record.platform,
+        lastSeen: record.lastSeen ?? record.updatedAt,
+        removed: record.removed,
         directorySlot: slot === record.npub ? undefined : slot,
         updatedAt: record.updatedAt,
       });
@@ -242,6 +249,61 @@ export async function fetchAccountDirectory(
     nodes: await decodeNodeRecords(events),
     devices: await decodeDeviceRecords(events),
   };
+}
+
+/** Latest public heartbeat time per home-node npub, from presence events. */
+export function presenceFromEvents(events: Event[]): Record<string, number> {
+  const latest: Record<string, number> = {};
+  for (const ev of events) {
+    if (ev.kind !== NODE_PRESENCE_KIND) continue;
+    if (!ev.tags.some((t) => t[0] === "d" && t[1] === NODE_PRESENCE_DTAG)) continue;
+    let npub: string;
+    try {
+      npub = nip19.npubEncode(ev.pubkey);
+    } catch {
+      continue;
+    }
+    const at = ev.created_at * 1000;
+    if (!latest[npub] || at > latest[npub]) latest[npub] = at;
+  }
+  return latest;
+}
+
+/**
+ * Ask the relays for each known home node's latest public heartbeat. A frozen
+ * or stopped node stops replacing its event, so its timestamp goes stale.
+ */
+export async function fetchNodePresence(
+  nodes: Array<Pick<HomeNodeLink, "npub" | "relays" | "remoteRelays">>,
+): Promise<Record<string, number>> {
+  const wanted: Array<{ npub: string; hex: string }> = [];
+  for (const node of nodes) {
+    try {
+      const decoded = nip19.decode(node.npub);
+      if (decoded.type === "npub") wanted.push({ npub: node.npub, hex: decoded.data });
+    } catch {
+      /* not a valid npub */
+    }
+  }
+  if (!wanted.length) return {};
+  const relays = [
+    ...new Set([
+      ...nodes.flatMap((n) => (n.remoteRelays?.length ? n.remoteRelays : n.relays)),
+      ...directoryRelays(),
+    ]),
+  ].filter((r) => /^wss?:\/\//.test(r));
+  if (!relays.length) return {};
+  try {
+    directoryNet.wake();
+    const events = await directoryNet.querySync(
+      relays,
+      { kinds: [NODE_PRESENCE_KIND], authors: wanted.map((w) => w.hex) },
+      4_000,
+    );
+    return presenceFromEvents(events);
+  } catch {
+    return {};
+  }
 }
 
 /** Publish (or update) one computer's record under the signed-in account. */
@@ -305,13 +367,18 @@ export async function publishDeviceRecord(device: AccountDevice): Promise<boolea
   } catch {
     return false;
   }
-  const current = useSettingsStore.getState().accountDevices.find((d) => d.npub === device.npub);
+  const sameAccount = (a?: string, b?: string) => (a ?? "") === (b ?? "");
+  const current = useSettingsStore
+    .getState()
+    .accountDevices.find((d) => d.npub === device.npub && sameAccount(d.account, device.account));
   const slot = device.directorySlot || current?.directorySlot || newDirectorySlot();
   const record: DeviceRecord = {
     version: 1,
     npub: device.npub,
     name: device.name || "A device",
     platform: device.platform,
+    lastSeen: device.lastSeen ?? device.updatedAt ?? Date.now(),
+    removed: device.removed === true ? true : undefined,
     updatedAt: device.updatedAt ?? Date.now(),
   };
   try {
@@ -325,7 +392,9 @@ export async function publishDeviceRecord(device: AccountDevice): Promise<boolea
     if (signed.pubkey !== me) return false;
     directoryNet.wake();
     await directoryNet.publish(directoryRelays(), signed);
-    const latest = useSettingsStore.getState().accountDevices.find((d) => d.npub === device.npub);
+    const latest = useSettingsStore
+      .getState()
+      .accountDevices.find((d) => d.npub === device.npub && sameAccount(d.account, device.account));
     if (latest && latest.directorySlot !== slot)
       useSettingsStore.getState().upsertAccountDevice({ ...latest, directorySlot: slot });
     return true;
