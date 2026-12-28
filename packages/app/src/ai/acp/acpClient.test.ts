@@ -123,6 +123,7 @@ describe("AcpClient", () => {
             kind: "agent",
             sessionId: "s1",
           });
+          peer.notify("_karm/notification_cleared", { notificationId: "n1" });
           return { stopReason: "end_turn" };
         },
         "_karm/notifications/list": () => ({
@@ -135,7 +136,11 @@ describe("AcpClient", () => {
     });
     void peer;
     const got: unknown[] = [];
-    const client = new AcpClient(a, { onNotification: (n) => got.push(n) });
+    const cleared: string[] = [];
+    const client = new AcpClient(a, {
+      onNotification: (n) => got.push(n),
+      onNotificationCleared: (id) => cleared.push(id),
+    });
     await client.connect();
     await client.prompt("hi");
     expect(got).toEqual([
@@ -148,6 +153,7 @@ describe("AcpClient", () => {
         sessionId: "s1",
       },
     ]);
+    expect(cleared).toEqual(["n1"]);
     expect(await client.listNotifications()).toMatchObject([
       { id: "n0", title: "Older" },
       { id: "n1", title: "Task done", body: "All green" },

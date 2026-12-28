@@ -150,6 +150,8 @@ interface Permission {
   agentId: RpcId;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   params: any;
+  /** The notification about this question, so it can be taken down again. */
+  notificationId?: string;
   /** Hub-side request id used with each device it was shown to. */
   sentTo: Map<Client, string>;
 }
@@ -322,6 +324,7 @@ export class AgentHub {
           sessionId,
           agent: grant.agent,
         });
+        return { devices: this.clients.size };
       },
     };
     return answerMcp(tools, msg);
@@ -464,6 +467,7 @@ export class AgentHub {
       if (perm.agent !== agentId) continue;
       this.permissions.delete(key);
       this.notifications.removePermissions(perm.sessionId);
+      this.clearNotification(perm.notificationId);
     }
     // Devices viewing its conversations hear it ended; reopening restarts it.
     for (const [sid, s] of this.sessions) {
@@ -830,6 +834,7 @@ export class AgentHub {
           method: "_karm/permission_resolved",
           params: { sessionId, requestId, toolCallId: p.params?.toolCall?.toolCallId },
         });
+      this.clearNotification(p.notificationId);
     }
     this.notifications.removePermissions(sessionId);
     this.announce();
@@ -926,12 +931,12 @@ export class AgentHub {
     const s = this.sessions.get(sessionId);
     const explicit = s?.notified ?? false;
     if (s) s.notified = false;
-    if (explicit) return;
     const stopReason = answer.result?.stopReason as string | undefined;
     if (!answer.error && stopReason === "cancelled") return;
     const agentId = s?.agent ?? this.knownOwner.get(sessionId);
     const name = this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
     const error = answer.error?.message as string | undefined;
+    const said = preview(s?.answer ?? "");
     if (error) {
       this.notify({
         title: `${name} stopped`,
@@ -942,8 +947,9 @@ export class AgentHub {
       });
       return;
     }
-    const said = preview(s?.answer ?? "");
     if (stopReason && stopReason !== "end_turn") {
+      // An early stop is still a failure for the person waiting; an earlier
+      // notify_user doesn't cover it.
       this.notify({
         title: `${name} stopped early`,
         body: said || "Open the conversation to see how far it got.",
@@ -953,6 +959,7 @@ export class AgentHub {
       });
       return;
     }
+    if (explicit) return;
     this.notify({
       title: `${name} finished`,
       body: said || "Open the conversation to see what it said.",
@@ -971,6 +978,17 @@ export class AgentHub {
   private announceScheduled(params: TaskNews): void {
     for (const c of this.clients.values())
       c.device.send({ jsonrpc: "2.0", method: "_karm/scheduled", params });
+  }
+
+  /** Take down a system notification on devices, e.g. after its approval was answered. */
+  private clearNotification(notificationId?: string): void {
+    if (!notificationId) return;
+    for (const c of this.clients.values())
+      c.device.send({
+        jsonrpc: "2.0",
+        method: "_karm/notification_cleared",
+        params: { notificationId },
+      });
   }
 
   /** Tell every device a turn finished, so background tabs can show ready. */
@@ -1033,8 +1051,11 @@ export class AgentHub {
           params: { sessionId, agent: agentId, reason: "This conversation was deleted" },
         });
     }
-    for (const [key, perm] of this.permissions)
-      if (perm.sessionId === sessionId) this.permissions.delete(key);
+    for (const [key, perm] of this.permissions) {
+      if (perm.sessionId !== sessionId) continue;
+      this.permissions.delete(key);
+      this.clearNotification(perm.notificationId);
+    }
     this.notifications.removePermissions(sessionId);
     const run = this.ensure(agentId);
     const init = run ? await run.ready : null;
@@ -1250,6 +1271,7 @@ export class AgentHub {
       // doesn't get to cancel this one's question for everyone else.
       if (client.session !== p.sessionId) return;
       this.permissions.delete(p.key);
+      this.clearNotification(p.notificationId);
       if (![...this.permissions.values()].some((x) => x.sessionId === p.sessionId))
         this.notifications.removePermissions(p.sessionId);
       this.running
@@ -1481,13 +1503,13 @@ export class AgentHub {
       if (c.session === sessionId) this.showPermission(perm, c);
     const agentName = this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
     const what = typeof call?.title === "string" ? call.title.trim() : "";
-    this.notify({
+    perm.notificationId = this.notify({
       title: `${agentName} needs your approval`,
       body: what ? `Wants to run: ${what}` : "Open Karm to answer its question.",
       kind: "permission",
       sessionId,
       agent: agentId,
-    });
+    }).id;
     this.cards?.waiting(sessionId);
     this.announce();
   }

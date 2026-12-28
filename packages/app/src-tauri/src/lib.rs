@@ -81,7 +81,8 @@ pub fn run() {
       updates::update_apply,
       notifications::notification_permission,
       notifications::notification_request_permission,
-      notifications::notify_user
+      notifications::notify_user,
+      notifications::dismiss_notification
     ]);
   #[cfg(not(desktop))]
   let builder = builder.invoke_handler(tauri::generate_handler![home_node_info]);
@@ -93,6 +94,8 @@ pub fn run() {
         .build(),
     )
     .setup(|app| {
+      #[cfg(desktop)]
+      notifications::setup(app.handle());
       #[cfg(desktop)]
       if let Err(err) = start_home_node(app.handle()) {
         // The app is still useful without it; the setup screen will say so.

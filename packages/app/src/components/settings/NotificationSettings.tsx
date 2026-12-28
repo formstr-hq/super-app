@@ -6,8 +6,10 @@ import {
   readNotificationsEnabled,
   requestNotificationPermission,
   setNotificationsEnabled,
+  syncBackgroundWatching,
   type NotificationPermissionStatus,
 } from "../../karm/notifications";
+import { isPhoneApp } from "../../karm/platform";
 
 import { Row } from "./Row";
 
@@ -35,6 +37,7 @@ export function NotificationSettings() {
       if (next === "granted") {
         setNotificationsEnabled(true);
         setEnabled(true);
+        syncBackgroundWatching();
       }
     } finally {
       setBusy(false);
@@ -44,6 +47,7 @@ export function NotificationSettings() {
   const toggle = (on: boolean) => {
     setNotificationsEnabled(on);
     setEnabled(on);
+    syncBackgroundWatching();
     if (on && permission === "default") void ask();
   };
 
@@ -52,7 +56,9 @@ export function NotificationSettings() {
     : permission === "unsupported"
       ? "This device can't show system alerts; notifications still appear inside Karm."
       : permission === "granted"
-        ? "Agent updates and requests, on all your devices."
+        ? isPhoneApp()
+          ? "Agent updates and requests on this device, including in the background."
+          : "Agent updates and requests, on all your devices."
         : permission === "denied"
           ? "System alerts are blocked in this device's settings."
           : "Allow Karm to show agent updates on this device.";

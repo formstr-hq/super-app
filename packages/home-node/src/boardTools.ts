@@ -32,8 +32,8 @@ export interface AgentBoard {
 export interface AgentTools {
   /** Only present for conversations about a project. */
   board?: AgentBoard;
-  /** Send the person a notification on their devices. */
-  notify(input: { title: string; body?: string }): void;
+  /** Send the person a notification on their devices; says how many got it now. */
+  notify(input: { title: string; body?: string }): { devices: number };
 }
 
 const str = (description: string) => ({ type: "string", description });
@@ -226,11 +226,17 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null {
         reply({ result: { content: [{ type: "text", text }], isError } });
       try {
         if (msg.params?.name === NOTIFY_TOOL.name) {
-          tools.notify({
+          const sent = tools.notify({
             title: typeof args.title === "string" ? args.title : "",
             ...(typeof args.body === "string" ? { body: args.body } : {}),
           });
-          return say("Notification sent to the person's devices.");
+          if (sent.devices > 0)
+            return say(
+              `Notification sent to ${sent.devices} connected device${sent.devices === 1 ? "" : "s"}.`,
+            );
+          return say(
+            "No devices are connected right now; the notification will appear when one reconnects.",
+          );
         }
         const tool = tools.board ? TOOLS.find((t) => t.name === msg.params?.name) : undefined;
         if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });

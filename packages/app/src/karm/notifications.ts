@@ -9,9 +9,11 @@
  */
 import { registerPlugin } from "@capacitor/core";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import type { KarmNotification } from "../ai/acp/acpClient";
 
+import { savedHomeNode } from "./homeNodeLink";
 import { isDesktopApp, isPhoneApp } from "./platform";
 
 export type { KarmNotification };
@@ -25,13 +27,39 @@ const MAX_SEEN = 200;
 interface KarmNotificationsPlugin {
   getPermission(): Promise<{ granted?: boolean; state?: string }>;
   requestPermission(): Promise<{ granted?: boolean; state?: string }>;
-  notify(options: { title: string; body?: string; id?: string }): Promise<void>;
+  notify(options: {
+    title: string;
+    body?: string;
+    id?: number;
+    sessionId?: string;
+    agent?: string;
+  }): Promise<void>;
+  dismiss?(options: { id?: number }): Promise<void>;
+  setBackground?(options: { active: boolean }): Promise<{ active?: boolean }>;
+  addListener?(
+    eventName: "notificationTap",
+    listener: (data: { sessionId?: string; agent?: string }) => void,
+  ): Promise<{ remove(): Promise<void> }>;
 }
 
 let phonePlugin: KarmNotificationsPlugin | null = null;
 function phoneNotifications(): KarmNotificationsPlugin {
   phonePlugin ??= registerPlugin<KarmNotificationsPlugin>("KarmNotifications");
   return phonePlugin;
+}
+
+/** The same 32-bit id Android's String.hashCode() makes, for system notifications. */
+function notificationNumber(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (Math.imul(31, hash) + id.charCodeAt(i)) | 0;
+  return hash;
+}
+
+/** The browser API we can use here; Chrome on Android needs a service worker instead. */
+function webNotificationsSupported(): boolean {
+  if (typeof Notification === "undefined") return false;
+  if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)) return false;
+  return true;
 }
 
 function nativeStatus(result: { granted?: boolean; state?: string } | undefined) {
@@ -63,6 +91,37 @@ export function setNotificationsEnabled(on: boolean): void {
   }
 }
 
+let backgroundWatching = false;
+let backgroundRequest = 0;
+
+/** True while the phone app's foreground service keeps the connection open in the background. */
+export function backgroundWatchingActive(): boolean {
+  return backgroundWatching;
+}
+
+/** Start or stop the Android background connection to match this device's settings. */
+export async function setBackgroundWatching(active: boolean): Promise<void> {
+  const wanted = active && isPhoneApp();
+  const request = ++backgroundRequest;
+  if (!isPhoneApp()) {
+    backgroundWatching = false;
+    return;
+  }
+  backgroundWatching = wanted;
+  try {
+    const result = await phoneNotifications().setBackground?.({ active: wanted });
+    if (request === backgroundRequest && result && typeof result.active === "boolean")
+      backgroundWatching = result.active;
+  } catch {
+    if (request === backgroundRequest) backgroundWatching = false;
+  }
+}
+
+/** Keep the phone foreground service in step with the saved computer and notification switch. */
+export function syncBackgroundWatching(): void {
+  void setBackgroundWatching(!!savedHomeNode() && readNotificationsEnabled());
+}
+
 export async function notificationPermission(): Promise<NotificationPermissionStatus> {
   if (isPhoneApp()) {
     try {
@@ -78,7 +137,7 @@ export async function notificationPermission(): Promise<NotificationPermissionSt
       return "unsupported";
     }
   }
-  if (typeof Notification === "undefined") return "unsupported";
+  if (!webNotificationsSupported()) return "unsupported";
   return Notification.permission;
 }
 
@@ -97,11 +156,22 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
       return "denied";
     }
   }
-  if (typeof Notification === "undefined") return "unsupported";
+  if (!webNotificationsSupported()) return "unsupported";
   try {
     return await Notification.requestPermission();
   } catch {
     return "denied";
+  }
+}
+
+/** Browsers only ask from a tap; call this from one (e.g. pressing Send). */
+export function askForNotificationsOnGesture(): void {
+  if (isPhoneApp() || isDesktopApp() || !readNotificationsEnabled()) return;
+  if (!webNotificationsSupported() || Notification.permission !== "default") return;
+  try {
+    void Notification.requestPermission().catch(() => {});
+  } catch {
+    /* the Allow button in Settings still works */
   }
 }
 
@@ -186,22 +256,89 @@ function emitToast(notification: KarmNotification): void {
   for (const listener of toastListeners) listener(notification);
 }
 
-function openNotification(notification: KarmNotification): void {
+export function openNotification(notification: KarmNotification): void {
   for (const listener of openListeners) listener(notification);
+}
+
+/** Opens the conversation when a native system notification is tapped. */
+export async function watchNotificationTaps(
+  listener: (notification: Partial<KarmNotification>) => void,
+): Promise<() => void> {
+  const stops: Array<() => void> = [];
+  if (isPhoneApp()) {
+    try {
+      const handle = await phoneNotifications().addListener?.("notificationTap", (data) =>
+        listener({ sessionId: data.sessionId, agent: data.agent }),
+      );
+      if (handle) stops.push(() => void handle.remove());
+    } catch {
+      /* an older phone build cannot report taps */
+    }
+  }
+  if (isDesktopApp()) {
+    try {
+      const unlisten = await listen<{ sessionId?: string; agent?: string }>(
+        "karm:notification-clicked",
+        (event) => listener(event.payload ?? {}),
+      );
+      stops.push(unlisten);
+    } catch {
+      /* not in a Tauri window */
+    }
+  }
+  return () => {
+    for (const stop of stops) stop();
+  };
 }
 
 // ── showing them ───────────────────────────────────────────────────────────
 
+const activePopups = new Map<string, Notification>();
+
+/** Close a system notification again, e.g. an approval answered on another device. */
+export function dismissNotification(id: string): void {
+  if (!id) return;
+  if (isPhoneApp()) {
+    try {
+      void phoneNotifications().dismiss?.({ id: notificationNumber(id) });
+    } catch {
+      /* older phone build */
+    }
+    return;
+  }
+  if (isDesktopApp()) {
+    try {
+      void invoke("dismiss_notification", { id: notificationNumber(id) });
+    } catch {
+      /* older desktop build */
+    }
+    return;
+  }
+  try {
+    activePopups.get(id)?.close();
+  } catch {
+    /* already gone */
+  }
+  activePopups.delete(id);
+}
+
 async function showSystemNotification(notification: KarmNotification): Promise<void> {
   const title = notification.title.slice(0, 120);
   const body = (notification.body ?? "").slice(0, 1000);
+  const id = notificationNumber(notification.id);
 
   if (isPhoneApp()) {
     try {
       let permission = await notificationPermission();
       if (permission === "default") permission = await requestNotificationPermission();
       if (permission === "granted")
-        await phoneNotifications().notify({ title, body, id: notification.id });
+        await phoneNotifications().notify({
+          title,
+          body,
+          id,
+          ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
+          ...(notification.agent ? { agent: notification.agent } : {}),
+        });
     } catch {
       /* the in-app toast still showed */
     }
@@ -212,22 +349,31 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
     try {
       let permission = await notificationPermission();
       if (permission === "default") permission = await requestNotificationPermission();
-      if (permission === "granted") await invoke("notify_user", { title, body });
+      if (permission === "granted")
+        await invoke("notify_user", {
+          title,
+          body,
+          id,
+          ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
+          ...(notification.agent ? { agent: notification.agent } : {}),
+        });
     } catch {
       /* the in-app toast still showed */
     }
     return;
   }
 
-  if (typeof Notification === "undefined") return;
+  if (!webNotificationsSupported()) return;
   try {
     if (Notification.permission !== "granted") return;
     const popup = new Notification(title, { body, tag: notification.id });
+    activePopups.set(notification.id, popup);
     popup.onclick = () => {
       window.focus();
       openNotification(notification);
       popup.close();
     };
+    popup.onclose = () => activePopups.delete(notification.id);
   } catch {
     /* some browsers only allow notifications from a service worker */
   }
@@ -236,6 +382,10 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
 export interface DeliverOptions {
   /** The person is looking at this notification's conversation right now. */
   viewing?: boolean;
+  /** Another tab already sent the system notification for this one. */
+  allowSystem?: boolean;
+  /** For catch-up: show one toast if visible, else one system notification; never both. */
+  hideSystemWhenVisible?: boolean;
 }
 
 /** Show one notification as a toast and/or system notification, as suits this device. */
@@ -249,5 +399,7 @@ export async function deliverNotification(
 
   const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
   if (visible) emitToast(notification);
-  if (!visible || !viewing) await showSystemNotification(notification);
+  const systemAllowed = opts.allowSystem !== false;
+  const showSystem = systemAllowed && (!visible || (!viewing && !opts.hideSystemWhenVisible));
+  if (showSystem) await showSystemNotification(notification);
 }

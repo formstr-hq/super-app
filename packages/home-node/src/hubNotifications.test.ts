@@ -193,6 +193,48 @@ describe("notifications", () => {
     }
   });
 
+  it("still tells devices when a turn fails or stops early after notify_user", async () => {
+    const t = await setup();
+    const { sessionId, token } = await t.newConversation();
+    const failed = await t.prompt(sessionId, "fail after notifying");
+    t.hub.mcp(token, call("notify_user", { title: "Almost done" }));
+    t.fake.say({
+      jsonrpc: "2.0",
+      id: failed,
+      result: undefined,
+      error: { code: 1, message: "ran out of credit" },
+    });
+    await tick();
+    expect(t.notifications(t.phone)).toMatchObject([
+      { title: "Almost done", kind: "agent" },
+      { title: "Claude stopped", body: "ran out of credit", kind: "turn_done" },
+    ]);
+
+    const stopped = await t.prompt(sessionId, "stop early after notifying");
+    t.hub.mcp(token, call("notify_user", { title: "Halfway there" }));
+    t.fake.say({
+      jsonrpc: "2.0",
+      id: stopped,
+      result: { stopReason: "max_tokens" },
+    });
+    await tick();
+    expect(t.notifications(t.phone).slice(-2)).toMatchObject([
+      { title: "Halfway there", kind: "agent" },
+      { title: "Claude stopped early", kind: "turn_done" },
+    ]);
+  });
+
+  it("tells the agent when no device was connected", async () => {
+    const t = await setup();
+    const { token } = await t.newConversation();
+    t.p.detach();
+    t.l.detach();
+    const answer = t.hub.mcp(token, call("notify_user", { title: "Nobody home" })) as {
+      result: { content: [{ text: string }] };
+    };
+    expect(answer.result.content[0].text).toMatch(/no devices are connected/i);
+  });
+
   it("notifies about a permission question and clears it once answered", async () => {
     const t = await setup();
     const { sessionId } = await t.newConversation();
@@ -207,14 +249,13 @@ describe("notifications", () => {
       },
     });
     await tick();
-    expect(t.notifications(t.phone)).toMatchObject([
-      {
-        title: "Claude needs your approval",
-        body: "Wants to run: Run pnpm test",
-        kind: "permission",
-        sessionId,
-      },
-    ]);
+    const askedNotification = t.notifications(t.phone)[0] as { id: string };
+    expect(askedNotification).toMatchObject({
+      title: "Claude needs your approval",
+      body: "Wants to run: Run pnpm test",
+      kind: "permission",
+      sessionId,
+    });
     const asked = t.phone.inbox.find((m) => m.method === "session/request_permission")!;
     t.p.receive({
       jsonrpc: "2.0",
@@ -224,6 +265,12 @@ describe("notifications", () => {
     expect(t.store.list()).toEqual([]);
     expect(t.fake.got.find((m) => m.id === 88)?.result).toMatchObject({
       outcome: { outcome: "selected", optionId: "once" },
+    });
+    expect(t.phone.inbox.find((m) => m.method === "_karm/notification_cleared")?.params).toEqual({
+      notificationId: askedNotification.id,
+    });
+    expect(t.laptop.inbox.find((m) => m.method === "_karm/notification_cleared")?.params).toEqual({
+      notificationId: askedNotification.id,
     });
   });
 

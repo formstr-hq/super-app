@@ -95,4 +95,38 @@ describe("showing notifications", () => {
     expect(toasts).toEqual(["Needs you", "Background done"]);
     expect(shown).toEqual([{ title: "Background done", body: "All tests pass" }]);
   });
+
+  it("lets a visible tab toast a notification another tab already claimed for the system", async () => {
+    const toasts: string[] = [];
+    const stop = subscribeNotificationToasts((n) => toasts.push(n.title));
+    await deliverNotification(
+      notification({ kind: "agent", id: "n5", title: "From another tab" }),
+      {
+        viewing: false,
+        allowSystem: false,
+      },
+    );
+    expect(toasts).toEqual(["From another tab"]);
+    expect(shown).toEqual([]);
+    stop();
+  });
+
+  it("shows catch-up as one toast when visible, or one system note when hidden", async () => {
+    const toasts: string[] = [];
+    const stop = subscribeNotificationToasts((n) => toasts.push(n.title));
+    await deliverNotification(
+      notification({ id: "sum", title: "20 updates while you were away", kind: "catch_up" }),
+      { viewing: false, hideSystemWhenVisible: true },
+    );
+    expect(toasts).toEqual(["20 updates while you were away"]);
+    expect(shown).toEqual([]);
+
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await deliverNotification(
+      notification({ id: "sum2", title: "5 updates while you were away", kind: "catch_up" }),
+      { viewing: false, hideSystemWhenVisible: true },
+    );
+    expect(shown).toEqual([{ title: "5 updates while you were away", body: "All tests pass" }]);
+    stop();
+  });
 });

@@ -142,6 +142,8 @@ export interface AcpEvents {
   onTurnDone?(info: TurnDoneInfo): void;
   /** The person was notified (explicitly by an agent, or when one needs them). */
   onNotification?(notification: KarmNotification): void;
+  /** A system notification is no longer relevant (e.g. an approval was answered). */
+  onNotificationCleared?(notificationId: string): void;
   /** A conversation's agent stopped, or the conversation was deleted. */
   onSessionEnded?(sessionId: string, reason: string): void;
   /** The projects on the home node changed. */
@@ -217,6 +219,10 @@ export class AcpClient {
         "_karm/notification": (params) => {
           const notification = notificationOf(params);
           if (notification) this.events.onNotification?.(notification);
+        },
+        "_karm/notification_cleared": (params) => {
+          if (typeof params.notificationId === "string" && params.notificationId)
+            this.events.onNotificationCleared?.(params.notificationId);
         },
         "_karm/board": (params) =>
           this.events.onBoard?.(

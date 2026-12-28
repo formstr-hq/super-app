@@ -1,25 +1,27 @@
-import { Box, Button, Typography } from "@mui/material";
-import { useSnackbar } from "notistack";
-import { useEffect } from "react";
+import { Box, Button, IconButton, Typography } from "@mui/material";
+import { X } from "lucide-react";
+import { SnackbarProvider, useSnackbar } from "notistack";
+import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAgentStore } from "./agentStore";
 import {
   subscribeNotificationToasts,
   subscribeOpenNotification,
+  watchNotificationTaps,
   type KarmNotification,
 } from "./notifications";
 
-/**
- * Shows the agent's notifications as toasts anywhere in the app, and opens
- * their conversation when a system notification (or "Open") is chosen.
- */
-export function NotificationToasts() {
-  const { enqueueSnackbar } = useSnackbar();
+const TOAST_MS = 6000;
+
+function NotificationListener() {
+  const { enqueueSnackbar, closeSnackbar } = useSnackbar();
   const navigate = useNavigate();
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   useEffect(() => {
-    const open = (n: KarmNotification) => {
+    const pendingTimers = timers.current;
+    const open = (n: Partial<KarmNotification>) => {
       navigate("/agent");
       const agent = useAgentStore.getState();
       if (n.sessionId && (agent.status === "ready" || agent.status === "working")) {
@@ -28,6 +30,14 @@ export function NotificationToasts() {
     };
 
     const stopToasts = subscribeNotificationToasts((n) => {
+      const key = `karm-${n.id}-${Date.now()}`;
+      const close = () => {
+        const timer = pendingTimers.get(key);
+        if (timer) clearTimeout(timer);
+        pendingTimers.delete(key);
+        closeSnackbar(key);
+      };
+      pendingTimers.set(key, setTimeout(close, TOAST_MS));
       enqueueSnackbar(
         <Box sx={{ minWidth: 0 }}>
           <Typography sx={{ fontWeight: 600, fontSize: 14 }}>{n.title}</Typography>
@@ -38,22 +48,63 @@ export function NotificationToasts() {
           )}
         </Box>,
         {
+          key,
           variant: "info",
-          autoHideDuration: 6000,
+          // We keep the timer ourselves so resting the mouse on it doesn't keep it open.
+          autoHideDuration: null,
           action: (
-            <Button size="small" color="inherit" onClick={() => open(n)}>
-              Open
-            </Button>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.25 }}>
+              <Button
+                size="small"
+                color="inherit"
+                onClick={() => {
+                  close();
+                  open(n);
+                }}
+              >
+                Open
+              </Button>
+              <IconButton
+                size="small"
+                color="inherit"
+                aria-label="Close notification"
+                onClick={close}
+              >
+                <X size={15} />
+              </IconButton>
+            </Box>
           ),
         },
       );
     });
     const stopOpen = subscribeOpenNotification(open);
+    let stopTaps = () => {};
+    let active = true;
+    void watchNotificationTaps(open).then((stop) => {
+      if (active) stopTaps = stop;
+      else stop();
+    });
     return () => {
+      active = false;
       stopToasts();
       stopOpen();
+      stopTaps();
+      for (const timer of pendingTimers.values()) clearTimeout(timer);
+      pendingTimers.clear();
     };
-  }, [enqueueSnackbar, navigate]);
+  }, [enqueueSnackbar, closeSnackbar, navigate]);
 
   return null;
+}
+
+/**
+ * Shows the agent's notifications as toasts at the top anywhere in the app,
+ * and opens their conversation when a system notification or "Open" is chosen.
+ */
+export function NotificationToasts() {
+  return (
+    <SnackbarProvider maxSnack={3} anchorOrigin={{ vertical: "top", horizontal: "right" }}>
+      <NotificationListener />
+    </SnackbarProvider>
+  );
 }
