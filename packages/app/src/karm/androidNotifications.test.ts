@@ -24,5 +24,7 @@ describe("Android notifications", () => {
     expect(service).toContain("startForeground(");
     expect(service).toContain("PARTIAL_WAKE_LOCK");
     expect(service).toContain("START_NOT_STICKY");
+    expect(plugin).toContain("areNotificationsEnabled()");
+    expect(plugin).toContain("firstTime(tap)");
   });
 });

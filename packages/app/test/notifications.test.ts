@@ -49,23 +49,33 @@ describe("agent notifications", () => {
     // A waiting approval isn't hidden behind the updates summary.
     state().disconnect({ keepSession: true });
     await until(() => computer.hub!.live().length === 0, 5000);
-    computer.hub!.notify({
-      title: "Stand-in needs your approval",
-      body: "Wants to run: npm publish",
-      kind: "permission",
-      sessionId: "s1",
-    });
+    const approvals = ["npm test", "npm publish"].map((what) =>
+      computer.hub!.notify({
+        title: "Stand-in needs your approval",
+        body: `Wants to run: ${what}`,
+        kind: "permission",
+        sessionId: "s1",
+      }),
+    );
     for (let i = 1; i <= 5; i++)
       computer.hub!.notify({ title: `Update ${i} of 5`, kind: "agent", sessionId: "s1" });
-    const waiting: Array<{ title: string; body?: string; sessionId?: string }> = [];
+    const waiting: Array<{ id: string; title: string; body?: string; sessionId?: string }> = [];
     const stopWaiting = notices.subscribeNotificationToasts((n) =>
-      waiting.push({ title: n.title, body: n.body, sessionId: n.sessionId }),
+      waiting.push({ id: n.id, title: n.title, body: n.body, sessionId: n.sessionId }),
     );
     void state().connect();
     await ready();
-    await until(() => waiting.length > 0, 5000);
+    await until(() => waiting.length > 1, 5000);
+    // Each keeps its own id, so it's taken down when answered on another device.
     expect(waiting).toEqual([
       {
+        id: approvals[0].id,
+        title: "Stand-in needs your approval",
+        body: "Wants to run: npm test",
+        sessionId: "s1",
+      },
+      {
+        id: approvals[1].id,
         title: "Stand-in needs your approval",
         body: "Wants to run: npm publish · 5 more updates while you were away",
         sessionId: "s1",

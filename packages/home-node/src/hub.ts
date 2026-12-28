@@ -1272,6 +1272,7 @@ export class AgentHub {
       if (client.session !== p.sessionId) return;
       this.permissions.delete(p.key);
       this.clearNotification(p.notificationId);
+      if (p.notificationId) this.notifications.remove(p.notificationId);
       if (![...this.permissions.values()].some((x) => x.sessionId === p.sessionId))
         this.notifications.removePermissions(p.sessionId);
       this.running

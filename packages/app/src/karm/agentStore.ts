@@ -564,20 +564,19 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }
       const approvals = missed.filter((n) => n.kind === "permission");
       if (approvals.length) {
-        const latest = approvals[approvals.length - 1];
-        const others = missed.length - 1;
-        const parts = [
-          approvals.length > 1 ? latest.title : "",
-          latest.body ?? (approvals.length > 1 ? "" : latest.title),
-          others ? `${others} more update${others === 1 ? "" : "s"} while you were away` : "",
-        ].filter(Boolean);
-        const waiting: KarmNotification = {
-          ...latest,
-          id: `catch-up:${latest.id}:${missed.length}`,
-          title: approvals.length > 1 ? `${approvals.length} approvals waiting` : latest.title,
-          ...(parts.length ? { body: parts.join(" · ") } : {}),
-        };
-        void deliverNotification(waiting, { viewing: false, hideSystemWhenVisible: true });
+        // Each approval keeps its own id, so answering it elsewhere takes it down.
+        const others = missed.length - approvals.length;
+        const more = others
+          ? `${others} more update${others === 1 ? "" : "s"} while you were away`
+          : "";
+        approvals.forEach((n, i) => {
+          const last = i === approvals.length - 1;
+          const body = [n.body, last ? more : ""].filter(Boolean).join(" · ");
+          void deliverNotification(
+            { ...n, ...(body ? { body } : {}) },
+            { viewing: false, hideSystemWhenVisible: true },
+          );
+        });
         return;
       }
       const latest = missed[missed.length - 1];

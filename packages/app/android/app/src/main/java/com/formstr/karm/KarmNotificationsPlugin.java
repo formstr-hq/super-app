@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -18,6 +19,10 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
 
 /**
  * System notifications for agent updates, and the switch for the foreground
@@ -36,18 +41,24 @@ public class KarmNotificationsPlugin extends Plugin {
     private static final String CHANNEL_NAME = "Agent updates";
     private static final String EXTRA_SESSION = "karm_notification_session";
     private static final String EXTRA_AGENT = "karm_notification_agent";
+    private static final String EXTRA_TAP = "karm_notification_tap";
+    private static final String PREFS = "karm_notifications";
+    private static final String HANDLED_TAPS = "handled_taps";
+    private static final int MAX_HANDLED_TAPS = 50;
 
     @Override
     public void load() {
         Intent intent = getActivity() == null ? null : getActivity().getIntent();
-        handleTapIntent(intent, true);
+        handleTapIntent(intent);
     }
 
     private JSObject status() {
         JSObject result = new JSObject();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            result.put("granted", true);
-            result.put("state", "granted");
+            // No permission to ask for here, but the person can still block Karm in Android's settings.
+            boolean allowed = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+            result.put("granted", allowed);
+            result.put("state", allowed ? "granted" : "denied");
             return result;
         }
         PermissionState state = getPermissionState("notifications");
@@ -110,6 +121,7 @@ public class KarmNotificationsPlugin extends Plugin {
         launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (sessionId != null && !sessionId.isEmpty()) launch.putExtra(EXTRA_SESSION, sessionId);
         if (agent != null && !agent.isEmpty()) launch.putExtra(EXTRA_AGENT, agent);
+        launch.putExtra(EXTRA_TAP, UUID.randomUUID().toString());
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pending = PendingIntent.getActivity(context, notificationId, launch, flags);
@@ -159,19 +171,38 @@ public class KarmNotificationsPlugin extends Plugin {
 
     @Override
     protected void handleOnNewIntent(Intent intent) {
-        handleTapIntent(intent, false);
+        handleTapIntent(intent);
     }
 
-    private void handleTapIntent(Intent intent, boolean retained) {
+    /**
+     * After killing Karm, Android starts it again with the intent that first
+     * opened it, so an old tap comes back. Remember the ones already handled.
+     */
+    private boolean firstTime(String tap) {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String saved = prefs.getString(HANDLED_TAPS, "");
+        List<String> taps = new ArrayList<>(Arrays.asList(saved.split(",")));
+        if (taps.contains(tap)) return false;
+        taps.add(tap);
+        if (taps.size() > MAX_HANDLED_TAPS) taps = taps.subList(taps.size() - MAX_HANDLED_TAPS, taps.size());
+        prefs.edit().putString(HANDLED_TAPS, String.join(",", taps)).apply();
+        return true;
+    }
+
+    private void handleTapIntent(Intent intent) {
         if (intent == null) return;
         String sessionId = intent.getStringExtra(EXTRA_SESSION);
         if (sessionId == null || sessionId.isEmpty()) return;
         String agent = intent.getStringExtra(EXTRA_AGENT);
+        String tap = intent.getStringExtra(EXTRA_TAP);
         intent.removeExtra(EXTRA_SESSION);
         intent.removeExtra(EXTRA_AGENT);
+        intent.removeExtra(EXTRA_TAP);
+        if (tap != null && !firstTime(tap)) return;
         JSObject data = new JSObject();
         data.put("sessionId", sessionId);
         if (agent != null && !agent.isEmpty()) data.put("agent", agent);
-        notifyListeners("notificationTap", data, retained);
+        // Kept until the page listens: Android may deliver a tap while Karm is still starting.
+        notifyListeners("notificationTap", data, true);
     }
 }

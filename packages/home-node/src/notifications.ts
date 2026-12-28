@@ -106,6 +106,14 @@ export class NotificationStore {
     return { ...notification };
   }
 
+  /** One approval was answered, while its conversation may still wait on others. */
+  remove(id: string): void {
+    const next = this.items.filter((n) => n.id !== id);
+    if (next.length === this.items.length) return;
+    this.items = next;
+    this.persist();
+  }
+
   /** A permission question was answered or cancelled: don't show it as still waiting. */
   removePermissions(sessionId: string): void {
     const next = this.items.filter((n) => !(n.kind === "permission" && n.sessionId === sessionId));

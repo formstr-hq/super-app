@@ -58,6 +58,14 @@ describe("NotificationStore", () => {
     expect(store.list().at(-1)?.title).toBe("Again");
   });
 
+  it("removes one answered approval and keeps the others in its conversation", () => {
+    const store = new NotificationStore();
+    const first = store.add({ title: "First", kind: "permission", sessionId: "s1" });
+    store.add({ title: "Second", kind: "permission", sessionId: "s1" });
+    store.remove(first.id);
+    expect(store.list().map((n) => n.title)).toEqual(["Second"]);
+  });
+
   it("removes permission questions that were answered or cancelled", () => {
     const store = new NotificationStore();
     store.add({ title: "Needs approval", kind: "permission", sessionId: "s1" });
