@@ -44,7 +44,8 @@ import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import type { Project, ProjectStore } from "./projects.js";
-import { ScheduledTasks } from "./scheduled.js";
+import { ScheduledTasks, type TaskNews } from "./scheduled.js";
+import { allowedUnasked } from "./taskAccess.js";
 import type { TeamBoards } from "./teamBoards.js";
 
 export type RpcId = string | number;
@@ -213,6 +214,9 @@ export interface HubOptions {
   log?: (line: string) => void;
 }
 
+/** This computer's time zone, e.g. "Europe/Berlin": scheduled tasks go by it. */
+const ZONE = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 const INITIALIZE = {
   protocolVersion: 1,
   // No fs/terminal: agents use their own tools on this computer.
@@ -273,7 +277,8 @@ export class AgentHub {
             if (!opts.projects) throw new Error("Projects aren't available on this computer.");
             return opts.projects.find(id);
           },
-          changed: () => this.announceScheduled(),
+          discard: (sessionId) => this.discard(sessionId),
+          changed: (news) => this.announceScheduled(news),
         },
         opts.scheduledFile,
       );
@@ -331,6 +336,8 @@ export class AgentHub {
 
   /** Stop every agent (the node is shutting down). */
   stop(): void {
+    // Before their agents close, which would look like they failed.
+    this.scheduled?.stop();
     this.team?.stop();
     for (const r of this.running.values()) r.link.stop();
   }
@@ -416,12 +423,11 @@ export class AgentHub {
       this.sessions.delete(sid);
       if (s.busy) this.turnEnded(sid, { error: { message: `${name} closed` } });
       for (const c of this.clients.values())
-        if (c.session === sid)
-          c.device.send({
-            jsonrpc: "2.0",
-            method: "_karm/session_ended",
-            params: { sessionId: sid, agent: agentId, reason: `${name} stopped` },
-          });
+        c.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/session_ended",
+          params: { sessionId: sid, agent: agentId, reason: `${name} stopped` },
+        });
     }
     this.announce();
   }
@@ -504,12 +510,12 @@ export class AgentHub {
         this.scheduled?.request(method, msg.params ?? {}) ??
         Promise.reject(new Error("The scheduled tasks on this computer can't be read."))
       ).then(
-        // With which runs wait for an answer: a device only here for this hasn't heard.
         (tasks) =>
           client.device.send({
             jsonrpc: "2.0",
             id: msg.id,
-            result: { tasks, live: this.live() },
+            // With which runs wait for an answer: a device only here for this hasn't heard.
+            result: tasks ? { tasks, live: this.live(), zone: ZONE() } : {},
           }),
         (e: Error) =>
           client.device.send({
@@ -839,14 +845,17 @@ export class AgentHub {
     const s = this.sessions.get(sessionId);
     if (!s) return; // its agent stopped; agentGone has dealt with it
     // A message sent mid-turn overlaps the first: busy until the last one is done.
+    const wasBusy = s.busy;
     s.prompts = Math.max(0, s.prompts - 1);
     s.busy = s.prompts > 0;
-    if (!s.busy)
+    if (!s.busy) {
       this.turnEnded(sessionId, {
         error: answer.error,
         stopReason: answer.result?.stopReason,
         answer: s.answer,
       });
+      if (wasBusy) this.announceTurnDone(sessionId, answer);
+    }
     this.announce();
   }
 
@@ -855,11 +864,22 @@ export class AgentHub {
     this.scheduled?.turnEnded(sessionId, end);
   }
 
-  /** Tell every device the scheduled tasks or their runs changed. */
-  private announceScheduled(): void {
-    const tasks = this.scheduled?.list();
+  /** Tell every device what changed about the scheduled tasks. */
+  private announceScheduled(params: TaskNews): void {
     for (const c of this.clients.values())
-      c.device.send({ jsonrpc: "2.0", method: "_karm/scheduled", params: { tasks } });
+      c.device.send({ jsonrpc: "2.0", method: "_karm/scheduled", params });
+  }
+
+  /** Tell every device a turn finished, so background tabs can show ready. */
+  private announceTurnDone(sessionId: string, answer: RpcMessage): void {
+    const error = answer.error ? { code: answer.error.code, message: answer.error.message } : null;
+    const params = {
+      sessionId,
+      stopReason: answer.result?.stopReason ?? null,
+      error,
+    };
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/turn_done", params });
   }
 
   /** Tell every device a board changed; those showing it fetch it again. */
@@ -887,7 +907,7 @@ export class AgentHub {
    * working; anyone viewing it is told it ended.
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private async deleteSession(client: Client, params: any): Promise<void> {
+  private async deleteSession(client: Client | null, params: any): Promise<void> {
     const sessionId = String(params?.sessionId ?? "");
     if (!sessionId) throw new Error("which conversation?");
     const agentId =
@@ -899,17 +919,17 @@ export class AgentHub {
     const live = this.sessions.get(sessionId);
     if (live?.busy) throw new Error("It's working right now. Stop it first.");
 
-    // Tell anyone viewing it, then close it in the agent.
-    for (const c of this.clients.values())
-      if (c.session === sessionId) {
-        c.session = null;
-        if (c !== client)
-          c.device.send({
-            jsonrpc: "2.0",
-            method: "_karm/session_ended",
-            params: { sessionId, agent: agentId, reason: "This conversation was deleted" },
-          });
-      }
+    // Tell every other device, then close it in the agent. Even a device
+    // looking at another tab may have this conversation open in its tab strip.
+    for (const c of this.clients.values()) {
+      if (c.session === sessionId) c.session = null;
+      if (c !== client)
+        c.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/session_ended",
+          params: { sessionId, agent: agentId, reason: "This conversation was deleted" },
+        });
+    }
     for (const [key, perm] of this.permissions)
       if (perm.sessionId === sessionId) this.permissions.delete(key);
     const run = this.ensure(agentId);
@@ -927,6 +947,20 @@ export class AgentHub {
     } else if (!(await this.opts.deleteTranscript?.(agentId, sessionId))) {
       throw new Error(`${this.spec(agentId)?.name ?? "This agent"} can't delete conversations`);
     }
+    this.forget(sessionId);
+  }
+
+  /** A conversation nobody asked for any more, e.g. its agent took too long to start. */
+  private async discard(sessionId: string): Promise<void> {
+    try {
+      await this.deleteSession(null, { sessionId });
+    } catch {
+      // Its agent keeps no trace of a conversation that said nothing, or can't delete.
+      this.forget(sessionId);
+    }
+  }
+
+  private forget(sessionId: string): void {
     this.knownOwner.delete(sessionId);
     const token = this.tokens.get(sessionId);
     if (token) this.grants.delete(token);
@@ -1298,11 +1332,12 @@ export class AgentHub {
   private askPermission(agentId: string, msg: RpcMessage): void {
     const sessionId = String(msg.params?.sessionId ?? "");
     // The tools we gave it ourselves don't need a question each time: the board,
-    // and publishing and reading pages.
+    // and publishing and reading pages. Nor does what a scheduled task may do.
     const call = msg.params?.toolCall;
     if (
       (this.tokens.has(sessionId) && isBoardTool(call)) ||
-      (this.withPages.has(sessionId) && isAllowedPagesTool(call))
+      (this.withPages.has(sessionId) && isAllowedPagesTool(call)) ||
+      this.taskMay(sessionId, call)
     ) {
       const allow = (msg.params.options as Array<{ kind: string; optionId: string }>)?.find(
         (o) => o.kind === "allow_once",
@@ -1329,6 +1364,12 @@ export class AgentHub {
       if (c.session === sessionId) this.showPermission(perm, c);
     this.cards?.waiting(sessionId);
     this.announce();
+  }
+
+  private taskMay(sessionId: string, call: Parameters<typeof allowedUnasked>[2]): boolean {
+    const may = this.scheduled?.mayIn(sessionId);
+    const folder = this.sessions.get(sessionId)?.cwd;
+    return !!may && !!folder && allowedUnasked(may, folder, call);
   }
 
   private showPermission(perm: Permission, client: Client): void {

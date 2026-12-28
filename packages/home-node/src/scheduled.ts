@@ -15,6 +15,7 @@ import { Cron } from "croner";
 
 import type { Said, Started, TurnEnd } from "./cardWork.js";
 import type { Project } from "./projects.js";
+import { MAY, type May } from "./taskAccess.js";
 
 export interface Run {
   id: string;
@@ -41,6 +42,8 @@ export interface Task {
   agent?: string;
   model?: string;
   projectId?: string;
+  /** What it may do without asking. Asks about everything if not given. */
+  may?: May;
   on: boolean;
   /** Not there while it's off. */
   nextAt?: string;
@@ -48,6 +51,18 @@ export interface Task {
   runs: Run[];
   createdAt: string;
 }
+
+/**
+ * What changed, for devices that have the list. Only that: a device may be a
+ * phone on relays, and tasks are long.
+ */
+export type TaskNews =
+  /** Made or changed; its runs are as they were. */
+  | { task: Omit<Task, "runs"> }
+  | { next: { id: string; nextAt: string } }
+  /** Started or changed. */
+  | { run: Run; of: string }
+  | { removed: string };
 
 /** What scheduled tasks need from the hub. */
 export interface TaskTalk {
@@ -59,7 +74,9 @@ export interface TaskTalk {
   ): Promise<Started & { cwd: string }>;
   say(sessionId: string, blocks: Said[]): void;
   project(id: string): Project;
-  changed(): void;
+  /** Get rid of a conversation that was started for nothing. */
+  discard(sessionId: string): Promise<void>;
+  changed(news: TaskNews): void;
 }
 
 type Params = Record<string, unknown>;
@@ -92,6 +109,7 @@ export function nextRun(cron: string, from: Date): Date {
 export class ScheduledTasks {
   private tasks: Task[] = [];
   private checking = false;
+  private closed = false;
 
   constructor(
     private readonly talk: TaskTalk,
@@ -104,9 +122,7 @@ export class ScheduledTasks {
     const { tasks = [] } = JSON.parse(readFileSync(file, "utf8")) as { tasks?: Task[] };
     this.tasks = tasks.map((t) => ({
       ...t,
-      runs: t.runs.map((r) =>
-        r.state === "working" ? { ...r, state: "stopped", problem: "Karm was closed." } : r,
-      ),
+      runs: t.runs.map((r) => (r.state === "working" ? { ...r, ...CLOSED } : r)),
     }));
   }
 
@@ -114,16 +130,19 @@ export class ScheduledTasks {
     return this.tasks;
   }
 
-  /** `_karm/scheduled/*`, from a device. */
-  async request(method: string, params: Params): Promise<Task[]> {
+  /** `_karm/scheduled/*`, from a device. Only `list` answers with them; changes are announced. */
+  async request(method: string, params: Params): Promise<Task[] | undefined> {
     switch (method) {
       case "_karm/scheduled/list":
-        break;
+        return this.tasks;
       case "_karm/scheduled/save":
         this.save((params.task ?? {}) as Params);
         break;
       case "_karm/scheduled/delete":
-        this.write(this.tasks.filter((t) => t.id !== params.id));
+        this.write(
+          this.tasks.filter((t) => t.id !== params.id),
+          { removed: String(params.id) },
+        );
         break;
       case "_karm/scheduled/run": {
         const task = this.find(params.id);
@@ -134,7 +153,20 @@ export class ScheduledTasks {
       default:
         throw new Error("This computer's Karm doesn't know how to do that. Update it there.");
     }
-    return this.tasks;
+    return undefined;
+  }
+
+  /** Karm is closing: runs end here, and nothing new starts. */
+  stop(): void {
+    this.closed = true;
+    for (const r of this.runs()) if (r.state === "working") this.patchRun(r.id, CLOSED);
+  }
+
+  /** What the run in a conversation may do without asking, while it works. */
+  mayIn(sessionId: string): May | undefined {
+    return this.tasks.find((t) =>
+      t.runs.some((r) => r.sessionId === sessionId && r.state === "working"),
+    )?.may;
   }
 
   /**
@@ -142,16 +174,20 @@ export class ScheduledTasks {
    * made up for once, however many there were.
    */
   async runDue(now = new Date()): Promise<void> {
-    if (this.checking) return;
+    if (this.checking || this.closed) return;
     this.checking = true;
     try {
       const due = this.tasks.filter((t) => t.nextAt && Date.parse(t.nextAt) <= now.getTime());
       for (const { id } of due) {
         const task = this.tasks.find((t) => t.id === id);
         // Turned off or deleted while another one was starting.
-        if (!task?.nextAt) continue;
+        if (!task?.nextAt || this.closed) continue;
         // First, so whatever goes wrong isn't tried again until the next time.
-        this.patch(id, { nextAt: nextRun(task.cron, now).toISOString() });
+        const nextAt = nextRun(task.cron, now).toISOString();
+        this.write(
+          this.tasks.map((t) => (t === task ? { ...t, nextAt } : t)),
+          { next: { id, nextAt } },
+        );
         const busy = working(task);
         if (busy) this.patchRun(busy.id, { skipped: now.toISOString() });
         else await this.run(id);
@@ -210,6 +246,7 @@ export class ScheduledTasks {
       agent: optional("agent"),
       model: optional("model"),
       projectId: optional("projectId"),
+      may: input.may === undefined ? existing?.may : mayOf(input.may),
       on,
       nextAt: on ? (same ? existing.nextAt : next) : undefined,
       runs: existing?.runs ?? [],
@@ -218,8 +255,10 @@ export class ScheduledTasks {
     if (!task.name) throw new Error("Give the task a name.");
     if (!task.instructions) throw new Error("Write what the agent should do.");
     if (input.projectId && task.projectId) this.talk.project(task.projectId);
+    const { runs: _same, ...rest } = task;
     this.write(
       existing ? this.tasks.map((t) => (t === existing ? task : t)) : [...this.tasks, task],
+      { task: rest },
     );
   }
 
@@ -227,29 +266,46 @@ export class ScheduledTasks {
   private async run(id: string): Promise<void> {
     const task = this.find(id);
     const run: Run = { id: randomUUID(), at: new Date().toISOString(), state: "working" };
-    this.patch(id, { runs: [run, ...task.runs].slice(0, MAX_RUNS) });
+    this.write(
+      this.tasks.map((t) => (t === task ? { ...t, runs: [run, ...t.runs].slice(0, MAX_RUNS) } : t)),
+      { run, of: id },
+    );
+    const still = () => this.runs().some((r) => r.id === run.id && r.state === "working");
     try {
       const project = task.projectId ? this.talk.project(task.projectId) : undefined;
       const { sessionId, agent, cwd } = await this.inTime(
         this.talk.start(task.agent, project?.folder, project?.id, task.model),
       );
-      // Deleted while the agent was starting.
-      if (!this.tasks.some((t) => t.id === id)) return;
+      // Deleted, or Karm closing, while the agent was starting.
+      if (!still()) return this.drop(sessionId);
       this.patchRun(run.id, { sessionId, agent, cwd });
       this.talk.say(sessionId, [
         { type: "text", text: task.instructions },
         { type: "text", text: briefing(task, project) },
       ]);
     } catch (e) {
-      this.patchRun(run.id, { state: "failed", problem: (e as Error).message.slice(0, 1000) });
+      if (still())
+        this.patchRun(run.id, { state: "failed", problem: (e as Error).message.slice(0, 1000) });
     }
   }
 
+  /** Its agent isn't started again for this while Karm is closing. */
+  private drop(sessionId: string): void {
+    if (!this.closed) void this.talk.discard(sessionId);
+  }
+
   /** An agent that hangs while starting mustn't hold up the other tasks. */
-  private inTime<T>(starting: Promise<T>): Promise<T> {
+  private inTime<T extends Started>(starting: Promise<T>): Promise<T> {
     let timer: NodeJS.Timeout;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("The agent didn't start.")), this.startLimitMs);
+      timer = setTimeout(() => {
+        reject(new Error("The agent took too long to start."));
+        // It may yet, for nobody.
+        starting.then(
+          (s) => this.drop(s.sessionId),
+          () => {},
+        );
+      }, this.startLimitMs);
     });
     return Promise.race([starting, late]).finally(() => clearTimeout(timer));
   }
@@ -264,21 +320,19 @@ export class ScheduledTasks {
     return this.tasks.flatMap((t) => t.runs);
   }
 
-  private patch(id: string, change: Partial<Task>): void {
-    this.write(this.tasks.map((t) => (t.id === id ? { ...t, ...change } : t)));
-  }
-
   private patchRun(id: string, change: Partial<Run>): void {
+    const task = this.tasks.find((t) => t.runs.some((r) => r.id === id));
+    const before = task?.runs.find((r) => r.id === id);
+    if (!task || !before) return;
+    const run = { ...before, ...change };
+    const runs = task.runs.map((r) => (r === before ? run : r));
     this.write(
-      this.tasks.map((t) =>
-        t.runs.some((r) => r.id === id)
-          ? { ...t, runs: t.runs.map((r) => (r.id === id ? { ...r, ...change } : r)) }
-          : t,
-      ),
+      this.tasks.map((t) => (t === task ? { ...t, runs } : t)),
+      { run, of: task.id },
     );
   }
 
-  private write(tasks: Task[]): void {
+  private write(tasks: Task[], news: TaskNews): void {
     if (this.file) {
       mkdirSync(dirname(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
@@ -286,8 +340,16 @@ export class ScheduledTasks {
       renameSync(tmp, this.file);
     }
     this.tasks = tasks;
-    this.talk.changed();
+    this.talk.changed(news);
   }
+}
+
+const CLOSED = { state: "stopped", problem: "Karm was closed." } as const;
+
+function mayOf(value: unknown): May | undefined {
+  if (!value) return undefined;
+  if (!MAY.includes(value as May)) throw new Error("That isn't something a task can be allowed.");
+  return value as May;
 }
 
 const working = (task: Task) => task.runs.find((r) => r.state === "working");

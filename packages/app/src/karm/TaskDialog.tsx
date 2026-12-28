@@ -21,7 +21,8 @@ import {
   type ScheduledTask,
   type TaskComputer,
 } from "./scheduled";
-import { cronOf, DAYS, timesOf, type Every } from "./scheduleTimes";
+import { cronOf, DAYS, otherTime, timesOf, type Every } from "./scheduleTimes";
+import type { May } from "./taskNews";
 
 const EVERY: Array<{ id: Every; name: string }> = [
   { id: "hour", name: "Every hour" },
@@ -29,6 +30,12 @@ const EVERY: Array<{ id: Every; name: string }> = [
   { id: "weekdays", name: "Every weekday" },
   { id: "week", name: "Every week" },
   { id: "custom", name: "Other times (cron)" },
+];
+
+const MAY: Array<{ id: May | ""; name: string }> = [
+  { id: "", name: "Nothing, it asks first" },
+  { id: "edit", name: "Change files in its folder" },
+  { id: "anything", name: "Anything" },
 ];
 
 /** Make a scheduled task, or change one. */
@@ -59,6 +66,7 @@ export function TaskDialog({
   const [agents, setAgents] = useState<RunAgent[] | null>(null);
   const [picked, setPicked] = useState(task?.agent ?? "");
   const [model, setModel] = useState(task?.model ?? "");
+  const [may, setMay] = useState<May | "">(task?.may ?? "");
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -89,6 +97,8 @@ export function TaskDialog({
   const offered = agent?.models.some((m) => m.id === model) ? model : "";
   const about = projects.some((p) => p.id === project) ? project : "";
   const cron = cronOf(times);
+  const computer = computers.find((c) => c.npub === place);
+  const theirTime = otherTime(computer?.zone);
   const change = (to: Partial<typeof times>) => setTimes((t) => ({ ...t, ...to }));
 
   const save = async () => {
@@ -98,7 +108,7 @@ export function TaskDialog({
     try {
       const next = {
         ...{ id, name, instructions, cron, on: task?.on ?? true },
-        ...{ agent: agent.id, model: offered, projectId: about },
+        ...{ agent: agent.id, model: offered, projectId: about, may },
       };
       if (on && on !== place) await moveTask(on, place, next);
       else await saveTask(place, next);
@@ -208,6 +218,7 @@ export function TaskDialog({
               value={times.time}
               disabled={saving}
               onChange={(e) => e.target.value && change({ time: e.target.value })}
+              helperText={theirTime && `${theirTime}, as on ${computer?.name}`}
               slotProps={{ inputLabel: { shrink: true } }}
             />
           )}
@@ -224,6 +235,7 @@ export function TaskDialog({
                 setPicked("");
                 setModel("");
                 setProject("");
+                setMay("");
               }}
               helperText={
                 on && on !== place
@@ -284,9 +296,34 @@ export function TaskDialog({
               ))}
             </TextField>
           )}
+          <TextField
+            select
+            size="small"
+            label="Without asking, it may do"
+            value={may}
+            disabled={saving}
+            onChange={(e) => setMay(e.target.value as May | "")}
+            helperText={
+              may === "anything"
+                ? `It can run any command and change any file on ${computer?.name ?? "the computer"}, with nobody watching. Only for instructions you trust.`
+                : may === "edit"
+                  ? "Commands and hidden files still need your OK. While it waits for you, the task doesn’t run again."
+                  : "If it needs your OK, it waits for you, and the task doesn’t run again until you answer."
+            }
+            slotProps={{
+              select: { displayEmpty: true },
+              inputLabel: { shrink: true },
+              formHelperText: { sx: may === "anything" ? { color: "warning.main" } : undefined },
+            }}
+          >
+            {MAY.map((m) => (
+              <MenuItem key={m.id} value={m.id}>
+                {m.name}
+              </MenuItem>
+            ))}
+          </TextField>
           <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
-            Times are the computer’s own, and Karm has to be running on it. If the agent asks for
-            permission, it waits for you.
+            Times are the computer’s own, and Karm has to be running on it.
           </Typography>
           <Problem text={problem} />
         </DialogContent>

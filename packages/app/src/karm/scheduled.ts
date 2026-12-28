@@ -17,42 +17,17 @@ import { useSettingsStore } from "../stores/settingsStore";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { listHomeNodes, savedHomeNode, type HomeNodeLink } from "./homeNodeLink";
 import { ensureNodeAccess } from "./nodeAccess";
+import { applyNews, type ScheduledTask, type TaskFields, type TaskRun } from "./taskNews";
 
-export interface TaskRun {
-  id: string;
-  at: string;
-  state: "working" | "done" | "stopped" | "failed";
-  /** Its conversation, unless it couldn't start or was deleted. */
-  sessionId?: string;
-  agent?: string;
-  cwd?: string;
-  problem?: string;
-  /** A later time was skipped because this was still working. */
-  skipped?: string;
-}
-
-export interface ScheduledTask {
-  id: string;
-  name: string;
-  instructions: string;
-  /** In the computer's local time. */
-  cron: string;
-  agent?: string;
-  model?: string;
-  projectId?: string;
-  on: boolean;
-  nextAt?: string;
-  /** The latest first. */
-  runs: TaskRun[];
-}
-
-export type TaskFields = Partial<Omit<ScheduledTask, "runs" | "nextAt">> & { id: string };
+export type { ScheduledTask, TaskFields, TaskRun } from "./taskNews";
 
 /** What's known of a computer's tasks. "old": its Karm can't do them. */
 interface Known {
   state: "connecting" | "ready" | "away" | "old";
   tasks: ScheduledTask[];
   live: LiveSession[];
+  /** Its time zone, which the times are in. */
+  zone?: string;
 }
 
 export interface TaskComputer extends Known {
@@ -64,6 +39,7 @@ export interface TaskComputer extends Known {
 interface Answer {
   tasks: ScheduledTask[];
   live?: LiveSession[];
+  zone?: string;
 }
 
 const NOTHING: Known = { state: "connecting", tasks: [], live: [] };
@@ -86,15 +62,19 @@ export function watchComputer(node: HomeNodeLink): () => void {
       if (over) return;
       const duplex = await connectHomeNode({ npub: node.npub, relays: node.relays });
       const client = new AcpClient(duplex, {
-        onScheduled: (tasks) => !over && know(node.npub, { tasks: tasks as ScheduledTask[] }),
+        onScheduled: (news) =>
+          !over &&
+          know(node.npub, {
+            tasks: applyNews(useOthers.getState()[node.npub]?.tasks ?? [], news),
+          }),
         onLive: (live) => !over && know(node.npub, { live }),
       });
       hangUp = () => void client.close().catch(() => {});
       if (over) return hangUp();
-      const { tasks, live = [] } = await client.karm<Answer>("scheduled/list");
+      const { tasks, live = [], zone } = await client.karm<Answer>("scheduled/list");
       if (over) return;
       clients.set(node.npub, client);
-      know(node.npub, { state: "ready", tasks, live });
+      know(node.npub, { state: "ready", tasks, live, zone });
       await duplex.closed;
     } catch (e) {
       hangUp();
@@ -121,7 +101,7 @@ export function useTaskComputers(): TaskComputer[] {
   const nodes = useSettingsStore((s) => s.homeNodes);
   const active = useSettingsStore((s) => s.activeHomeNodeNpub);
   const others = useOthers();
-  const { scheduled, live, status, agents } = useAgentStore();
+  const { scheduled, scheduledZone: zone, live, status, agents } = useAgentStore();
   // Only which ones there are: their names and agents change while connecting.
   const watched = nodes
     .map((n) => n.npub)
@@ -145,6 +125,7 @@ export function useTaskComputers(): TaskComputer[] {
             : "connecting",
       tasks: scheduled || [],
       live,
+      zone,
     };
     return nodes
       .map((n) => ({
@@ -153,7 +134,7 @@ export function useTaskComputers(): TaskComputer[] {
         agents: n.npub === active && agents.length ? agents : (n.agents ?? []),
       }))
       .sort((a, b) => Number(b.npub === active) - Number(a.npub === active));
-  }, [nodes, active, others, scheduled, live, status, agents]);
+  }, [nodes, active, others, scheduled, zone, live, status, agents]);
 }
 
 /** Ask one of the computers something about Karm itself. */
@@ -170,11 +151,9 @@ export function askComputer<T>(
     : Promise.reject(new ConnectionLost(`${name} can't be reached right now.`));
 }
 
-async function change(npub: string, what: string, params: Record<string, unknown>): Promise<void> {
-  const { tasks } = await askComputer<Answer>(npub, `scheduled/${what}`, params);
-  if (npub === savedHomeNode()?.npub) useAgentStore.setState({ scheduled: tasks });
-  else know(npub, { tasks });
-}
+/** What it does is announced to this device like any other. */
+const change = (npub: string, what: string, params: Record<string, unknown>): Promise<unknown> =>
+  askComputer(npub, `scheduled/${what}`, params);
 
 /** Make a task (with a new id), or change the fields given. Empty text clears a choice. */
 export const saveTask = (npub: string, task: TaskFields) => change(npub, "save", { task });

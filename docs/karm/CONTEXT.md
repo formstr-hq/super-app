@@ -264,6 +264,20 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   (opencode) or moves Claude Code's transcript to `<app data>/deleted-conversations/<folder>/`
   (recoverable by moving it back to `~/.claude/projects/<folder>/`). Verified 23 Dec in the dev app
   (Claude and opencode; gone after reload).
+- **Conversation tabs** (27 Dec): the Conversations screen has a closable tab strip under the header
+  for open/ongoing conversations; the chat icon still opens the full list. Tabs are named from the
+  conversation title (falling back to the first message / "New conversation"), keep their unsent
+  drafts, focus an existing tab when reopened from the list, and closing only closes the view (the
+  conversation stays in the list and keeps running; the last remaining tab has no close button).
+  Stored per computer in `karm:tabs:<nodeNpub>` (migrates `karm:session`); switching computers swaps
+  tab sets. The hub still lets a device view one conversation at a time: switching tabs calls
+  `session/load` and replays, while background conversations keep working on the hub (`_karm/live`
+  gives the working state; `session/list` updates titles). The hub broadcasts `_karm/turn_done` when
+  a session's busy count reaches zero (and `_karm/session_ended` to every device, even those viewing
+  another tab). The app uses that to mark background tabs with a blue "Response ready" dot (cleared
+  when selected) and play a small synthesised Web Audio pop (`replySound.ts`). Follow-ups: true
+  multi-subscription streaming for hidden tabs, detecting replies while Karm was closed from
+  `updatedAt`, and an amber "needs you" tab marker.
 - **Icon** (founder's choice, 23 Dec: "F5" in `marketing/karma-people/prototype/icons-2.html`): a K
   whose arms close on the left into the loop of क, with the form\* asterisk in red at the crossing.
   Master: `packages/app/src-tauri/app-icon.svg`; every size (desktop, Android adaptive, themed and
@@ -596,8 +610,16 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
   known computer while it's open (`scheduled.ts: useTaskComputers`) and shows them together, without switching the device
   over. Changing a task's computer moves it. Opening a run elsewhere switches this device to that computer.
 - **Each run is an ordinary conversation** the home node starts (`home-node/src/scheduled.ts`). The last 20 are listed
-  with how they went. An agent that asks for permission waits, and the run says "Needs you".
-- **When** (`runDue`, checked every 20 s): Karm has to be running, and times are the computer's own. Times missed while
+  with how they went. An agent that asks for permission waits, and the run says "Needs you"; the
+  task doesn't run again until it's answered. Quitting Karm marks a run stopped, not failed. An agent that starts only
+  after the 60 s limit has its empty conversation removed.
+- **What it may do without asking** (`taskAccess.ts`) is chosen per task, and is nothing by default. "Change files in its
+  folder" allows edits really inside the folder, but not hidden files (`.git/hooks`, `.bashrc`), since those run commands
+  later; commands still ask. "Anything" allows everything. The hub answers the agent's questions, once each and only
+  while that run works, so it's the same for every agent and doesn't carry over to a conversation continued by hand.
+- **When** (`runDue`, checked every 20 s): Karm has to be running, and times are the computer's own; the page names its zone if its
+  clock differs from the device's. Times missed while
   it was closed or asleep are made up for once. A time is skipped while the last run still works. At least 5 min apart.
 - **Kept on the computer** in `scheduled.json`. Devices use `_karm/scheduled/{list,save,delete,run}` and hear
-  `_karm/scheduled`. Agents have no tool for it.
+  `_karm/scheduled`, which says only what changed (`taskNews.ts`); the list is sent when asked for. Agents have no tool
+  for it.

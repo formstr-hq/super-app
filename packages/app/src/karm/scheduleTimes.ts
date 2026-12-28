@@ -35,19 +35,53 @@ export function timesOf(cron: string | undefined): Times {
   return { ...custom, every: "week", time, day: Number(days) };
 }
 
-/** "every weekday at 09:00" */
+/** A time of day as this device writes it: "9:00 AM" or "09:00". */
+function clock(time: string): string {
+  const [hour, minute] = time.split(":").map(Number);
+  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/** "every weekday at 9:00 AM" */
 export function describeTimes(cron: string): string {
   const { every, time, day } = timesOf(cron);
   switch (every) {
     case "hour":
       return `every hour at ${time.slice(2)}`;
     case "day":
-      return `every day at ${time}`;
+      return `every day at ${clock(time)}`;
     case "weekdays":
-      return `every weekday at ${time}`;
+      return `every weekday at ${clock(time)}`;
     case "week":
-      return `every ${DAYS[day]} at ${time}`;
+      return `every ${DAYS[day]} at ${clock(time)}`;
     case "custom":
       return `at set times (${cron})`;
   }
+}
+
+/** A moment, in this device's time or another zone's. */
+export function when(iso: string, zone?: string): string {
+  const format = (timeZone?: string) =>
+    new Date(iso).toLocaleString(undefined, {
+      ...{ weekday: "short", day: "numeric", month: "short" },
+      ...{ hour: "numeric", minute: "2-digit", timeZone },
+    });
+  try {
+    return format(zone);
+  } catch {
+    return format(); // a zone this device doesn't know
+  }
+}
+
+/**
+ * What to call a computer's time ("New York time") if its clock shows something
+ * else than this device's; nothing if they agree, whatever the zones are called.
+ */
+export function otherTime(zone: string | undefined, at?: string): string | undefined {
+  const moment = at ?? new Date().toISOString();
+  if (!zone || when(moment, zone) === when(moment)) return undefined;
+  const place = zone.split("/").pop()!.replace(/_/g, " ");
+  return place === "UTC" ? "UTC" : `${place} time`;
 }

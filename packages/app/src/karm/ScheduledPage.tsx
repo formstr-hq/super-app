@@ -30,14 +30,10 @@ import {
   type TaskComputer,
   type TaskRun,
 } from "./scheduled";
-import { describeTimes } from "./scheduleTimes";
+import { describeTimes, otherTime, when } from "./scheduleTimes";
 import { TaskDialog } from "./TaskDialog";
+import type { May } from "./taskNews";
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, {
-    ...{ weekday: "short", day: "numeric", month: "short" },
-    ...{ hour: "numeric", minute: "2-digit" },
-  });
 const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
 
 const STATES: Record<TaskRun["state"], { text: string; color: string }> = {
@@ -47,11 +43,30 @@ const STATES: Record<TaskRun["state"], { text: string; color: string }> = {
   failed: { text: "Failed", color: "error.main" },
 };
 
+const NEEDS_YOU = { text: "Needs you", color: "warning.main" };
+
 /** How a run is going, also when it's waiting for an answer. */
 const stateOf = (run: TaskRun, { live }: TaskComputer) =>
   run.sessionId && live.some((l) => l.sessionId === run.sessionId && l.waiting)
-    ? { text: "Needs you", color: "warning.main" }
+    ? NEEDS_YOU
     : STATES[run.state];
+
+/** "Every day at 9:00 AM, New York time" */
+const timesOn = (task: ScheduledTask, { zone }: TaskComputer) =>
+  [capital(describeTimes(task.cron)), otherTime(zone, task.nextAt)].filter(Boolean).join(", ");
+
+/** When it's next due by its computer's clock, and by this device's if that's different. */
+function nextOf({ nextAt }: ScheduledTask, { zone }: TaskComputer): string {
+  if (!nextAt) return "It’s off.";
+  return otherTime(zone, nextAt)
+    ? `Next: ${when(nextAt, zone)} there, ${when(nextAt)} here`
+    : `Next: ${when(nextAt)}`;
+}
+
+const MAY: Record<May, string> = {
+  edit: "Changes files in its folder without asking",
+  anything: "Does anything without asking",
+};
 
 /** "Claude on studio-pc" */
 function placeOf(task: ScheduledTask, { agents, name }: TaskComputer): string {
@@ -90,7 +105,7 @@ function Row({ task, computer, onOpen }: Placed & { onOpen: () => void }) {
             {task.name}
           </Typography>
           <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
-            {[capital(describeTimes(task.cron)), placeOf(task, computer), project?.name]
+            {[timesOn(task, computer), placeOf(task, computer), project?.name]
               .filter(Boolean)
               .join(" · ")}
           </Typography>
@@ -131,6 +146,11 @@ function RunRow({ run, computer }: { run: TaskRun; computer: TaskComputer }) {
           {state.text}
           {run.problem && ` · ${run.problem}`}
         </Typography>
+        {state === NEEDS_YOU && (
+          <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+            Its agent asks for permission. The task doesn’t run again until you answer.
+          </Typography>
+        )}
         {run.skipped && (
           <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
             The run at {when(run.skipped)} was skipped, because this one was still working.
@@ -207,8 +227,7 @@ function Task({
         </IconButton>
       </Box>
       <Typography sx={{ mt: 0.5 }}>
-        {capital(describeTimes(task.cron))}
-        {task.nextAt ? `. Next: ${when(task.nextAt)}` : ". It’s off."}
+        {timesOn(task, computer)}. {nextOf(task, computer)}
       </Typography>
       <Typography sx={{ mt: 0.5, fontSize: 14, color: "text.secondary" }}>
         {placeOf(task, computer)}
@@ -225,6 +244,11 @@ function Task({
           </>
         )}
       </Typography>
+      {task.may && (
+        <Typography sx={{ mt: 0.5, fontSize: 14, color: "text.secondary" }}>
+          {MAY[task.may]}
+        </Typography>
+      )}
       <Button
         variant="outlined"
         disabled={!ready || starting || task.runs[0]?.state === "working"}
@@ -241,6 +265,11 @@ function Task({
         <Markdown text={task.instructions} />
       </Section>
       <Section title="Runs">
+        {otherTime(computer.zone) && task.runs.length > 0 && (
+          <Typography sx={{ fontSize: 13, color: "text.secondary", mb: 1 }}>
+            In this device’s time.
+          </Typography>
+        )}
         {task.runs.map((r) => (
           <RunRow key={r.id} run={r} computer={computer} />
         ))}

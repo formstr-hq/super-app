@@ -31,11 +31,27 @@ import { uuid } from "../lib/uuid";
 import { useSettingsStore } from "../stores/settingsStore";
 
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
+import {
+  activeConversationTab,
+  clearConversationTabs,
+  loadConversationTabs,
+  newConversationTab,
+  openSessionTabState,
+  removeTabState,
+  saveConversationTabs,
+  selectTabState,
+  syncTabsWithSessions,
+  tabForSession,
+  updateTabState,
+  type ConversationTab,
+  type ConversationTabsState,
+} from "./conversationTabState";
 import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
-import type { ScheduledTask } from "./scheduled";
+import { playReplyPop } from "./replySound";
+import { applyNews, type ScheduledTask } from "./taskNews";
 import { diagnose, troubleText, type Trouble } from "./trouble";
 
 export type AgentStatus = "unpaired" | "idle" | "connecting" | "ready" | "working" | "offline";
@@ -113,10 +129,16 @@ interface AgentState {
   projects: Project[] | null;
   /** Scheduled tasks on the computer; null until known, `false` if it can't do them. */
   scheduled: ScheduledTask[] | null | false;
+  /** The computer's time zone, which their times are in. */
+  scheduledZone?: string;
   /** Goes up when a project's board changes, so whoever shows it fetches it again. */
   boardChanges: Record<string, number>;
   /** The project this new conversation is about, until your first message tells the agent. */
   about: AboutProject | null;
+  /** Conversations open as tabs in the Conversations screen. */
+  tabs: ConversationTab[];
+  /** The tab on screen. */
+  activeTabKey: string | null;
   connect(): Promise<void>;
   /** Check the connection, or try again, right now. */
   retryNow(): void;
@@ -139,6 +161,12 @@ interface AgentState {
   /** Kept for "Start fresh" (same as a new conversation). */
   startFresh(): Promise<void>;
   openConversation(sessionId: string, cwd?: string, agent?: string): Promise<void>;
+  /** Switch to an open tab; clears its ready dot and loads its conversation. */
+  selectTab(key: string): Promise<void>;
+  /** Close a tab view; the conversation stays in the list and keeps running. */
+  closeTab(key: string): Promise<void>;
+  /** Remember unsent text in the active tab. */
+  setDraft(text: string): void;
   refreshSessions(): Promise<void>;
   /** Delete a conversation for good. Rejects with the reason if it can't. */
   deleteConversation(sessionId: string, agent?: string): Promise<void>;
@@ -190,28 +218,6 @@ export function karmRequest<T>(method: string, params: Record<string, unknown> =
   return client.karm<T>(method, params);
 }
 
-const SESSION_KEY = "karm:session";
-/** Each computer keeps its own open conversation; switching back restores it. */
-function sessionKey(): string {
-  const npub = savedHomeNode()?.npub;
-  return npub ? `${SESSION_KEY}:${npub}` : SESSION_KEY;
-}
-function savedSession(): { id: string; cwd?: string; agent?: string } | null {
-  try {
-    return JSON.parse(localStorage.getItem(sessionKey()) ?? "null");
-  } catch {
-    return null;
-  }
-}
-function saveSession(id: string | null, cwd?: string | null, agent?: string | null): void {
-  if (id)
-    localStorage.setItem(
-      sessionKey(),
-      JSON.stringify({ id, cwd: cwd ?? undefined, agent: agent ?? undefined }),
-    );
-  else localStorage.removeItem(sessionKey());
-}
-
 /** Karm's own board tools in plain words; other tools keep their title. */
 export function toolTitle(title: string | undefined): string | undefined {
   const board = /^mcp__karm__(\w+)$/.exec(title ?? "");
@@ -242,6 +248,26 @@ export function isBookkeeping(text: string): boolean {
 }
 
 export const useAgentStore = create<AgentState>((set, get) => {
+  const initialNode = savedHomeNode()?.npub ?? null;
+  const initialTabs = loadConversationTabs(initialNode);
+  let tabsNode: string | null = initialNode;
+
+  const tabsNow = (state?: Pick<AgentState, "tabs" | "activeTabKey">): ConversationTabsState => {
+    const s = state ?? get();
+    return { tabs: s.tabs, activeKey: s.activeTabKey };
+  };
+  const applyTabs = (next: ConversationTabsState, nodeNpub?: string | null) => {
+    saveConversationTabs(nodeNpub ?? savedHomeNode()?.npub ?? null, next);
+    set({ tabs: next.tabs, activeTabKey: next.activeKey });
+  };
+  const updateTab = (key: string, patch: Partial<Omit<ConversationTab, "key">>) => {
+    const current = tabsNow();
+    const next = updateTabState(current, key, patch);
+    if (next !== current) applyTabs(next);
+    return next;
+  };
+  const activeTabNow = () => activeConversationTab(tabsNow());
+
   const push = (item: AgentItem) => set((s) => ({ items: [...s.items, item] }));
   const patch = (id: string, change: Partial<AgentItem>) =>
     set((s) => ({
@@ -348,6 +374,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
   };
 
   const deliver = async (c: AcpClient, m: Unsent) => {
+    const tabKey = get().activeTabKey;
+    const promptSession = c.currentSession;
+    const stillActive = () =>
+      client === c && get().activeTabKey === tabKey && c.currentSession === promptSession;
     onTheWay.add(m.id);
     changeUnsent(m.id, { tried: true });
     streaming = null;
@@ -355,6 +385,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     // An older computer doesn't confirm: all we can do is assume.
     patch(m.id, { unsent: c.messageIds ? "sending" : undefined } as Partial<AgentItem>);
     const slow = setTimeout(() => {
+      if (!stillActive()) return;
       const it = get().items.find((x) => x.id === m.id);
       if (it?.kind === "user" && it.unsent === "sending")
         patch(m.id, { unsent: "waiting" } as Partial<AgentItem>);
@@ -362,7 +393,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     try {
       const stop = await c.prompt(m.text, m.about?.intro, c.messageIds ? m.id : undefined);
       arrived(m.id);
-      if (client !== c) return;
+      if (!stillActive()) return;
       if (stop === "max_tokens" || stop === "max_turn_requests")
         push({
           kind: "note",
@@ -374,13 +405,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
       // Still in the outbox: it goes out again once we're connected.
       if (e instanceof ConnectionLost) return;
       arrived(m.id);
-      if (client !== c) return;
+      if (!stillActive()) return;
       set({ about: m.about ?? null, status: "ready" });
       push({ kind: "note", id: uuid(), text: "That didn't go through. Try again.", retry: m.text });
     } finally {
       clearTimeout(slow);
       if (client === c) {
-        streaming = null;
+        if (stillActive()) streaming = null;
         void get().refreshSessions();
       }
     }
@@ -433,20 +464,31 @@ export const useAgentStore = create<AgentState>((set, get) => {
     cwd?: string,
     agent?: string,
     project?: string,
-  ) => {
+  ): Promise<string | null> => {
     dropWaiting();
     streaming = null;
     const seq = ++openSeq;
+    const tab = activeTabNow();
+    const openCwd = cwd ?? tab?.cwd;
     set({ items: [], usage: null, loading: !!sessionId, commands: [], options: [], about: null });
     if (sessionId) set({ starting: null });
     const opened = sessionId
-      ? await c.loadSession(sessionId, cwd ?? ".", agent)
-      : await c.newSession(cwd ?? ".", agent, project);
+      ? await c.loadSession(sessionId, openCwd ?? ".", agent)
+      : await c.newSession(openCwd ?? ".", agent, project);
     // You moved on (opened something else) while this was slow: leave it.
-    if (seq !== openSeq) return;
+    if (seq !== openSeq) return null;
     streaming = null;
     const agentId = agent ?? c.agents.find((a) => a.default)?.id ?? null;
-    saveSession(opened.sessionId, cwd, agentId);
+    const activeKey = get().activeTabKey;
+    if (activeKey) {
+      const current = tabsNow();
+      const next = updateTabState(current, activeKey, {
+        sessionId: opened.sessionId,
+        cwd: openCwd,
+        agent: agentId ?? undefined,
+      });
+      if (next !== current) applyTabs(next);
+    }
     reopened = false;
     // Written while no conversation was open: they start this one if it's new.
     for (const m of unsentHere())
@@ -454,12 +496,29 @@ export const useAgentStore = create<AgentState>((set, get) => {
         changeUnsent(m.id, { sessionId: opened.sessionId, ask: m.ask || !!sessionId });
     set({
       sessionId: opened.sessionId,
-      cwd: cwd ?? null,
+      cwd: openCwd ?? null,
       agent: agentId,
       options: opened.configOptions,
       loading: false,
     });
     showUnsent(opened.sessionId);
+    return opened.sessionId;
+  };
+
+  /** Load a tab into the one viewed conversation on this device. */
+  const openTab = async (c: AcpClient, tab: ConversationTab | null): Promise<boolean> => {
+    try {
+      const opened = await open(c, tab?.sessionId ?? null, tab?.cwd, tab?.agent);
+      if (!opened) return false;
+      set({ status: "ready" });
+      flush();
+      return true;
+    } catch (e) {
+      if (e instanceof ConnectionLost) throw e;
+      set({ loading: false });
+      push({ kind: "note", id: uuid(), text: "Couldn't open that conversation." });
+      return false;
+    }
   };
 
   return {
@@ -482,6 +541,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
     scheduled: null,
     boardChanges: {},
     about: null,
+    tabs: initialTabs?.tabs ?? [],
+    activeTabKey: initialTabs?.activeKey ?? null,
 
     connect() {
       if (client) return Promise.resolve();
@@ -491,10 +552,31 @@ export const useAgentStore = create<AgentState>((set, get) => {
         set({ status: "unpaired" });
         return Promise.resolve();
       }
+      if (tabsNode !== node.npub) {
+        const loaded = loadConversationTabs(node.npub);
+        tabsNode = node.npub;
+        set({
+          tabs: loaded?.tabs ?? [],
+          activeTabKey: loaded?.activeKey ?? null,
+          items: [],
+          usage: null,
+          sessionId: null,
+          cwd: null,
+          agent: null,
+          loading: false,
+          options: [],
+          commands: [],
+          about: null,
+        });
+      }
+      if (!get().tabs.length) {
+        const tab = newConversationTab();
+        applyTabs({ tabs: [tab], activeKey: tab.key }, node.npub);
+      }
       // The last problem stays until this works, rather than blinking.
       set({ status: "connecting" });
       clearTimeout(retryTimer);
-      if (!get().items.length) showUnsent(savedSession()?.id ?? null);
+      if (!get().items.length) showUnsent(activeTabNow()?.sessionId ?? null);
       const mine = generation;
       const attempt = (async () => {
         let duplex: NostrDuplex | undefined;
@@ -511,7 +593,6 @@ export const useAgentStore = create<AgentState>((set, get) => {
           // A change on another device can land together with our first list,
           // which is then already out of date.
           let projectsTold = false;
-          let scheduledTold = false;
           const c = new AcpClient(duplex, {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
@@ -560,13 +641,19 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onLive(live) {
               set({ live });
             },
+            onTurnDone({ sessionId }) {
+              const tab = tabForSession(tabsNow(), sessionId);
+              if (!tab) return;
+              if (tab.key !== get().activeTabKey) updateTab(tab.key, { unread: true });
+              playReplyPop();
+            },
             onProjects(projects) {
               projectsTold = true;
               set({ projects: projects as Project[] });
             },
-            onScheduled(tasks) {
-              scheduledTold = true;
-              set({ scheduled: tasks as ScheduledTask[] });
+            onScheduled(news) {
+              // Before the list there's nothing to change; the list will have it.
+              set((s) => (s.scheduled ? { scheduled: applyNews(s.scheduled, news) } : {}));
             },
             onBoard(projectId, cards) {
               set((s) => ({
@@ -580,23 +667,50 @@ export const useAgentStore = create<AgentState>((set, get) => {
                   ) ?? null,
               }));
             },
-            onSessionEnded(reason) {
-              streaming = null;
-              set({ status: "ready" });
-              const { sessionId, cwd, agent } = get();
-              if (!sessionId) return;
-              // Deleted on another device: nothing to reopen.
+            onSessionEnded(sessionId, reason) {
+              const state = get();
+              const tab = tabForSession(tabsNow(state), sessionId);
+              const active =
+                state.sessionId === sessionId || (!!tab && tab.key === state.activeTabKey);
+              // Deleted on another device: remove its tab, and only replace the
+              // view if that was the conversation on screen.
               if (/deleted/i.test(reason)) {
-                void get().newConversation(cwd ?? undefined, agent ?? undefined);
+                if (tab) {
+                  const wasActive = tab.key === state.activeTabKey;
+                  const next = removeTabState(tabsNow(state), tab.key);
+                  applyTabs(next);
+                  if (!wasActive) return;
+                  streaming = null;
+                  set({ status: "ready" });
+                  const target = activeConversationTab(next);
+                  if (target) {
+                    void openTab(c, target);
+                  } else {
+                    void get().newConversation(state.cwd ?? undefined, state.agent ?? undefined);
+                  }
+                  return;
+                }
+                if (!active) return;
+                streaming = null;
+                set({ status: "ready" });
+                void get().newConversation(state.cwd ?? undefined, state.agent ?? undefined);
                 return;
               }
+              // Its agent stopped in a background tab: selecting the tab later
+              // reopens it; the tab strip derives busy state from `live`.
+              if (!active) return;
+              streaming = null;
+              set({ status: "ready" });
+              if (!sessionId) return;
               // Its agent stopped (crashed, or was updated). Reopen once, which
               // restarts it; if that fails too, say so.
               if (!reopened) {
                 reopened = true;
                 push({ kind: "note", id: uuid(), text: `${reason}. Restarting it…` });
-                void open(c, sessionId, cwd ?? undefined, agent ?? undefined).then(
-                  () => push({ kind: "note", id: uuid(), text: "Back. Carry on." }),
+                void open(c, sessionId, state.cwd ?? tab?.cwd, state.agent ?? tab?.agent).then(
+                  (id) => {
+                    if (id) push({ kind: "note", id: uuid(), text: "Back. Carry on." });
+                  },
                   () =>
                     push({ kind: "note", id: uuid(), text: `${reason}, and didn't come back.` }),
                 );
@@ -634,25 +748,28 @@ export const useAgentStore = create<AgentState>((set, get) => {
             // Not on a dropped connection: that would close what you're editing.
             (e) => e instanceof JsonRpcError && set({ projects: null }),
           );
-          void c.karm<{ tasks?: ScheduledTask[] }>("scheduled/list").then(
-            (res) => {
-              if (!scheduledTold) set({ scheduled: res?.tasks ?? false });
-            },
+          void c.karm<{ tasks?: ScheduledTask[]; zone?: string }>("scheduled/list").then(
+            (res) => set({ scheduled: res?.tasks ?? false, scheduledZone: res?.zone }),
             (e) => e instanceof JsonRpcError && set({ scheduled: false }),
           );
           const there = await findArrived(c);
-          // Reopen the conversation this device was on; else start a new one.
+          // Reopen the active tab's conversation; else start a new one.
           // "." = the work folder the computer is set to (it decides, not the phone).
-          const saved = c.capabilities.loadSession ? savedSession() : null;
+          const activeTab = activeTabNow();
+          const savedSessionId = c.capabilities.loadSession ? (activeTab?.sessionId ?? null) : null;
           try {
-            await open(c, saved?.id ?? null, saved?.cwd, saved?.agent);
+            await open(c, savedSessionId, activeTab?.cwd, activeTab?.agent);
           } catch (e) {
-            if (!saved) throw e;
+            if (!savedSessionId) throw e;
             if (e instanceof ConnectionLost) throw e;
             // It was deleted, or the agent changed. What was written for it
             // isn't sent to another conversation without asking.
             for (const m of unsentHere())
-              if (m.sessionId === saved.id) changeUnsent(m.id, { sessionId: null, ask: true });
+              if (m.sessionId === savedSessionId)
+                changeUnsent(m.id, { sessionId: null, ask: true });
+            if (activeTab) {
+              updateTab(activeTab.key, { sessionId: null, title: "New conversation", draft: "" });
+            }
             await open(c, null);
           }
           if (mine !== generation) return void c.close();
@@ -708,17 +825,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
       const t = text.trim();
       const node = savedHomeNode();
       if (!t || !node) return;
+      const active = activeTabNow();
       const message: Unsent = {
         id: uuid(),
         node: node.npub,
         // The conversation being opened, if we're not connected or still opening it.
-        sessionId: client ? client.currentSession : (get().sessionId ?? savedSession()?.id ?? null),
+        sessionId: client ? client.currentSession : (get().sessionId ?? active?.sessionId ?? null),
         text: t,
         about: get().about,
         at: Date.now(),
       };
       addUnsent(message);
       streaming = null;
+      if (active) {
+        const patch: Partial<ConversationTab> = { draft: "", unread: false };
+        if (!active.title.trim() || active.title === "New conversation")
+          patch.title = t.slice(0, 80);
+        updateTab(active.key, patch);
+      }
       push({
         kind: "user",
         id: message.id,
@@ -758,12 +882,28 @@ export const useAgentStore = create<AgentState>((set, get) => {
       const info = get().agents;
       const name =
         info.find((a) => a.id === agent)?.name ?? info.find((a) => a.default)?.name ?? "your agent";
+      const state = get();
+      const current = activeTabNow();
+      const reuse = !!current && !current.sessionId && state.items.length === 0;
+      let tab: ConversationTab;
+      if (reuse && current) {
+        tab = { ...current, cwd: cwd ?? current.cwd, agent: agent ?? current.agent };
+        applyTabs({
+          tabs: state.tabs.map((t) => (t.key === tab.key ? tab : t)),
+          activeKey: tab.key,
+        });
+      } else {
+        tab = newConversationTab({ title: "New conversation", cwd, agent });
+        applyTabs({ tabs: [...state.tabs, tab], activeKey: tab.key });
+      }
       set({ starting: { name, since: Date.now() } });
       try {
         const seq = openSeq + 1;
-        await open(client, null, cwd, agent, about?.id);
+        const opened = await open(client, null, cwd ?? tab.cwd, agent ?? tab.agent, about?.id);
+        if (!opened) return;
         if (about && seq === openSeq) set({ about });
       } catch (e) {
+        if (get().activeTabKey !== tab.key) return;
         set((s) => ({
           loading: false,
           items: s.items.map((it) =>
@@ -852,29 +992,128 @@ export const useAgentStore = create<AgentState>((set, get) => {
     },
 
     async openConversation(sessionId, cwd, agent) {
-      if (!client || sessionId === get().sessionId) return;
-      try {
-        await open(client, sessionId, cwd, agent);
-        set({ status: "ready" });
-        flush();
-      } catch {
-        set({ loading: false });
-        push({ kind: "note", id: uuid(), text: "Couldn't open that conversation." });
+      if (!client) return;
+      const state = get();
+      const existing = tabForSession(tabsNow(state), sessionId);
+      if (existing) {
+        if (state.activeTabKey === existing.key && state.sessionId === sessionId) return;
+        await get().selectTab(existing.key);
+        return;
       }
+      const summary = state.sessions?.find((s) => s.sessionId === sessionId);
+      const next = openSessionTabState(tabsNow(state), {
+        sessionId,
+        title: summary?.title ?? "",
+        cwd: cwd ?? summary?.cwd,
+        agent: agent ?? summary?.agent,
+      });
+      applyTabs(next);
+      const tab = activeConversationTab(next);
+      if (!tab) return;
+      const opened = await openTab(client, tab);
+      if (opened) void get().refreshSessions();
+    },
+
+    async selectTab(key) {
+      const state = get();
+      const tab = state.tabs.find((t) => t.key === key);
+      if (!tab) return;
+      if (state.activeTabKey === key && (!client || client.currentSession === tab.sessionId)) {
+        if (tab.unread) applyTabs(selectTabState(tabsNow(state), key));
+        return;
+      }
+      applyTabs(selectTabState(tabsNow(state), key));
+      const next = activeConversationTab(tabsNow());
+      if (!next) return;
+      if (!client) {
+        set({
+          sessionId: next.sessionId,
+          cwd: next.cwd ?? null,
+          agent: next.agent ?? null,
+          items: [],
+          usage: null,
+          loading: false,
+          options: [],
+          commands: [],
+          about: null,
+        });
+        return;
+      }
+      await openTab(client, next);
+    },
+
+    async closeTab(key) {
+      const state = get();
+      if (state.tabs.length <= 1) return;
+      const tab = state.tabs.find((t) => t.key === key);
+      if (!tab) return;
+      const wasActive = state.activeTabKey === key;
+      const next = removeTabState(tabsNow(state), key);
+      applyTabs(next);
+      if (!wasActive) return;
+      const target = activeConversationTab(next);
+      if (!target) return;
+      if (!client) {
+        set({
+          sessionId: target.sessionId,
+          cwd: target.cwd ?? null,
+          agent: target.agent ?? null,
+          items: [],
+          usage: null,
+          loading: false,
+          options: [],
+          commands: [],
+          about: null,
+        });
+        return;
+      }
+      await openTab(client, target);
+    },
+
+    setDraft(text) {
+      const key = get().activeTabKey;
+      if (!key) return;
+      updateTab(key, { draft: text });
     },
 
     async deleteConversation(sessionId, agent) {
       if (!client) throw new Error("Not connected");
       await client.deleteSession(sessionId, agent);
       set((s) => ({ sessions: s.sessions?.filter((x) => x.sessionId !== sessionId) ?? null }));
-      if (get().sessionId === sessionId)
-        await get().newConversation(get().cwd ?? undefined, get().agent ?? undefined);
+      const state = get();
+      const tab = tabForSession(tabsNow(state), sessionId);
+      if (!tab) {
+        if (state.sessionId === sessionId)
+          await get().newConversation(state.cwd ?? undefined, state.agent ?? undefined);
+        return;
+      }
+      const wasActive = tab.key === state.activeTabKey || state.sessionId === sessionId;
+      if (state.tabs.length <= 1) {
+        const empty = removeTabState(tabsNow(state), tab.key);
+        applyTabs(empty);
+        if (wasActive)
+          await get().newConversation(
+            state.cwd ?? tab.cwd ?? undefined,
+            agent ?? state.agent ?? tab.agent ?? undefined,
+          );
+        return;
+      }
+      const next = removeTabState(tabsNow(state), tab.key);
+      applyTabs(next);
+      if (wasActive) {
+        const target = activeConversationTab(next);
+        if (target) await openTab(client, target);
+      }
     },
 
     async refreshSessions() {
       if (!client?.capabilities.list) return;
       try {
-        set({ sessions: await client.listSessions() });
+        const sessions = await client.listSessions();
+        set({ sessions });
+        const current = tabsNow();
+        const next = syncTabsWithSessions(current, sessions);
+        if (next !== current) applyTabs(next);
       } catch {
         /* the list is a nicety; keep the old one */
       }
@@ -907,7 +1146,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
       stopWatchingRelays?.();
       void c?.close();
       void t?.close();
-      if (!opts?.keepSession) saveSession(null);
+      tabsNode = null;
+      if (!opts?.keepSession) {
+        clearConversationTabs(savedHomeNode()?.npub ?? null);
+        set({ tabs: [], activeTabKey: null });
+      }
       set({
         problem: null,
         trouble: null,

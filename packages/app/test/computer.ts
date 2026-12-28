@@ -47,6 +47,7 @@ export class Computer {
   old = false;
   /** Everything the computer sends gets lost. */
   mute = false;
+  private pendingPrompts: Array<{ sessionId: string; answer: (result: unknown) => void }> = [];
   private stopNow: (() => void) | null = null;
   hub: AgentHub | null = null;
   phone = "";
@@ -94,6 +95,16 @@ export class Computer {
     return this;
   }
 
+  /** Finish turns left pending because `busy` was set (one conversation, or all). */
+  finishTurn(sessionId?: string): void {
+    const remaining: typeof this.pendingPrompts = [];
+    for (const p of this.pendingPrompts) {
+      if (sessionId && p.sessionId !== sessionId) remaining.push(p);
+      else p.answer({ stopReason: "end_turn" });
+    }
+    this.pendingPrompts = remaining;
+  }
+
   /** Gone without a word. */
   crash(): void {
     this.stopNow?.();
@@ -137,6 +148,7 @@ export class Computer {
             this.transcripts.get(id)!.push(text);
             say(id, "agent_message_chunk", `re: ${text}`);
             if (!this.busy) answer({ stopReason: "end_turn" });
+            else this.pendingPrompts.push({ sessionId: id, answer });
           }
         }),
     };

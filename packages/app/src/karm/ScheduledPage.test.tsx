@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,7 +23,8 @@ import * as store from "./agentStore";
 import type { Project } from "./projects";
 import type { ScheduledTask } from "./scheduled";
 import { ScheduledPage } from "./ScheduledPage";
-import { cronOf, describeTimes, timesOf } from "./scheduleTimes";
+import { cronOf, describeTimes, otherTime, timesOf } from "./scheduleTimes";
+import { applyNews } from "./taskNews";
 
 const pick = async (label: string, option: string) => {
   fireEvent.mouseDown(await screen.findByRole("combobox", { name: label }));
@@ -72,6 +73,7 @@ const show = (scheduled: ScheduledTask[] | false, names = ["studio-pc"]) => {
     ...{ npub: `n${i}`, name, relays: [], cwd: "." },
     agents: i ? [{ id: "goose", name: "Goose" }] : [{ id: "claude", name: "Claude" }],
   }));
+  store.useAgentStore.setState({ scheduledZone: undefined });
   useSettingsStore.setState({ homeNodes, activeHomeNodeNpub: "n0", homeNodeEnabled: true });
   store.useAgentStore.setState({
     ...{ scheduled, live: [], openConversation, connect: async () => {}, status: "ready" },
@@ -95,15 +97,60 @@ beforeEach(() => {
 describe("the times of a task", () => {
   it.each([
     ["5 * * * *", "every hour at :05"],
-    ["30 9 * * *", "every day at 09:30"],
-    ["0 18 * * 1-5", "every weekday at 18:00"],
-    ["0 9 * * 0", "every Sunday at 09:00"],
+    ["30 9 * * *", "every day at 9:30 AM"],
+    ["0 18 * * 1-5", "every weekday at 6:00 PM"],
+    ["0 9 * * 0", "every Sunday at 9:00 AM"],
     ["0 9 1 * *", "at set times (0 9 1 * *)"],
     ["*/15 * * * *", "at set times (*/15 * * * *)"],
     ["0 * * * 1", "at set times (0 * * * 1)"],
   ])("%s is %s, and stays the same when it's opened and saved", (cron, words) => {
     expect(describeTimes(cron)).toBe(words);
     expect(cronOf(timesOf(cron))).toBe(cron);
+  });
+});
+
+describe("another computer's time", () => {
+  const at = "2027-01-04T09:30:00Z";
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // Neither can be this device's.
+  const [there] = ["Asia/Tokyo", "America/New_York"].filter((z) => otherTime(z, at) !== undefined);
+
+  it("is only named when its clock shows something else", () => {
+    expect(otherTime(here, at)).toBeUndefined();
+    expect(otherTime(undefined, at)).toBeUndefined();
+    expect(otherTime("Mars/Olympus_Mons", at)).toBeUndefined();
+    expect(otherTime(there, at)).toMatch(/^(Tokyo|New York) time$/);
+  });
+
+  it("is said with the times, next to this device's", () => {
+    show([task]);
+    act(() => store.useAgentStore.setState({ scheduledZone: there }));
+    expect(screen.getByText(/Every day at 9:30 AM, (Tokyo|New York) time/)).toBeTruthy();
+    fireEvent.click(screen.getByText("News"));
+    expect(screen.getByText(/Next: .* there, .* here/)).toBeTruthy();
+  });
+});
+
+describe("news of a change", () => {
+  it("changes only what it's about", () => {
+    const { runs, ...rest } = task;
+    const other = { ...task, id: "u" };
+    const all = [task, other];
+    expect(applyNews(all, { task: { ...rest, on: false, nextAt: undefined } })[0]).toEqual({
+      ...{ ...rest, on: false, nextAt: undefined, runs },
+    });
+    expect(applyNews(all, { task: { ...rest, id: "v" } })[2].runs).toEqual([]);
+    expect(applyNews(all, { next: { id: "u", nextAt: "later" } })[1].nextAt).toBe("later");
+    const run = { ...runs[1], state: "working" as const };
+    expect(applyNews(all, { run, of: "t" })[0].runs).toEqual([runs[0], run]);
+    const many = Array.from({ length: 25 }).reduce<ScheduledTask[]>(
+      (ts, _, i) => applyNews(ts, { run: { ...run, id: `n${i}` }, of: "u" }),
+      all,
+    );
+    expect(many[0]).toBe(task);
+    expect(many[1].runs).toHaveLength(20);
+    expect(many[1].runs[0].id).toBe("n24");
+    expect(applyNews(all, { removed: "t" })).toEqual([other]);
   });
 });
 
@@ -123,10 +170,10 @@ describe("scheduled tasks", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("That's too often.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("News"); // the list, as the computer answered
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const saved = {
       ...{ id: expect.any(String), name: "Digest", instructions: "Write the digest" },
-      ...{ cron: "45 16 * * 5", agent: "claude", model: "opus", projectId: "p" },
+      ...{ cron: "45 16 * * 5", agent: "claude", model: "opus", projectId: "p", may: "" },
     };
     const saves = calls(send, "scheduled/save") as Array<{ task: { id: string } }>;
     expect(saves.at(-1)).toMatchObject({ task: saved });
@@ -192,6 +239,20 @@ describe("scheduled tasks", () => {
     expect(calls(far.karm, "scheduled/save").at(-1)).toMatchObject({
       task: { id: "t", on: false, agent: "goose" },
     });
+  });
+
+  it("ask about everything unless more is allowed, and say what is", async () => {
+    show([{ ...task, may: "edit" }]);
+    fireEvent.click(screen.getByText("News"));
+    expect(screen.getByText("Changes files in its folder without asking")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit task" }));
+    await pick("Without asking, it may do", "Anything");
+    expect(screen.getByText(/any command and change any file on studio-pc/)).toBeTruthy();
+    await screen.findByRole("combobox", { name: "Agent" });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls(send, "scheduled/save")).toMatchObject([{ task: { may: "anything" } }]),
+    );
   });
 
   it("say when the computer's Karm is too old", () => {

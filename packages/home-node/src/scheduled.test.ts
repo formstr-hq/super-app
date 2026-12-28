@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,7 +19,7 @@ function setup() {
   let toHub: (m: RpcMessage) => void = () => {};
   let exit = () => {};
   let n = 0;
-  const t = { broken: false };
+  const t = { broken: false, slow: 0 };
   const projects = new ProjectStore(join(dir, "projects.json"));
   const boards = new BoardStore(join(dir, "boards"));
   const hub = new AgentHub({
@@ -46,7 +46,9 @@ function setup() {
                           ? { sessionId: `s${++n}` }
                           : {},
                   };
-            queueMicrotask(() => toHub({ jsonrpc: "2.0", id: m.id, ...answer }));
+            const reply = () => toHub({ jsonrpc: "2.0", id: m.id, ...answer });
+            if (m.method === "session/new" && t.slow) setTimeout(reply, t.slow);
+            else queueMicrotask(reply);
           },
         }),
       },
@@ -70,6 +72,18 @@ function setup() {
   return Object.assign(t, {
     ...{ boards, dir, file, hub, inbox, projects, request, sent },
     crash: () => exit(),
+    /** The agent asks for permission. Resolves with what it hears, if anything. */
+    ask: async (toolCall: object, sessionId = "s1") => {
+      const asked = `ask${++id}`;
+      const options = [
+        { kind: "allow_always", optionId: "always" },
+        { kind: "allow_once", optionId: "once" },
+      ];
+      const params = { sessionId, toolCall, options };
+      toHub({ jsonrpc: "2.0", id: asked, method: "session/request_permission", params });
+      await tick();
+      return received.find((m) => m.id === asked)?.result?.outcome.optionId;
+    },
     save: (more: object = {}) =>
       request("save", {
         task: { name: "News", instructions: "Sum up the news", cron: "0 * * * *", ...more },
@@ -115,9 +129,14 @@ describe("scheduled tasks", () => {
     expect(t.task().runs).toMatchObject([{ state: "working", sessionId: "s1", cwd: "/work" }]);
     await t.finish();
     expect(t.task().runs[0].state).toBe("done");
-    expect(t.inbox.filter((m) => m.method === "_karm/scheduled").at(-1)!.params.tasks).toEqual([
-      t.task(),
-    ]);
+    // Only what changed.
+    const news = t.inbox.filter((m) => m.method === "_karm/scheduled").map((m) => m.params);
+    expect(news.map((x) => Object.keys(x)[0])).toEqual(["task", "next", "run", "run", "run"]);
+    expect(news[0].task).toMatchObject({ name: "News", instructions: "Sum up the news" });
+    expect(news[0].task.runs).toBeUndefined();
+    expect(news.at(-1)).toEqual({ run: t.task().runs[0], of: t.task().id });
+    const { result } = await t.request("list");
+    expect(result).toMatchObject({ tasks: [t.task()], zone: expect.any(String) });
   });
 
   it("work in their project's folder with its tools, and put nothing on its board", async () => {
@@ -210,11 +229,89 @@ describe("scheduled tasks", () => {
     expect(t.hub.scheduled!.list()).toEqual([]);
   });
 
+  it("only do without asking what they're allowed, and only while the run works", async () => {
+    const t = setup();
+    const run = { kind: "execute", title: "rm -rf /" };
+    const edit = (path: string) => ({ kind: "edit", locations: [{ path }] });
+    const folder = join(t.dir, "work");
+    mkdirSync(folder);
+    const project = t.projects.save({ name: "Launch", folder });
+    await t.save({ projectId: project.id });
+    await t.due(1);
+    expect(await t.ask(edit(join(folder, "a.md")))).toBeUndefined();
+    expect(t.hub.live()).toMatchObject([{ sessionId: "s1", waiting: true }]);
+    await t.finish();
+
+    await t.request("save", { task: { id: t.task().id, may: "edit" } });
+    await t.due(2);
+    expect(await t.ask(edit(join(folder, "a.md")), "s2")).toBe("once");
+    expect(await t.ask(run, "s2")).toBeUndefined();
+    await t.finish();
+
+    await t.request("save", { task: { id: t.task().id, may: "anything" } });
+    await t.due(3);
+    expect(await t.ask(run, "s3")).toBe("once");
+    expect(await t.ask(run, "s2")).toBeUndefined(); // an earlier run's conversation
+    await t.finish();
+    expect(await t.ask(run, "s3")).toBeUndefined();
+
+    const { error } = await t.request("save", { task: { id: t.task().id, may: "all" } });
+    expect(error?.message).toContain("isn't something");
+    await t.request("save", { task: { id: t.task().id, may: "" } });
+    expect(t.task().may).toBeUndefined();
+  });
+
+  it("are stopped, not failed, when Karm is quit, and none starts then", async () => {
+    const t = setup();
+    await t.save();
+    await t.due(1);
+    t.hub.stop();
+    t.crash(); // its agent closes with it
+    expect(t.task().runs).toMatchObject([{ state: "stopped", problem: "Karm was closed." }]);
+    await t.due(2);
+    expect(t.task().runs).toHaveLength(1);
+  });
+
+  it("leave no conversation behind when the agent starts too late, or for a deleted task", async () => {
+    const discarded: string[] = [];
+    let started: (s: { sessionId: string; agent: string; cwd: string }) => void = () => {};
+    const said: string[] = [];
+    const tasks = new ScheduledTasks(
+      {
+        start: () => new Promise((r) => (started = r)),
+        say: (id) => said.push(id),
+        project: () => {
+          throw new Error("no");
+        },
+        discard: async (id) => void discarded.push(id),
+        changed() {},
+      },
+      undefined,
+      20,
+    );
+    const task = { name: "News", instructions: "Sum up", cron: "0 * * * *" };
+    await tasks.request("_karm/scheduled/save", { task });
+    const [{ id }] = tasks.list();
+    await tasks.request("_karm/scheduled/run", { id }); // gives up after 20 ms
+    expect(tasks.list()[0].runs[0]).toMatchObject({
+      state: "failed",
+      problem: "The agent took too long to start.",
+    });
+    started({ sessionId: "late", agent: "claude", cwd: "/w" });
+    await tick();
+    const running = tasks.request("_karm/scheduled/run", { id });
+    await tasks.request("_karm/scheduled/delete", { id });
+    started({ sessionId: "unwanted", agent: "claude", cwd: "/w" });
+    await running;
+    expect(discarded).toEqual(["late", "unwanted"]);
+    expect(said).toEqual([]);
+  });
+
   it("are kept when Karm closes, and a run that was cut off says so", async () => {
     const t = setup();
     await t.save();
     await t.due(1);
-    const talk = {} as ConstructorParameters<typeof ScheduledTasks>[0];
+    const talk = { changed() {} } as unknown as ConstructorParameters<typeof ScheduledTasks>[0];
     const [task] = new ScheduledTasks(talk, t.file).list() as Task[];
     expect(task).toMatchObject({ name: "News", nextAt: t.task().nextAt });
     expect(task.runs[0]).toMatchObject({ state: "stopped", problem: "Karm was closed." });
