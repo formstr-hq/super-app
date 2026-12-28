@@ -1,10 +1,11 @@
 import { signerManager } from "@formstr/core";
-import { Box, Button, TextField, Typography } from "@mui/material";
+import { Box, Button, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 
 import { useAuthStore } from "../stores";
 
 import { AccountName } from "./accounts";
+import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import type { Project } from "./projects";
 import {
@@ -77,15 +78,12 @@ export function Invitations({
               to your computer.
             </Typography>
           </Box>
-          <TextField
-            size="small"
+          <FolderField
             label={`Folder on ${computer} (optional)`}
             placeholder="~/Documents/project"
             value={folders[i.invitation.wrapId] ?? ""}
             disabled={busy}
-            onChange={(e) =>
-              setFolders((all) => ({ ...all, [i.invitation.wrapId]: e.target.value }))
-            }
+            onChange={(value) => setFolders((all) => ({ ...all, [i.invitation.wrapId]: value }))}
             helperText="Leave empty to use that computer's work folder. You can change it later."
             sx={{ flex: "1 1 220px" }}
           />

@@ -43,7 +43,7 @@ import type { BoardStore } from "./boards.js";
 import { answerMcp, isBoardTool, MCP_NAME, newToken } from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
-import type { Project, ProjectStore } from "./projects.js";
+import { listFolders, type Project, type ProjectStore } from "./projects.js";
 import { ScheduledTasks, type TaskNews } from "./scheduled.js";
 import { allowedUnasked } from "./taskAccess.js";
 import type { TeamBoards } from "./teamBoards.js";
@@ -985,6 +985,10 @@ export class AgentHub {
           return reply({ result: { projects: this.projectList() } });
         case "_karm/projects/accounts":
           return reply({ result: { accounts: store.accounts() } });
+        case "_karm/projects/folders":
+          return reply({
+            result: listFolders(params.path, { cwd: this.opts.workFolder() }),
+          });
         case "_karm/projects/context":
           return reply({ result: store.readContext(params.id) });
         case "_karm/projects/save_context":

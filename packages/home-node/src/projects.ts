@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -67,6 +68,19 @@ export interface ContextFile {
   version: string;
 }
 
+export interface FolderListing {
+  /** The folder being looked at, as a full path. */
+  path: string;
+  /** The same, with this computer's home shown as ~. */
+  label: string;
+  /** Its parent folder, or null at the top of the filesystem. */
+  parent: string | null;
+  folders: Array<{ name: string; path: string }>;
+  shortcuts: Array<{ name: string; path: string }>;
+  /** True when there were too many folders to list all of them. */
+  truncated?: boolean;
+}
+
 const MAX = { name: 120, goal: 2000, status: 8000, folder: 1000, context: 500 } as const;
 const MAX_CONTEXT_BYTES = 512 * 1024;
 type Field = keyof typeof MAX;
@@ -81,6 +95,64 @@ const labelled = (p: Project): Project => {
   const { folderLabel: _old, ...rest } = p;
   return p.folder ? { ...rest, folderLabel: shortenHome(p.folder) } : rest;
 };
+
+/**
+ * Folders inside `input` on this computer, for choosing a project's folder
+ * without typing the path. Only folders are listed, never files; an absent or
+ * relative path is refused in plain words. With no path, starts at this
+ * computer's work folder when it exists, else the home folder.
+ */
+export function listFolders(input: unknown, opts: { cwd?: string } = {}): FolderListing {
+  const asked = typeof input === "string" ? input.trim() : "";
+  const cwd = opts.cwd?.trim();
+  const start =
+    asked ||
+    (cwd && existsSync(expandHome(cwd)) && statSync(expandHome(cwd)).isDirectory() ? cwd : "~");
+  const expanded = expandHome(start);
+  if (!isAbsolute(expanded)) throw new Error("Use the folder's full path, or start it with ~/");
+  if (!existsSync(expanded) || !statSync(expanded).isDirectory())
+    throw new Error(`There's no folder ${asked || start} on this computer.`);
+  const path = resolve(expanded);
+  const folders: FolderListing["folders"] = [];
+  const LIMIT = 500;
+  let truncated = false;
+  try {
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.name.startsWith(".")) continue;
+      if (folders.length >= LIMIT) {
+        truncated = true;
+        break;
+      }
+      let isDir = entry.isDirectory();
+      if (!isDir && entry.isSymbolicLink()) {
+        try {
+          isDir = statSync(join(path, entry.name)).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (isDir) folders.push({ name: entry.name, path: join(path, entry.name) });
+    }
+  } catch (e) {
+    throw new Error(`Can't read the folders in ${shortenHome(path)}: ${(e as Error).message}`);
+  }
+  folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  const shortcuts: FolderListing["shortcuts"] = [{ name: "Home", path: homedir() }];
+  if (cwd) {
+    const work = resolve(expandHome(cwd));
+    if (work !== homedir() && existsSync(work) && statSync(work).isDirectory())
+      shortcuts.push({ name: "Work folder", path: work });
+  }
+  const parent = dirname(path) === path ? null : dirname(path);
+  return {
+    path,
+    label: shortenHome(path),
+    parent: parent ? shortenHome(parent) : null,
+    folders: folders.map((f) => ({ ...f, path: shortenHome(f.path) })),
+    shortcuts: shortcuts.map((s) => ({ ...s, path: shortenHome(s.path) })),
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
 
 export class ProjectStore {
   private projects: Project[] = [];

@@ -14,6 +14,7 @@ import { formatNpub } from "../lib/npub";
 
 import { AccountName, AccountsShown, useAccountName, useComputerAccounts } from "./accounts";
 import { useAgentStore } from "./agentStore";
+import { FolderField } from "./FolderPicker";
 import { notSaved } from "./projectParts";
 import { saveProject, type Project } from "./projects";
 
@@ -97,11 +98,11 @@ export function ProjectDialog({
             multiline
             maxRows={4}
           />
-          <TextField
+          <FolderField
             label="Folder on your computer (optional)"
             placeholder="~/Documents/launch"
             value={folder}
-            onChange={(e) => setFolder(e.target.value)}
+            onChange={setFolder}
           />
           {folder.trim() && (
             <TextField

@@ -16,6 +16,7 @@ import type { AgentInfo } from "../ai/acp/acpClient";
 
 import { useAgentStore } from "./agentStore";
 import { requestReview, type ProjectCard } from "./boards";
+import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { message, Problem } from "./projectParts";
 
@@ -107,13 +108,12 @@ export function ReviewDialog({
             slotProps={{ htmlInput: { maxLength: 4000 } }}
           />
           {onAsk && (
-            <TextField
-              size="small"
+            <FolderField
               label={`Folder on ${savedHomeNode()?.name ?? "your computer"} (optional)`}
               placeholder="~/Documents/project"
               value={folder}
               disabled={starting}
-              onChange={(e) => setFolder(e.target.value)}
+              onChange={setFolder}
               helperText="Where the agent works on this project. Leave empty to use that computer's work folder."
             />
           )}

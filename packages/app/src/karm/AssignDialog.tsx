@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { useAccountName } from "./accounts";
 import { AgentFields } from "./AgentFields";
+import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { message, Problem } from "./projectParts";
 import { agentsHere, otherComputers, runOnOther, type OtherComputer, type RunAgent } from "./runs";
@@ -160,13 +161,12 @@ export function AssignDialog({
             }}
           />
           {place === HERE && hasHere && !projectId && (
-            <TextField
-              size="small"
+            <FolderField
               label={`Folder on ${savedHomeNode()?.name ?? "your computer"} (optional)`}
               placeholder="~/Documents/project"
               value={folder}
               disabled={starting}
-              onChange={(e) => setFolder(e.target.value)}
+              onChange={setFolder}
               helperText="Where the agent works on this project. Leave empty to use that computer's work folder."
             />
           )}

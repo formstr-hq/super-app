@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { ProjectStore } from "./projects";
+import { listFolders, ProjectStore } from "./projects";
 
 let dir: string;
 let file: string;
@@ -47,6 +47,26 @@ describe("ProjectStore", () => {
     expect(p).toMatchObject({ folder: homedir(), folderLabel: "~" });
     expect(store.save({ id: p.id, folder: dir }).folderLabel).toBe(dir);
     expect(store.save({ id: p.id, folder: "" }).folderLabel).toBeUndefined();
+  });
+
+  it("lists only the folders that exist for the folder picker", () => {
+    mkdirSync(join(dir, "work", "Beta"), { recursive: true });
+    mkdirSync(join(dir, "work", "alpha"), { recursive: true });
+    mkdirSync(join(dir, "work", "empty"), { recursive: true });
+    writeFileSync(join(dir, "work", "notes.md"), "x");
+    const listing = listFolders(join(dir, "work"), { cwd: join(dir, "work") });
+    expect(listing.label).toBe(join(dir, "work"));
+    expect(listing.folders.map((f) => f.name)).toEqual(["alpha", "Beta", "docs", "empty"]);
+    expect(listing.folders[0].path).toBe(join(dir, "work", "alpha"));
+    expect(listing.parent).toBe(join(dir));
+    expect(listing.shortcuts.map((s) => s.name)).toEqual(["Home", "Work folder"]);
+    expect(() => listFolders(join(dir, "missing"))).toThrow(/no folder/);
+    expect(() => listFolders("work")).toThrow(/full path/);
+    // A folder with no child folders is still a valid place to choose.
+    expect(listFolders(join(dir, "work", "empty")).folders).toEqual([]);
+    // With no path, starts at the work folder when it exists, else the home folder.
+    expect(listFolders("", { cwd: join(dir, "work") }).label).toBe(join(dir, "work"));
+    expect(listFolders("", { cwd: join(dir, "missing") }).path).toBe(homedir());
   });
 
   it("keeps the context file inside the project's folder", () => {
