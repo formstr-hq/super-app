@@ -79,12 +79,12 @@ export function Invitations({
             </Typography>
           </Box>
           <FolderField
-            label={`Folder on ${computer} (optional)`}
+            label="Project folder (optional)"
             placeholder="~/Documents/project"
             value={folders[i.invitation.wrapId] ?? ""}
             disabled={busy}
             onChange={(value) => setFolders((all) => ({ ...all, [i.invitation.wrapId]: value }))}
-            helperText="Leave empty to use that computer's work folder. You can change it later."
+            helperText={`On ${computer}. Leave empty to use its work folder. You can change it later.`}
             sx={{ flex: "1 1 220px" }}
           />
           <Button

@@ -86,33 +86,35 @@ export function FolderPickerDialog({
   const [listing, setListing] = useState<FolderListing | null>(null);
   const [loading, setLoading] = useState(true);
   const [problem, setProblem] = useState<string | null>(null);
-  const [asked, setAsked] = useState<string | undefined>(initialPath);
+  const [pathInput, setPathInput] = useState(initialPath ?? "");
 
-  const load = useCallback(async (path?: string, fallback = false) => {
+  const load = useCallback(async (path?: string, opts: { fallback?: boolean } = {}) => {
     setLoading(true);
     setProblem(null);
-    setAsked(path);
     try {
-      setListing(await listFolders(path));
+      const next = await listFolders(path);
+      setListing(next);
+      setPathInput(next.label);
     } catch (e) {
-      if (!fallback && path) {
-        // The typed path is gone (or a typo): show the nearest useful start and why.
-        setProblem(message(e));
+      setProblem(message(e));
+      if (opts.fallback && path) {
+        // A typed starting path is gone (or a typo): show the nearest useful start and why.
         try {
-          setListing(await listFolders());
-          return;
+          const next = await listFolders();
+          setListing(next);
+          setPathInput(next.label);
         } catch {
           /* fall through to the original message */
         }
       }
-      setProblem(message(e));
+      // Otherwise stay in the folder already shown, so the wrong one can't be picked.
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load(initialPath);
+    void load(initialPath, { fallback: true });
   }, [initialPath, load]);
 
   return (
@@ -122,6 +124,30 @@ export function FolderPickerDialog({
         <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
           Folders on your computer. Pick the one where the agent should work.
         </Typography>
+        <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+          <TextField
+            fullWidth
+            size="small"
+            label="Path"
+            placeholder="~/Documents/project"
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void load(pathInput, { fallback: !listing });
+              }
+            }}
+          />
+          <Button
+            variant="outlined"
+            disabled={loading || !pathInput.trim()}
+            onClick={() => void load(pathInput, { fallback: !listing })}
+            sx={{ flexShrink: 0 }}
+          >
+            Go
+          </Button>
+        </Box>
         {problem && <Problem text={problem} />}
         {listing && (
           <>
@@ -194,7 +220,7 @@ export function FolderPickerDialog({
             </Box>
             {listing.truncated && (
               <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
-                Too many folders here to list them all. Type the rest of the path or go up.
+                Showing the first 500 folders. Type the rest of the path above to go straight to it.
               </Typography>
             )}
           </>
@@ -203,20 +229,6 @@ export function FolderPickerDialog({
           <Box sx={{ display: "grid", placeItems: "center", py: 5 }}>
             <CircularProgress size={22} aria-label="Looking for folders" />
           </Box>
-        )}
-        {!listing && !loading && (
-          <TextField
-            size="small"
-            label="Path"
-            placeholder="~/Documents/project"
-            defaultValue={asked ?? ""}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void load((e.target as HTMLInputElement).value);
-              }
-            }}
-          />
         )}
       </DialogContent>
       <DialogActions>

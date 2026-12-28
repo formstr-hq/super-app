@@ -12,6 +12,7 @@ const project = { id: "p1", name: "Launch", conversations: [] } as unknown as Pr
 
 describe("a project without a folder", () => {
   beforeEach(() => {
+    localStorage.clear();
     api.saveProject.mockReset().mockResolvedValue({ ...project, folder: "/home/me/launch" });
     api.listFolders.mockReset();
   });
@@ -20,7 +21,7 @@ describe("a project without a folder", () => {
     render(<ProjectFolderPrompt project={project} />);
     expect(screen.getByText(/Choose this project's folder/)).toBeTruthy();
     expect(screen.getByText(/Agents on studio work in this folder/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(/Folder on studio/), {
+    fireEvent.change(screen.getByLabelText(/project folder/i), {
       target: { value: "~/work/launch" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save folder" }));
@@ -32,7 +33,7 @@ describe("a project without a folder", () => {
   it("stays open and says why when the folder didn't work", async () => {
     api.saveProject.mockRejectedValue(new Error("There's no folder /gone on this computer."));
     render(<ProjectFolderPrompt project={project} />);
-    fireEvent.change(screen.getByLabelText(/Folder on studio/), {
+    fireEvent.change(screen.getByLabelText(/project folder/i), {
       target: { value: "/gone" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save folder" }));
@@ -40,5 +41,14 @@ describe("a project without a folder", () => {
       "textContent",
       "There's no folder /gone on this computer.",
     );
+  });
+
+  it("can be dismissed for a project that doesn't need a folder", () => {
+    const view = render(<ProjectFolderPrompt project={project} />);
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByText(/Choose this project's folder/)).toBeNull();
+    view.unmount();
+    render(<ProjectFolderPrompt project={project} />);
+    expect(screen.queryByText(/Choose this project's folder/)).toBeNull();
   });
 });

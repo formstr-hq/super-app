@@ -99,10 +99,11 @@ export function ProjectDialog({
             maxRows={4}
           />
           <FolderField
-            label="Folder on your computer (optional)"
+            label="Project folder (optional)"
             placeholder="~/Documents/launch"
             value={folder}
             onChange={setFolder}
+            helperText="The folder on your computer where agents work on this project."
           />
           {folder.trim() && (
             <TextField

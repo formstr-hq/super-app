@@ -233,7 +233,23 @@ export function ProjectFolderPrompt({
   const [folder, setFolder] = useState("");
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const dismissedKey = `karm:project-folder-dismissed:${project.id}`;
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(dismissedKey) === "1";
+    } catch {
+      return false;
+    }
+  });
   const computer = savedHomeNode()?.name ?? "your computer";
+  const dismiss = () => {
+    try {
+      localStorage.setItem(dismissedKey, "1");
+    } catch {
+      /* storage unavailable: hide for now */
+    }
+    setDismissed(true);
+  };
   const save = async () => {
     const chosen = folder.trim();
     if (!chosen) return;
@@ -248,6 +264,7 @@ export function ProjectFolderPrompt({
       setSaving(false);
     }
   };
+  if (dismissed) return null;
   return (
     <Box
       sx={{ mt: 1.5, p: 1.5, border: 1, borderColor: "divider", borderRadius: 2 }}
@@ -259,14 +276,17 @@ export function ProjectFolderPrompt({
         's work folder instead.
       </Typography>
       <FolderField
-        label={`Folder on ${computer} (optional)`}
+        label="Project folder (optional)"
         placeholder="~/Documents/launch"
-        helperText="Choose an existing folder, or type its path."
+        helperText={`On ${computer}. Choose an existing folder, or type its path.`}
         value={folder}
         disabled={disabled || saving}
         onChange={setFolder}
       />
-      <Box sx={{ display: "flex", justifyContent: "flex-end", mt: 1 }}>
+      <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1, mt: 1 }}>
+        <Button size="small" color="inherit" onClick={dismiss}>
+          Not now
+        </Button>
         <Button
           size="small"
           variant="contained"
@@ -425,7 +445,7 @@ export function ProjectPage() {
               {project.folderLabel ?? project.folder}
             </Typography>
           ) : (
-            <ProjectFolderPrompt project={project} disabled={!connected} />
+            <ProjectFolderPrompt key={project.id} project={project} disabled={!connected} />
           )}
           {project.account && (
             <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>

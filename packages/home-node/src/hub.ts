@@ -989,6 +989,11 @@ export class AgentHub {
           return reply({
             result: listFolders(params.path, { cwd: this.opts.workFolder() }),
           });
+        case "_karm/projects/linked": {
+          const coordinate = String(params.coordinate ?? "");
+          const project = store.list().find((p) => p.shared?.coordinate === coordinate);
+          return reply({ result: project ? { project: this.shown(project) } : {} });
+        }
         case "_karm/projects/context":
           return reply({ result: store.readContext(params.id) });
         case "_karm/projects/save_context":

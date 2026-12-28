@@ -105,24 +105,21 @@ const labelled = (p: Project): Project => {
 export function listFolders(input: unknown, opts: { cwd?: string } = {}): FolderListing {
   const asked = typeof input === "string" ? input.trim() : "";
   const cwd = opts.cwd?.trim();
-  const start =
-    asked ||
-    (cwd && existsSync(expandHome(cwd)) && statSync(expandHome(cwd)).isDirectory() ? cwd : "~");
+  const start = asked || (cwd && isFolder(cwd) ? cwd : "~");
   const expanded = expandHome(start);
   if (!isAbsolute(expanded)) throw new Error("Use the folder's full path, or start it with ~/");
-  if (!existsSync(expanded) || !statSync(expanded).isDirectory())
-    throw new Error(`There's no folder ${asked || start} on this computer.`);
+  let info;
+  try {
+    info = statSync(expanded);
+  } catch (e) {
+    throw folderError(e, asked || start);
+  }
+  if (!info.isDirectory()) throw new Error(`There's no folder ${asked || start} on this computer.`);
   const path = resolve(expanded);
-  const folders: FolderListing["folders"] = [];
-  const LIMIT = 500;
-  let truncated = false;
+  const all: FolderListing["folders"] = [];
   try {
     for (const entry of readdirSync(path, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue;
-      if (folders.length >= LIMIT) {
-        truncated = true;
-        break;
-      }
       let isDir = entry.isDirectory();
       if (!isDir && entry.isSymbolicLink()) {
         try {
@@ -131,17 +128,18 @@ export function listFolders(input: unknown, opts: { cwd?: string } = {}): Folder
           isDir = false;
         }
       }
-      if (isDir) folders.push({ name: entry.name, path: join(path, entry.name) });
+      if (isDir) all.push({ name: entry.name, path: join(path, entry.name) });
     }
   } catch (e) {
-    throw new Error(`Can't read the folders in ${shortenHome(path)}: ${(e as Error).message}`);
+    throw folderError(e, path);
   }
-  folders.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  all.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  const LIMIT = 500;
+  const folders = all.slice(0, LIMIT);
   const shortcuts: FolderListing["shortcuts"] = [{ name: "Home", path: homedir() }];
   if (cwd) {
     const work = resolve(expandHome(cwd));
-    if (work !== homedir() && existsSync(work) && statSync(work).isDirectory())
-      shortcuts.push({ name: "Work folder", path: work });
+    if (work !== homedir() && isFolder(work)) shortcuts.push({ name: "Work folder", path: work });
   }
   const parent = dirname(path) === path ? null : dirname(path);
   return {
@@ -150,8 +148,25 @@ export function listFolders(input: unknown, opts: { cwd?: string } = {}): Folder
     parent: parent ? shortenHome(parent) : null,
     folders: folders.map((f) => ({ ...f, path: shortenHome(f.path) })),
     shortcuts: shortcuts.map((s) => ({ ...s, path: shortenHome(s.path) })),
-    ...(truncated ? { truncated: true } : {}),
+    ...(all.length > LIMIT ? { truncated: true } : {}),
   };
+}
+
+function isFolder(path: string): boolean {
+  try {
+    return statSync(expandHome(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function folderError(e: unknown, path: string): Error {
+  const code = (e as NodeJS.ErrnoException)?.code;
+  if (code === "EACCES" || code === "EPERM")
+    return new Error("You don't have permission to open this folder.");
+  if (code === "ENOENT" || code === "ENOTDIR")
+    return new Error(`There's no folder ${shortenHome(path)} on this computer.`);
+  return new Error(`Can't read the folders in ${shortenHome(path)}. Try another folder.`);
 }
 
 export class ProjectStore {

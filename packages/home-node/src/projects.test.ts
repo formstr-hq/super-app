@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -67,6 +68,29 @@ describe("ProjectStore", () => {
     // With no path, starts at the work folder when it exists, else the home folder.
     expect(listFolders("", { cwd: join(dir, "work") }).label).toBe(join(dir, "work"));
     expect(listFolders("", { cwd: join(dir, "missing") }).path).toBe(homedir());
+  });
+
+  it("says plainly when a folder can't be opened", () => {
+    if (process.getuid?.() === 0) return;
+    const locked = join(dir, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o000);
+    try {
+      expect(() => listFolders(locked)).toThrow("You don't have permission to open this folder.");
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  });
+
+  it("caps a huge folder alphabetically, not in filesystem order", () => {
+    const big = join(dir, "big");
+    mkdirSync(big);
+    for (let i = 0; i < 505; i++) mkdirSync(join(big, `d${String(i).padStart(3, "0")}`));
+    const listing = listFolders(big);
+    expect(listing.truncated).toBe(true);
+    expect(listing.folders).toHaveLength(500);
+    expect(listing.folders[0].name).toBe("d000");
+    expect(listing.folders.at(-1)?.name).toBe("d499");
   });
 
   it("keeps the context file inside the project's folder", () => {

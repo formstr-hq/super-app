@@ -140,6 +140,7 @@ export function ProjectCardDialog({
   onGive: customGive,
   onAskReview: customAskReview,
   board,
+  projectFolder,
 }: {
   project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
@@ -150,6 +151,8 @@ export function ProjectCardDialog({
   onGive?: (agent?: string, model?: string, folder?: string) => Promise<unknown>;
   /** The board, if it's shared: teammates may let you use their computers. */
   board?: () => Promise<KanbanBoard>;
+  /** The connected computer's saved folder for this shared project, if it already has one. */
+  projectFolder?: string;
   onAskReview?: (agent: string, instructions: string, folder?: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
@@ -498,6 +501,7 @@ export function ProjectCardDialog({
             cardId={card.id}
             onGive={give}
             board={board}
+            savedFolder={projectFolder}
             onAsked={setAsked}
             onClose={() => setAssigning(false)}
           />
@@ -507,6 +511,7 @@ export function ProjectCardDialog({
             projectId={project.id}
             card={card}
             onAsk={customAskReview}
+            savedFolder={projectFolder}
             onClose={() => setAskingReview(false)}
           />
         )}

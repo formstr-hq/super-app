@@ -58,4 +58,38 @@ describe("choosing a project's folder on the home node", () => {
     expect(await screen.findByText(/There's no folder \/gone/)).toBeTruthy();
     expect(await screen.findByText("work")).toBeTruthy();
   });
+
+  it("stays in the current folder when one can't be opened", async () => {
+    api.listFolders.mockImplementation(async (path?: string) => {
+      if (path === "~/code/locked")
+        throw new Error("You don't have permission to open this folder.");
+      if (path === "~/code")
+        return listing("code", [{ name: "locked", path: "~/code/locked" }], "~");
+      return listing(
+        "",
+        [
+          { name: "code", path: "~/code" },
+          { name: "work", path: "~/work" },
+        ],
+        null,
+      );
+    });
+    let value = "";
+    render(
+      <FolderField
+        label="Folder"
+        value={value}
+        onChange={(next) => {
+          value = next;
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder" }));
+    fireEvent.click(await screen.findByText("code"));
+    fireEvent.click(await screen.findByText("locked"));
+    expect(await screen.findByText(/don't have permission/i)).toBeTruthy();
+    expect(screen.getByText("locked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
+    await waitFor(() => expect(value).toBe("~/code"));
+  });
 });

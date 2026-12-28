@@ -36,6 +36,7 @@ export function AssignDialog({
   cardId,
   onGive,
   board,
+  savedFolder,
   onAsked,
   onClose,
 }: {
@@ -46,11 +47,14 @@ export function AssignDialog({
   onGive?: (agent?: string, model?: string, folder?: string) => Promise<unknown>;
   /** The shared board, if it's shared. */
   board?: () => Promise<KanbanBoard>;
+  /** The connected computer's folder for this shared project, if it already has one. */
+  savedFolder?: string;
   /** Another computer took it. */
   onAsked: (computer: string) => void;
   onClose: () => void;
 }) {
   const hasHere = !!onGive;
+  const computer = savedHomeNode()?.name ?? "your computer";
   const [here, setHere] = useState<RunAgent[] | null>(null);
   const [others, setOthers] = useState<{ board: KanbanBoard; found: OtherComputer[] } | null>(null);
   const [looking, setLooking] = useState(false);
@@ -160,15 +164,20 @@ export function AssignDialog({
               setModel(m);
             }}
           />
-          {place === HERE && hasHere && !projectId && (
+          {place === HERE && hasHere && !projectId && !savedFolder && (
             <FolderField
-              label={`Folder on ${savedHomeNode()?.name ?? "your computer"} (optional)`}
+              label="Project folder (optional)"
               placeholder="~/Documents/project"
               value={folder}
               disabled={starting}
               onChange={setFolder}
-              helperText="Where the agent works on this project. Leave empty to use that computer's work folder."
+              helperText={`On ${computer}. Where the agent works on this project. Leave empty to use its work folder.`}
             />
+          )}
+          {place === HERE && hasHere && !projectId && savedFolder && (
+            <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+              Works in {savedFolder} on {computer}. Change the folder from the project page.
+            </Typography>
           )}
           {other && (
             <Typography sx={{ fontSize: 13, color: "text.secondary" }}>

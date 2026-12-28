@@ -1,8 +1,9 @@
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import { ArrowLeft } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { useAgentStore } from "./agentStore";
+import { karmRequest, useAgentStore } from "./agentStore";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
@@ -24,6 +25,26 @@ export function SharedProjectPage() {
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
   const onComputer = connected && hasAgents;
+  const [savedFolder, setSavedFolder] = useState<string | undefined>();
+  const coordinate = opened?.board ? `32301:${opened.board.pubkey}:${opened.board.id}` : undefined;
+  useEffect(() => {
+    setSavedFolder(undefined);
+    if (!connected || !coordinate || !pubkey || locked) return;
+    let over = false;
+    void (async () => {
+      try {
+        const res = await karmRequest<{
+          project?: { folder?: string; folderLabel?: string } | null;
+        }>("projects/linked", { coordinate });
+        if (!over) setSavedFolder(res?.project?.folderLabel ?? res?.project?.folder);
+      } catch {
+        /* this computer may be older, or the page went away meanwhile */
+      }
+    })();
+    return () => {
+      over = true;
+    };
+  }, [connected, coordinate, pubkey, locked]);
   const localProject = async (folder?: string) => {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
     return attachSharedProject(opened.board, await findSharedProject(id), folder);
@@ -93,6 +114,7 @@ export function SharedProjectPage() {
               onOpenDoc={() => {}}
               onClose={() => setParams({})}
               board={() => Promise.resolve(opened.board)}
+              projectFolder={savedFolder}
               onGive={
                 onComputer
                   ? (agent, model, folder) => runOnComputer("give", agent, { model, folder })

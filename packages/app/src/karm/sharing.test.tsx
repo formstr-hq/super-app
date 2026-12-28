@@ -240,7 +240,7 @@ describe("sharing a project", () => {
     request.mockClear();
     const joined = vi.fn();
     render(<Invitations projects={[]} onJoined={joined} />);
-    fireEvent.change(await screen.findByLabelText(/folder on .*optional/i), {
+    fireEvent.change(await screen.findByLabelText(/project folder/i), {
       target: { value: "~/work/karm" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Join" }));
