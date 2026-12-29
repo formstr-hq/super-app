@@ -273,6 +273,7 @@ export class AgentHub {
             open: (sessionId, agent, cwd) => this.openFor(sessionId, agent, cwd),
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
+            isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
             // "Claude Code (yours)" tells copies apart in menus; on a card it's just Claude Code.
             agentName: (id) => this.spec(id)?.name.replace(/ \([^)]*\)$/, "") ?? "The agent",
             boardChanged: (projectId) => this.announceBoard(projectId),

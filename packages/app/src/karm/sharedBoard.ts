@@ -27,7 +27,7 @@ import {
   type ColumnId,
   type ProjectCard,
 } from "./boards";
-import { teamSdk } from "./sharing";
+import { peopleOn, teamSdk } from "./sharing";
 
 const HEX = /^[0-9a-f]{64}$/;
 const isoOf = (seconds: number) => new Date(seconds * 1000).toISOString();
@@ -98,6 +98,7 @@ export function readCards(
         description: c.description,
         author,
         column: COLUMNS.find((x) => x.id === c.status)?.id ?? "todo",
+        assignees: c.assignees.filter((p) => HEX.test(p)),
         agent: worker?.[1] || undefined,
         agentName: nameOf(worker?.[4]),
         model: nameOf(worker?.[5]),
@@ -142,6 +143,7 @@ export async function fetchShared(board: KanbanBoard, sdk = teamSdk): Promise<Sh
 // What a computer keeps (home-node/src/boards.ts). It would cut off anything longer.
 const MAX = { title: 200, description: 20_000, comment: 8000, target: 2000 };
 const MAX_LINKS = 50;
+const MAX_ASSIGNEES = 50;
 function text(value: string, field: keyof typeof MAX): string {
   const v = value.trim();
   if (v.length > MAX[field]) throw new Error(`That ${field} is too long.`);
@@ -241,6 +243,19 @@ export function sharedWrites(
         id,
         (await linkTags(id)).filter((t) => t[1] !== linkId),
       ),
+    async assignCard(_, id, person, assigned) {
+      const now = await current();
+      const { assignees } = find(now, id);
+      if (assignees.includes(person) === assigned) return;
+      // Someone who left can still be taken off.
+      if (assigned && !peopleOn(now.board).some((p) => p.pubkey === person))
+        throw new Error("That person isn't on this project.");
+      if (assigned && assignees.length >= MAX_ASSIGNEES)
+        throw new Error("This card is assigned to too many people.");
+      await change(id, {
+        assignees: assigned ? [...assignees, person] : assignees.filter((p) => p !== person),
+      });
+    },
     async deleteCard(_, id) {
       const now = await current();
       changed({ card: await teamSdk.binCard(now.board, find(now, id)) });

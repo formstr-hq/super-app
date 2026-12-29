@@ -19,13 +19,14 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
+import { AssignedToYou, assignedTo, CardRow } from "./assignees";
 import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
 import { ago } from "./ConversationList";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
 import { PeopleDialog } from "./PeopleDialog";
-import { ActivityLabel, ProjectBoard } from "./ProjectBoard";
+import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { ProjectDialog } from "./ProjectDialog";
 import { DocRow, ProjectDoc, ProjectDocs, useDocs } from "./ProjectDocs";
@@ -43,8 +44,8 @@ import {
 } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
 import { RelayCopies } from "./RelayCopies";
-import { boardOf, sendingText } from "./sharing";
-import { StatusLine } from "./SyncLine";
+import { boardOf, peopleIn, sendingText } from "./sharing";
+import { CHECKING, StatusLine, upToDate } from "./SyncLine";
 
 /** What agents read first in this project: the file itself, editable here. */
 function Context({ project }: { project: Project }) {
@@ -131,33 +132,6 @@ function Kept({
 
 type View = "overview" | "board" | "docs";
 
-function WaitingRow({ card, onOpen }: { card: ProjectCard; onOpen: () => void }) {
-  const activity = useCardActivity()(card);
-  return (
-    <ButtonBase
-      onClick={onOpen}
-      sx={{
-        display: "flex",
-        width: "100%",
-        textAlign: "left",
-        gap: 1.5,
-        py: 1.25,
-        borderTop: 1,
-        borderColor: "divider",
-      }}
-    >
-      <Typography sx={{ flex: 1, minWidth: 0, fontSize: 15 }}>{card.title}</Typography>
-      {activity === "asking" ? (
-        <ActivityLabel activity={activity} />
-      ) : (
-        <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
-          in Review · {ago(card.updatedAt)}
-        </Typography>
-      )}
-    </ButtonBase>
-  );
-}
-
 /** What needs you first, then the board and docs in brief. */
 function Glance({
   project,
@@ -170,15 +144,19 @@ function Glance({
 }) {
   const activity = useCardActivity();
   const { docs } = useDocs(project);
+  const me = project.shared && project.account?.pubkey;
+  // Yours are listed as such already.
+  const mine = new Set(assignedTo(cards ?? [], me));
   const waiting = (cards ?? []).filter(
-    (c) => activity(c) === "asking" || (c.column === "review" && !activity(c)),
+    (c) => !mine.has(c) && (activity(c) === "asking" || (c.column === "review" && !activity(c))),
   );
   return (
     <>
+      <AssignedToYou cards={cards ?? []} me={me} onOpen={(card) => go({ tab: "board", card })} />
       {waiting.length > 0 && (
         <Section title="Waiting for you">
           {waiting.map((c) => (
-            <WaitingRow key={c.id} card={c} onOpen={() => go({ tab: "board", card: c.id })} />
+            <CardRow key={c.id} card={c} onOpen={() => go({ tab: "board", card: c.id })} />
           ))}
         </Section>
       )}
@@ -407,7 +385,9 @@ export function ProjectPage() {
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
-      {project.shared && <SharedNote project={project} shared={project.shared} />}
+      {project.shared && (
+        <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
+      )}
 
       {view === "board" && !board.cards && !board.problem && (
         <CircularProgress size={22} aria-label="Opening the board" />
@@ -445,7 +425,12 @@ export function ProjectPage() {
               {project.folderLabel ?? project.folder}
             </Typography>
           ) : (
-            <ProjectFolderPrompt key={project.id} project={project} disabled={!connected} />
+            // Not the same key as "Where it stands" below: React would leave copies of it behind.
+            <ProjectFolderPrompt
+              key={`folder-${project.id}`}
+              project={project}
+              disabled={!connected}
+            />
           )}
           {project.account && (
             <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>
@@ -524,6 +509,10 @@ export function ProjectPage() {
           card={card}
           onMove={(column) => board.move(card.id, column)}
           board={project.shared && !project.shared.removed ? () => boardOf(project) : undefined}
+          me={project.shared && project.account?.pubkey}
+          loadPeople={
+            project.shared && !project.shared.removed ? () => peopleIn(project) : undefined
+          }
           onOpenDoc={(path) => go({ tab: "docs", doc: path })}
           onClose={() => go({ tab: "board" })}
         />
@@ -564,18 +553,40 @@ export function ProjectPage() {
 function SharedNote({
   project,
   shared,
+  onChecked,
 }: {
   project: Project;
   shared: NonNullable<Project["shared"]>;
+  /** The computer has asked the relays: get its board again. */
+  onChecked: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const check = async () => {
+    setChecking(true);
+    setFailed(null);
+    try {
+      const now = await karmRequest<{ problem?: string }>("share/refresh", {
+        projectId: project.id,
+      });
+      // What went wrong comes with the project, and is said below.
+      if (!now?.problem) setCheckedAt(new Date());
+      onChecked();
+    } catch (e) {
+      setFailed(message(e));
+    } finally {
+      setChecking(false);
+    }
+  };
   const text = shared.removed
     ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
     : shared.problem
       ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
       : shared.waiting
         ? sendingText(shared)
-        : "The shared board is up to date";
+        : upToDate("The shared board is up to date", checkedAt);
   if (shared.removed)
     return (
       <Typography role="status" sx={{ my: 1, fontSize: 13, color: "text.secondary" }}>
@@ -584,7 +595,14 @@ function SharedNote({
     );
   return (
     <Box sx={{ my: 1 }}>
-      <StatusLine text={text} open={open} onToggle={() => setOpen(!open)} />
+      <StatusLine
+        text={checking ? CHECKING : text}
+        open={open}
+        onToggle={() => setOpen(!open)}
+        onCheck={() => void check()}
+        checking={checking}
+      />
+      <Problem text={failed} />
       {open && (
         <RelayCopies
           openBoard={() => boardOf(project)}

@@ -48,6 +48,8 @@ export interface ProjectCard {
   /** Others who changed its title or description since. */
   editors?: Author[];
   column: ColumnId;
+  /** The people it's assigned to, by public key (assignees.tsx). */
+  assignees?: string[];
   agent?: string;
   sessionId?: string;
   /** The agent's name and model, also when it's on someone else's computer. */
@@ -98,6 +100,9 @@ export const unlinkFromCard = (projectId: string, cardId: string, linkId: string
   board("unlink")(projectId, { cardId, linkId });
 export const deleteCard = (projectId: string, cardId: string) =>
   board("delete")(projectId, { cardId });
+/** Assign a card to someone on the project, or take them off it. */
+export const assignCard = (projectId: string, cardId: string, person: string, assigned: boolean) =>
+  board("assign")(projectId, { cardId, person, assigned });
 /** Start an agent on a card, in a conversation of its own. */
 export const giveCard = (projectId: string, cardId: string, agent?: string, model?: string) =>
   board("give")(projectId, { cardId, agent, model });
@@ -120,6 +125,7 @@ export interface CardWrites {
   linkToCard: typeof linkToCard;
   unlinkFromCard: typeof unlinkFromCard;
   deleteCard: typeof deleteCard;
+  assignCard: typeof assignCard;
   /** There's no computer: no agents, docs or conversations. */
   away?: boolean;
 }
@@ -132,6 +138,7 @@ export const CardWritesContext = createContext<CardWrites>({
   linkToCard,
   unlinkFromCard,
   deleteCard,
+  assignCard,
 });
 
 /** Has a review found something that the agent who did the work hasn't been told? */
@@ -192,6 +199,9 @@ export function useBoard(projectId: string) {
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const [cards, setCards] = useState<ProjectCard[] | null>(() => seen.get(projectId) ?? null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [asked, setAsked] = useState(0);
+  /** Get it from the computer again, in case news of a change got lost. */
+  const reload = useCallback(() => setAsked((n) => n + 1), []);
 
   useEffect(() => setCards(seen.get(projectId) ?? null), [projectId]);
   useEffect(() => {
@@ -209,7 +219,7 @@ export function useBoard(projectId: string) {
     return () => {
       current = false;
     };
-  }, [projectId, changes, connected]);
+  }, [projectId, changes, connected, asked]);
 
   const move = useCallback(
     async (cardId: string, column: ColumnId, index?: number) => {
@@ -227,5 +237,5 @@ export function useBoard(projectId: string) {
     [cards, projectId],
   );
 
-  return { cards, problem, move };
+  return { cards, problem, move, reload };
 }

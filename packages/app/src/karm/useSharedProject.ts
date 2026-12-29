@@ -43,10 +43,26 @@ export function useSharedProject(id: string) {
     setTries((n) => n + 1);
   }, []);
 
+  const [checking, setChecking] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
+
   /** The board from the relays, for writing. */
   const live = useRef<SharedBoard | null>(null);
   const reload = useRef<() => Promise<void>>(async () => {});
   const loading = useRef<Promise<void> | null>(null);
+  /** Listen for changes anew, in case that had quietly stopped. */
+  const rewatch = useRef(false);
+  /** Someone asked whether anything changed. */
+  const check = useCallback(async () => {
+    teamRelays.wake();
+    rewatch.current = true;
+    setChecking(true);
+    try {
+      await reload.current();
+    } finally {
+      setChecking(false);
+    }
+  }, []);
 
   useEffect(() => {
     live.current = null;
@@ -54,6 +70,7 @@ export function useSharedProject(id: string) {
     setCurrent(false);
     setProblem(null);
     setFailedMove(null);
+    setCheckedAt(null);
   }, [id, pubkey]);
 
   useEffect(() => {
@@ -79,7 +96,8 @@ export function useSharedProject(id: string) {
         if (stale()) return;
         // Who to listen to, and under which keys, comes from the board.
         // Only when that changes: a new watch repeats the last minute, which would load again.
-        if (!watch || board.team!.lastChange !== watched) {
+        if (!watch || rewatch.current || board.team!.lastChange !== watched) {
+          rewatch.current = false;
           watch?.unsub();
           watch = teamSdk.watchTeam(board, () => soon());
           watched = board.team!.lastChange;
@@ -89,6 +107,7 @@ export function useSharedProject(id: string) {
         live.current = next;
         setOpened(next);
         setCurrent(true);
+        setCheckedAt(new Date());
         setProblem(null);
       } catch (e) {
         saved = undefined;
@@ -171,6 +190,7 @@ export function useSharedProject(id: string) {
       linkToCard: counted(all.linkToCard),
       unlinkFromCard: counted(all.unlinkFromCard),
       deleteCard: counted(all.deleteCard),
+      assignCard: counted(all.assignCard),
       move: counted(all.move),
     } satisfies CardWrites & { move: unknown };
   }, [pubkey]);
@@ -198,6 +218,9 @@ export function useSharedProject(id: string) {
     current,
     saving: saving > 0,
     again,
+    check,
+    checking,
+    checkedAt,
     pubkey,
     locked,
   };

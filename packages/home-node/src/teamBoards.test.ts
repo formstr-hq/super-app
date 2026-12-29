@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -190,6 +190,59 @@ describe("a shared project", () => {
       ...Array(4).fill(32304),
     ]);
     expect(cards(b).map((c) => c.comments.length)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("shares who a card is assigned to, and keeps both when two people assign someone", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    await shared(a, b);
+    await ask(a, "refresh");
+    expect((await ask(a, "info")).people).toEqual([a.pubkey, b.pubkey]);
+
+    a.boards.setAssigned(a.id, card.id, b.pubkey, true);
+    await until(() => titled(b, "Plan")?.assignees?.includes(b.pubkey));
+    b.boards.setAssigned(b.id, card.id, a.pubkey, true);
+    await until(() => titled(a, "Plan")?.assignees?.length === 2);
+    a.boards.setAssigned(a.id, card.id, b.pubkey, false);
+    a.boards.setAssigned(a.id, card.id, a.pubkey, false);
+    await until(() => !titled(b, "Plan")?.assignees);
+    await ask(b, "refresh");
+    await ask(a, "refresh");
+    expect(cards(a)[0].assignees).toBeUndefined();
+    expect(b.team.status(b.id)).toMatchObject({ waiting: false });
+  });
+
+  it("knows who can be assigned: also someone just invited, not someone who was removed", async () => {
+    const [a, b, c] = [await person("Asha"), await person("Bo"), await person("Cy")];
+    let board = await shared(a, b);
+    await ask(a, "refresh");
+    const isMember = (p: Person) => a.team.isMember(a.id, p.pubkey);
+    expect([await isMember(a), await isMember(b), await isMember(c)]).toEqual([true, true, false]);
+    board = await a.app.changeTeam(board, { add: [{ pubkey: c.pubkey, role: "participant" }] });
+    expect(await isMember(c)).toBe(true);
+    await a.app.changeTeam(board, { remove: [b.pubkey] });
+    await ask(a, "refresh");
+    expect(await isMember(b)).toBe(false);
+    await ask(b, "refresh");
+    await expect(b.team.isMember(b.id, a.pubkey)).rejects.toThrow("no longer on");
+  });
+
+  it("takes in assignments made while a computer still had an older Karm", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    await shared(a, b);
+    b.team.stop();
+    // What it last agreed on, as versions without assignments saved it.
+    const file = join(b.dir, "shared", `${b.id}.json`);
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    for (const it of Object.values<any>(state.agreed)) delete it.fields.assignees;
+    writeFileSync(file, JSON.stringify(state));
+    a.boards.setAssigned(a.id, card.id, b.pubkey, true);
+    await ask(a, "refresh");
+    b.team = b.start();
+    await until(() => titled(b, "Plan")?.assignees?.includes(b.pubkey));
+    await ask(a, "refresh");
+    expect(cards(a)[0].assignees).toEqual([b.pubkey]);
   });
 
   it("stops for someone who was removed, and keeps their board as it was", async () => {

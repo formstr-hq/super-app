@@ -623,3 +623,19 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
 - **Kept on the computer** in `scheduled.json`. Devices use `_karm/scheduled/{list,save,delete,run}` and hear
   `_karm/scheduled`, which says only what changed (`taskNews.ts`); the list is sent when asked for. Agents have no tool
   for it.
+
+### Assigning cards to people (branch `feat/karm-card-members`, 29 Dec)
+
+- **On a shared project a card can be assigned to one or more people** (`assignees.tsx`), on a computer or without one.
+  It only says whose it is: nothing starts, and nobody gets access to a computer. Giving it to an agent is separate.
+- **Kept as the SDK's own `assignees`** (`p` tags, encrypted with the rest of the card), so Kanban's format is unchanged and
+  computers with an older Karm keep them. `sharedCards.ts` compares them like any other field. State saved before this
+  has none, which counts as "nobody", so an update doesn't undo what others assigned meanwhile.
+- **Requests say who to add or take off** (`_karm/board/assign`), not the whole list, so two people assigning at once
+  on one computer don't undo each other. Between computers the last change to the list wins.
+- **Only people on the project can be put on a card**; the home node checks too, asking the relays about someone it
+  doesn't know yet. Anyone can be taken off, also after they left.
+- **"Assigned to you"** is on the project's overview, and above the board on a device without a computer. "You" is the
+  project's account on the computer, or the signed-in account without one. Done cards aren't listed.
+- **"Check for changes"** on the board asks the relays now and listens anew. The home node also does so every minute.
+- Agents see who a card is assigned to (`list_cards`, `get_card`) and can't change it.

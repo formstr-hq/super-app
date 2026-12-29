@@ -302,6 +302,15 @@ export async function boardOf(project: Pick<Project, "id">): Promise<KanbanBoard
   return board;
 }
 
+/** Everyone on a project on the computer, by public key. */
+export async function peopleIn(project: Pick<Project, "id">): Promise<string[]> {
+  const { people } = await karmRequest<{ people?: string[] }>("share/info", {
+    projectId: project.id,
+  });
+  // It has only just started, or its Karm is older.
+  return people ?? peopleOn(await boardOf(project)).map((p) => p.pubkey);
+}
+
 /** The shared board, as the signed-in account sees it. */
 export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
   const me = await meIn(project);
