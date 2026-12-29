@@ -69,6 +69,7 @@ import { LocalSigner } from "@formstr/kanban-team";
 import { formatNpub } from "../lib/npub";
 
 import * as agent from "./agentStore";
+import { columnsOn } from "./columns";
 import { Invitations } from "./Invitations";
 import { PeopleDialog } from "./PeopleDialog";
 import { ProjectPage } from "./ProjectPage";
@@ -76,7 +77,7 @@ import type { Project } from "./projects";
 import { ProjectsPage } from "./ProjectsPage";
 import { fetchShared, sharedWrites } from "./sharedBoard";
 import { SharedProjectPage } from "./SharedProjectPage";
-import { teamRelays, teamSdk } from "./sharing";
+import { changeColumns, teamRelays, teamSdk } from "./sharing";
 
 let signedIn = "someone";
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
@@ -351,6 +352,28 @@ describe("signed in on a device that isn't connected to a computer", () => {
     await expect(addCard("p", { title: "x".repeat(201) })).rejects.toThrow(/too long/);
     await expect(linkToCard("p", second.id, "javascript:alert(1)")).rejects.toThrow(/web address/);
     expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("adds a column, and keeps one somebody else added meanwhile", async () => {
+    (await share()).unmount();
+    const open = async () => (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
+    const names = async () => columnsOn(await open()).map((c) => c.name);
+    expect(await names()).toEqual(["To do", "Doing", "Review", "Done"]);
+    signedIn = await owner.getPublicKey();
+    visit();
+    fireEvent.click(await screen.findByRole("button", { name: /^Karm/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
+    const before = columnsOn(await open());
+    await changeColumns(await open(), [...before, { id: "w1", name: "Wontfix" }], before);
+    fireEvent.click(screen.getByRole("button", { name: "Add column" }));
+    fireEvent.change(screen.getByLabelText("Column name"), { target: { value: "Analysis" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByLabelText("Column name")).toBeNull());
+    expect(await names()).toEqual(["To do", "Doing", "Review", "Analysis", "Wontfix", "Done"]);
+    expect(await screen.findByText("Analysis")).toBeTruthy();
+
+    as(friend);
+    await expect(changeColumns(await open(), before, before)).rejects.toThrow(/owner or an admin/);
   });
 
   const openBoard = async () => {

@@ -13,31 +13,26 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { MessageSquare, Paperclip, Plus } from "lucide-react";
+import { Columns3, MessageSquare, Paperclip, Plus } from "lucide-react";
 import { useContext, useMemo, useState } from "react";
 
 import { AssigneeStack } from "../components/kanban/AssigneeAvatar";
 import { BoardView } from "../components/kanban/BoardView";
 
 import { useAgentName } from "./AgentMenu";
-import {
-  CardWritesContext,
-  COLUMNS,
-  useCardActivity,
-  type CardActivity,
-  type ColumnId,
-  type ProjectCard,
-} from "./boards";
+import { CardWritesContext, useCardActivity, type CardActivity, type ProjectCard } from "./boards";
+import { ColumnsContext, inOrder, type Column } from "./columns";
+import { ColumnsDialog } from "./ColumnsDialog";
 import { notSaved, Problem } from "./projectParts";
 
 /** The project's board in the shape Karm's Kanban screens draw. */
-const BOARD: KanbanBoard = {
+const boardWith = (columns: Column[]): KanbanBoard => ({
   id: "project",
   pubkey: "",
   eventId: "",
   title: "",
   description: "",
-  columns: COLUMNS.map((c, order) => ({ ...c, order })),
+  columns: inOrder(columns),
   maintainers: [],
   members: [],
   noZap: true,
@@ -45,7 +40,7 @@ const BOARD: KanbanBoard = {
   isPrivate: true, // a card's status is its column's id
   legacy: false,
   rawTags: [],
-};
+});
 
 const asKanban = (c: ProjectCard, rank: number): KanbanCard => ({
   id: c.id,
@@ -121,7 +116,7 @@ function NewCardDialog({
   onClose,
 }: {
   projectId: string;
-  column: ColumnId;
+  column: string;
   onClose: () => void;
 }) {
   const { addCard, away } = useContext(CardWritesContext);
@@ -188,16 +183,21 @@ export function ProjectBoard({
   cards,
   onMove,
   onOpen,
+  onColumns,
 }: {
   projectId: string;
   cards: ProjectCard[];
-  onMove: (cardId: string, column: ColumnId, index: number) => void;
+  onMove: (cardId: string, column: string, index: number) => void;
   onOpen: (cardId: string) => void;
+  /** Not there if this person can't change them. */
+  onColumns?: (columns: Column[], before: Column[]) => Promise<unknown>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("md"));
   const activity = useCardActivity();
-  const [adding, setAdding] = useState<ColumnId | null>(null);
-  const [column, setColumn] = useState<ColumnId>(
+  const columns = useContext(ColumnsContext);
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [chosen, setColumn] = useState<string>(
     () => (["review", "doing", "todo"] as const).find((id) => has(cards, id)) ?? "todo",
   );
   const kanban = useMemo(() => cards.map(asKanban), [cards]);
@@ -207,13 +207,32 @@ export function ProjectBoard({
     return card ? <CardFooter card={card} activity={activity(card)} /> : null;
   };
 
+  const board = useMemo(() => boardWith(columns), [columns]);
+  // The one being looked at can be removed meanwhile.
+  const column = columns.some((c) => c.id === chosen) ? chosen : "todo";
   const shown = cards.filter((c) => c.column === column);
   return (
     <>
+      {onColumns && (
+        <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+          <Button
+            size="small"
+            color="inherit"
+            startIcon={<Columns3 size={15} />}
+            onClick={() => setEditing(true)}
+          >
+            Columns
+          </Button>
+        </Box>
+      )}
       {phone ? (
         <>
-          <Box role="tablist" aria-label="Columns" sx={{ display: "flex", gap: 0.75, my: 1.5 }}>
-            {COLUMNS.map((c) => {
+          <Box
+            role="tablist"
+            aria-label="Columns"
+            sx={{ display: "flex", gap: 0.75, my: 1.5, overflowX: "auto" }}
+          >
+            {columns.map((c) => {
               const on = c.id === column;
               return (
                 <ButtonBase
@@ -222,7 +241,8 @@ export function ProjectBoard({
                   aria-selected={on}
                   onClick={() => setColumn(c.id)}
                   sx={{
-                    flex: 1,
+                    flex: "1 0 auto",
+                    px: 1,
                     py: 0.875,
                     borderRadius: 1,
                     border: 1,
@@ -252,7 +272,7 @@ export function ProjectBoard({
             ))}
             {shown.length === 0 && (
               <Typography color="text.secondary" sx={{ fontSize: 14, py: 2, textAlign: "center" }}>
-                {EMPTY[column]}
+                {EMPTY[column] ?? "Nothing here."}
               </Typography>
             )}
             <Button
@@ -268,15 +288,23 @@ export function ProjectBoard({
       ) : (
         <Box sx={{ mx: -2, display: "flex", minHeight: 320 }}>
           <BoardView
-            board={BOARD}
+            board={board}
             cards={kanban}
             readOnly={false}
-            onMoveCard={(id, col, index) => onMove(id, col as ColumnId, index)}
-            onAddCard={(col) => setAdding(col.id as ColumnId)}
+            onMoveCard={(id, col, index) => onMove(id, col, index)}
+            onAddCard={(col) => setAdding(col.id)}
             onOpenCard={(c) => onOpen(c.id)}
             renderFooter={(c) => footer(c.id)}
           />
         </Box>
+      )}
+      {editing && onColumns && (
+        <ColumnsDialog
+          columns={columns}
+          cards={cards}
+          onSave={onColumns}
+          onClose={() => setEditing(false)}
+        />
       )}
       {adding && (
         <NewCardDialog projectId={projectId} column={adding} onClose={() => setAdding(null)} />
@@ -285,9 +313,9 @@ export function ProjectBoard({
   );
 }
 
-const has = (cards: ProjectCard[], id: ColumnId) => cards.some((c) => c.column === id);
+const has = (cards: ProjectCard[], id: string) => cards.some((c) => c.column === id);
 
-const EMPTY: Record<ColumnId, string> = {
+const EMPTY: Record<string, string> = {
   todo: "Nothing to do. Add a card, and give it to an agent if you like.",
   doing: "Nothing in progress.",
   review: "Nothing waiting for you.",

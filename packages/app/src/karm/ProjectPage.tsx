@@ -13,14 +13,15 @@ import {
   Typography,
 } from "@mui/material";
 import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou, assignedTo, CardRow } from "./assignees";
-import { COLUMNS, useBoard, useCardActivity, type ProjectCard } from "./boards";
+import { saveColumns, useBoard, useCardActivity, type ProjectCard } from "./boards";
+import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
@@ -44,7 +45,7 @@ import {
 } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
 import { RelayCopies } from "./RelayCopies";
-import { boardOf, peopleIn, sendingText } from "./sharing";
+import { boardOf, changeProjectColumns, peopleIn, sendingText } from "./sharing";
 import { CHECKING, StatusLine, upToDate } from "./SyncLine";
 
 /** What agents read first in this project: the file itself, editable here. */
@@ -144,9 +145,10 @@ function Glance({
 }) {
   const activity = useCardActivity();
   const { docs } = useDocs(project);
+  const columns = useContext(ColumnsContext);
   const me = project.shared && project.account?.pubkey;
   // Yours are listed as such already.
-  const mine = new Set(assignedTo(cards ?? [], me));
+  const mine = new Set(assignedTo(cards ?? [], me, columns));
   const waiting = (cards ?? []).filter(
     (c) => !mine.has(c) && (activity(c) === "asking" || (c.column === "review" && !activity(c))),
   );
@@ -171,9 +173,9 @@ function Glance({
         <Typography sx={{ fontSize: 14, color: "text.secondary" }}>
           {cards?.length === 0
             ? "No cards yet. Add what needs doing, and give cards to an agent."
-            : COLUMNS.map(
-                (c) => `${c.name} ${(cards ?? []).filter((x) => x.column === c.id).length}`,
-              ).join(" · ")}
+            : columns
+                .map((c) => `${c.name} ${(cards ?? []).filter((x) => x.column === c.id).length}`)
+                .join(" · ")}
         </Typography>
       </Section>
       <Section
@@ -334,6 +336,11 @@ export function ProjectPage() {
       </KarmScreen>
     );
 
+  const setColumns = (columns: Column[], before: Column[]) =>
+    project.shared
+      ? changeProjectColumns(project, columns, before)
+      : saveColumns(project.id, columns);
+
   // A computer with an older Karm has projects but no boards or docs.
   const older = !project.cards;
   const asked = params.get("tab");
@@ -342,7 +349,7 @@ export function ProjectPage() {
   const card = cards.find((c) => c.id === params.get("card"));
   const doc = params.get("doc");
 
-  return (
+  const page = (
     <KarmScreen wide={view === "board"}>
       {back}
       <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
@@ -398,6 +405,7 @@ export function ProjectPage() {
           cards={cards}
           onMove={(cardId, column, index) => void board.move(cardId, column, index).catch(() => {})}
           onOpen={(cardId) => go({ tab: "board", card: cardId })}
+          onColumns={board.canHaveColumns && !project.shared?.removed ? setColumns : undefined}
         />
       )}
       {view === "docs" &&
@@ -547,6 +555,7 @@ export function ProjectPage() {
       </Dialog>
     </KarmScreen>
   );
+  return <ColumnsContext.Provider value={board.columns}>{page}</ColumnsContext.Provider>;
 }
 
 /** Whether others see the board as it is here, and why not. */

@@ -10,11 +10,10 @@ import {
   Typography,
 } from "@mui/material";
 import { ArrowLeft, Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 
 import { useAgentStore } from "./agentStore";
 import {
-  COLUMNS,
   createDoc,
   listDocs,
   readDoc,
@@ -23,6 +22,7 @@ import {
   type DocInfo,
   type ProjectCard,
 } from "./boards";
+import { columnName, ColumnsContext } from "./columns";
 import { ago } from "./ConversationList";
 import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import type { Project } from "./projects";
@@ -208,6 +208,7 @@ export function ProjectDoc({
   useEffect(() => {
     if (!opened) load();
   }, [load, connected, opened]);
+  const columns = useContext(ColumnsContext);
   const linked = cards.filter((c) => c.links.some((l) => l.kind === "doc" && l.target === path));
   // About four characters to a token.
   const tokens = doc ? Math.max(1, Math.round(doc.text.length / 4000)) : 0;
@@ -248,7 +249,7 @@ export function ProjectDoc({
         <Section title="Cards">
           {linked.map((c) => (
             <Button key={c.id} size="small" onClick={() => onOpenCard(c.id)} sx={{ mr: 1 }}>
-              {c.title} · {COLUMNS.find((x) => x.id === c.column)?.name}
+              {c.title} · {columnName(columns, c.column)}
             </Button>
           ))}
         </Section>

@@ -1,17 +1,18 @@
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
 import { ArrowLeft } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou } from "./assignees";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
+import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
-import { attachSharedProject, findSharedProject, peopleOn } from "./sharing";
+import { attachSharedProject, findSharedProject, peopleOn, mayChangeColumns } from "./sharing";
 import { SyncLine } from "./SyncLine";
 import { useSharedProject } from "./useSharedProject";
 
@@ -23,6 +24,7 @@ export function SharedProjectPage() {
   const shared = useSharedProject(id);
   const { opened, writes, move, problem, failedMove, current, saving, again, pubkey, locked } =
     shared;
+  const columns = useMemo(() => (opened ? columnsOn(opened.board) : [...COLUMNS]), [opened]);
   const card = opened?.cards.find((c) => c.id === params.get("card"));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
@@ -67,7 +69,7 @@ export function SharedProjectPage() {
     navigate(`/projects/${projectId}?tab=board&card=${card.id}`);
   };
 
-  return (
+  const page = (
     <KarmScreen wide>
       <Box sx={{ display: "flex", justifyContent: "space-between", mb: 1 }}>
         <Button
@@ -119,6 +121,7 @@ export function SharedProjectPage() {
             cards={opened.cards}
             onMove={(cardId, column, index) => void move(cardId, column, index).catch(() => {})}
             onOpen={(cardId) => setParams({ card: cardId })}
+            onColumns={mayChangeColumns(opened.board, pubkey) ? writes.setColumns : undefined}
           />
           {card && (
             <ProjectCardDialog
@@ -158,4 +161,5 @@ export function SharedProjectPage() {
       )}
     </KarmScreen>
   );
+  return <ColumnsContext.Provider value={columns}>{page}</ColumnsContext.Provider>;
 }

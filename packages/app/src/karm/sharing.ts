@@ -30,7 +30,7 @@ import { formatNpub } from "../lib/npub";
 import { profileName } from "../lib/profileCache";
 
 import { karmRequest } from "./agentStore";
-import { COLUMNS } from "./boards";
+import { columnsOn, inOrder, readColumns, withColumnChanges, type Column } from "./columns";
 import { saveProject, type Project } from "./projects";
 
 export const signer = {
@@ -248,6 +248,8 @@ const unfinished = {
 export async function shareProject(project: Project): Promise<KanbanBoard> {
   const me = await meIn(project);
   await setAccount(project, me);
+  const kept = await karmRequest<{ columns?: Column[] }>("board/get", { projectId: project.id });
+  const columns = readColumns(kept.columns);
   const begun = unfinished.get(project.id)?.split(" ");
   let board = begun ? await teamSdk.openTeam(begun[0], begun[1]) : null;
   if (!board || board.pubkey !== me) {
@@ -258,12 +260,15 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
       {
         title: project.name,
         description: project.goal ?? "",
-        columns: COLUMNS.map((c, order) => ({ ...c, order })),
+        columns: inOrder(columns),
       },
       mainRelay,
     );
     unfinished.set(project.id, `${coordinateOf(board)} ${board.team!.firstKey}`);
   }
+  // They may have changed since it stopped part-way.
+  if (JSON.stringify(columnsOn(board)) !== JSON.stringify(columns))
+    board = await teamSdk.changeTeam(board, { columns: inOrder(columns) });
   board = await connectComputer(project.id, board);
   unfinished.done(project.id);
   return board;
@@ -392,6 +397,34 @@ export async function changePeople(
   // It hears by itself too; this is only sooner.
   void karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
   return next;
+}
+
+export const mayChangeColumns = (board: KanbanBoard, me: string | null | undefined) =>
+  !!me && (board.pubkey === me || board.admins.includes(me));
+
+/** Change a shared board's columns, `before` being what the person saw. */
+export async function changeColumns(
+  known: KanbanBoard,
+  wanted: Column[],
+  before: Column[],
+): Promise<KanbanBoard> {
+  const board = await teamSdk.refreshTeam(known);
+  if (!mayChangeColumns(board, await signer.getPublicKey()))
+    throw new Error("Only the owner or an admin of this project can change its columns.");
+  const columns = inOrder(withColumnChanges(columnsOn(board), before, wanted));
+  return teamSdk.changeTeam(board, { columns });
+}
+
+/** The same, for a project on the computer, which then takes them over. */
+export async function changeProjectColumns(
+  project: Project,
+  wanted: Column[],
+  before: Column[],
+): Promise<void> {
+  const { board } = await openShared(project);
+  await changeColumns(board, wanted, before);
+  // It hears by itself too; this is only sooner.
+  await karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
 }
 
 /** Leave a shared project. The cards stay here, as they are now. */

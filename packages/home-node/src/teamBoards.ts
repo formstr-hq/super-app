@@ -38,6 +38,7 @@ import type { ProjectStore } from "./projects.js";
 import {
   applyRemote,
   changedFields,
+  columnsOn,
   commentTags,
   draftOf,
   FIELDS,
@@ -341,6 +342,7 @@ export class TeamBoards {
     const there = new Map(readRemote(board, cards, comments).map((r) => [r.id, r]));
     const raw = new Map(cards.map((c) => [c.id, c]));
 
+    if (boards.replaceColumns(projectId, columnsOn(board))) this.deps.changed(projectId);
     const ranked = withRanks(boards.get(projectId).cards);
     boards.replace(projectId, ranked);
     const before = ranked;

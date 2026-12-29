@@ -7,7 +7,8 @@ import { UserPlus } from "lucide-react";
 import { Fragment, useContext, useState } from "react";
 
 import { AccountName, AccountsShown } from "./accounts";
-import { COLUMNS, useCardActivity, type ProjectCard } from "./boards";
+import { useCardActivity, type ProjectCard } from "./boards";
+import { columnName, ColumnsContext, isFinished, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { ActivityLabel } from "./ProjectBoard";
 import { message, Problem, Section } from "./projectParts";
@@ -114,6 +115,7 @@ export function Assignees({
 /** A card in a list outside the board: its title, and where it is or what it needs. */
 export function CardRow({ card, onOpen }: { card: ProjectCard; onOpen: () => void }) {
   const activity = useCardActivity()(card);
+  const columns = useContext(ColumnsContext);
   return (
     <ButtonBase
       onClick={onOpen}
@@ -134,21 +136,26 @@ export function CardRow({ card, onOpen }: { card: ProjectCard; onOpen: () => voi
         <ActivityLabel activity={activity} />
       ) : (
         <Typography sx={{ flexShrink: 0, fontSize: 13, color: "text.secondary" }}>
-          in {COLUMNS.find((c) => c.id === card.column)?.name} · {ago(card.updatedAt)}
+          in {columnName(columns, card.column)} · {ago(card.updatedAt)}
         </Typography>
       )}
     </ButtonBase>
   );
 }
 
-const FIRST = ["doing", "review", "todo"];
+const FIRST = ["doing", "review"];
+const place = (c: ProjectCard) => FIRST.indexOf(c.column) + 1 || FIRST.length + 1;
 
 /** What someone still has to do, started work first. */
-export const assignedTo = (cards: ProjectCard[], person: string | undefined): ProjectCard[] =>
+export const assignedTo = (
+  cards: ProjectCard[],
+  person: string | undefined,
+  columns: Column[],
+): ProjectCard[] =>
   person
     ? cards
-        .filter((c) => c.column !== "done" && c.assignees?.includes(person))
-        .sort((a, b) => FIRST.indexOf(a.column) - FIRST.indexOf(b.column))
+        .filter((c) => !isFinished(columns, c.column) && c.assignees?.includes(person))
+        .sort((a, b) => place(a) - place(b))
     : [];
 
 /** Your cards, if you have any. */
@@ -161,7 +168,7 @@ export function AssignedToYou({
   me?: string;
   onOpen: (cardId: string) => void;
 }) {
-  const mine = assignedTo(cards, me);
+  const mine = assignedTo(cards, me, useContext(ColumnsContext));
   if (!mine.length) return null;
   return (
     <Section title="Assigned to you">

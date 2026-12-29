@@ -3,18 +3,11 @@
  * boards.ts and docs.ts); the app fetches the board it's showing and fetches
  * it again whenever any device or agent changes it.
  */
-import { createContext, useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useState } from "react";
 
 import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
-
-export type ColumnId = "todo" | "doing" | "review" | "done";
-export const COLUMNS: Array<{ id: ColumnId; name: string }> = [
-  { id: "todo", name: "To do" },
-  { id: "doing", name: "Doing" },
-  { id: "review", name: "Review" },
-  { id: "done", name: "Done" },
-];
+import { readColumns, type Column } from "./columns";
 
 export interface CardLink {
   id: string;
@@ -47,7 +40,8 @@ export interface ProjectCard {
   author?: Author;
   /** Others who changed its title or description since. */
   editors?: Author[];
-  column: ColumnId;
+  /** The id of one of the board's columns. */
+  column: string;
   /** The people it's assigned to, by public key (assignees.tsx). */
   assignees?: string[];
   agent?: string;
@@ -83,15 +77,18 @@ const board =
 export const addCard = (
   projectId: string,
   /** With an `id`, trying again never adds it twice. */
-  card: { id?: string; title: string; description?: string; column?: ColumnId },
+  card: { id?: string; title: string; description?: string; column?: string },
 ) => board("add")(projectId, card);
 export const updateCard = (
   projectId: string,
   cardId: string,
   change: { title?: string; description?: string },
 ) => board("update")(projectId, { cardId, ...change });
-export const moveCard = (projectId: string, cardId: string, column: ColumnId, index?: number) =>
+export const moveCard = (projectId: string, cardId: string, column: string, index?: number) =>
   board("move")(projectId, { cardId, column, index });
+/** Of a board that isn't shared; sharing.ts changes the others. */
+export const saveColumns = (projectId: string, columns: Column[]) =>
+  board("columns")(projectId, { columns });
 export const commentOnCard = (projectId: string, cardId: string, text: string) =>
   board("comment")(projectId, { cardId, text });
 export const linkToCard = (projectId: string, cardId: string, target: string, title?: string) =>
@@ -158,7 +155,7 @@ export const createDoc = (projectId: string, title: string) =>
 export function withCardMoved(
   cards: ProjectCard[],
   cardId: string,
-  column: ColumnId,
+  column: string,
   index?: number,
 ): ProjectCard[] {
   const card = cards.find((c) => c.id === cardId);
@@ -191,27 +188,39 @@ export function useReviewerAsking(card: ProjectCard): boolean {
 }
 
 /** Boards seen since the app started, to show while they're fetched again. */
-const seen = new Map<string, ProjectCard[]>();
+const seen = new Map<string, Seen>();
+interface Seen {
+  cards: ProjectCard[];
+  /** Missing if its Karm is too old for columns of your own. */
+  columns?: Column[];
+}
 
 /** The board of a project, kept up to date. */
 export function useBoard(projectId: string) {
   const changes = useAgentStore((s) => s.boardChanges[projectId] ?? 0);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
-  const [cards, setCards] = useState<ProjectCard[] | null>(() => seen.get(projectId) ?? null);
+  const [board, setBoard] = useState<Seen | null>(() => seen.get(projectId) ?? null);
+  const cards = board?.cards ?? null;
+  const columns = useMemo(() => readColumns(board?.columns), [board?.columns]);
+  const setCards = useCallback(
+    (change: (cards: ProjectCard[]) => ProjectCard[]) =>
+      setBoard((b) => b && { ...b, cards: change(b.cards) }),
+    [],
+  );
   const [problem, setProblem] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
   /** Get it from the computer again, in case news of a change got lost. */
   const reload = useCallback(() => setAsked((n) => n + 1), []);
 
-  useEffect(() => setCards(seen.get(projectId) ?? null), [projectId]);
+  useEffect(() => setBoard(seen.get(projectId) ?? null), [projectId]);
   useEffect(() => {
     if (!connected) return;
     let current = true;
-    karmRequest<{ cards: ProjectCard[] }>("board/get", { projectId }).then(
+    karmRequest<Seen>("board/get", { projectId }).then(
       (res) => {
         if (!current) return;
-        seen.set(projectId, res.cards);
-        setCards(res.cards);
+        seen.set(projectId, res);
+        setBoard(res);
         setProblem(null);
       },
       (e: Error) => current && setProblem(e.message),
@@ -222,20 +231,20 @@ export function useBoard(projectId: string) {
   }, [projectId, changes, connected, asked]);
 
   const move = useCallback(
-    async (cardId: string, column: ColumnId, index?: number) => {
+    async (cardId: string, column: string, index?: number) => {
       const before = cards;
-      setCards((c) => c && withCardMoved(c, cardId, column, index));
+      setCards((c) => withCardMoved(c, cardId, column, index));
       try {
         await moveCard(projectId, cardId, column, index);
         setProblem(null);
       } catch (e) {
-        setCards(before);
+        if (before) setCards(() => before);
         setProblem((e as Error).message);
         throw e;
       }
     },
-    [cards, projectId],
+    [cards, projectId, setCards],
   );
 
-  return { cards, problem, move, reload };
+  return { cards, columns, canHaveColumns: !!board?.columns, problem, move, reload };
 }

@@ -5,7 +5,7 @@
  */
 import type { Account } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
-import type { ColumnId } from "./boards";
+import type { FixedColumn } from "./columns";
 
 export interface KeptConversation {
   sessionId: string;
@@ -38,8 +38,8 @@ export interface Project {
     removed?: boolean;
   };
   conversations: KeptConversation[];
-  /** How many cards its board has in each column; missing if its Karm is too old for boards. */
-  cards?: Record<ColumnId, number>;
+  /** How many cards its board has in the columns every board has; missing if its Karm is too old for boards. */
+  cards?: Record<FixedColumn, number>;
   createdAt: string;
   updatedAt: string;
 }
