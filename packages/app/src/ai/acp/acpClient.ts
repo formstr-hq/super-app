@@ -27,6 +27,9 @@ export interface PermissionRequest {
   kind?: string;
   rawInput?: Record<string, unknown>;
   options: PermissionOption[];
+  sessionId?: string;
+  /** Karm's own question about Formstr Drive: a yes uses this device's login. */
+  drive?: boolean;
 }
 
 /** How full the agent's context is, from ACP `usage_update`. */
@@ -161,6 +164,8 @@ export interface AcpEvents {
   /** Resolve with the chosen optionId, or null to cancel. */
   onPermissionRequest?(req: PermissionRequest): Promise<string | null>;
   onUsage?(usage: ContextUsage): void;
+  /** The computer needs this device's login for Drive (`_karm/drive/<what>`). */
+  onDrive?(what: string, params: RpcParams): Promise<Record<string, unknown>>;
 }
 
 interface Duplexish {
@@ -254,6 +259,13 @@ export class AcpClient {
       },
       requests: {
         "session/request_permission": (params) => this.onRequestPermission(params),
+        ...(events.onDrive &&
+          Object.fromEntries(
+            ["account", "key", "authorize"].map((what) => [
+              `_karm/drive/${what}`,
+              (params: RpcParams) => events.onDrive!(what, params),
+            ]),
+          )),
       },
     });
   }
@@ -539,6 +551,8 @@ export class AcpClient {
           kind: toolCall?.kind,
           rawInput: toolCall?.rawInput,
           options,
+          sessionId: params.sessionId as string | undefined,
+          drive: (params._meta as { karm?: { drive?: boolean } } | undefined)?.karm?.drive === true,
         })
       : (options.find((o) => o.kind === "allow_once")?.optionId ?? null);
 

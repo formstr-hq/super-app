@@ -642,3 +642,24 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
   project's account on the computer, or the signed-in account without one. Done cards aren't listed.
 - **"Check for changes"** on the board asks the relays now and listens anew. The home node also does so every minute.
 - Agents see who a card is assigned to (`list_cards`, `get_card`) and can't change it.
+
+### Formstr Drive for agents (branch `feat/karm-login-for-agents`, 29 Dec)
+
+Agents can list, open and upload files in the person's encrypted Drive: `list_drive_files`, `download_drive_file` and
+`upload_drive_file` in the `karm` MCP server, in every conversation of an agent that can use MCP over HTTP.
+
+- **Karm asks, not the agent** (`home-node/src/driveTools.ts`). Nothing is listed, opened or sent before a yes, also in a
+  scheduled task that may do "Anything". The question shows the real path, links followed. "Always here" is for one
+  conversation and one kind of thing, and only covers ordinary files in its folder (as in `taskAccess.ts`) and the
+  person's own server; anything else is asked about each time.
+- **The login is the Karm app's**, on the device that said yes (`app/src/karm/driveLogin.ts`). The home node has no account
+  key, so it asks that device: `_karm/drive/account` (shows sign-in or unlock if needed), `key` (opens the Drive Key
+  event, after checking that's what it is) and `authorize` (one upload or fetch, written by the app). The app refuses for
+  conversations not allowed there, so Karm has to be open on that device.
+- **Not in the bundled `@formstr/mcp`:** the agent starts that process, so it could take the Drive Key from it. Here the
+  Drive Key is in the home node's memory while one request runs, and in the app's while the account is unlocked.
+- **Waiting:** an answer can take minutes, so the call is answered as a stream with a sign of life every 10 s. If the
+  agent gives up anyway, the question stays for 10 minutes and its next identical call gets the answer.
+- **Left out:** renaming, moving and deleting. Pages still use the agents' own key and can't reach the person's pages.
+- **Limits:** 100 MB a file. What keeps an agent out is that Karm holds the login; a program the person signed in
+  themselves (`npx @formstr/mcp login`) doesn't go through this.

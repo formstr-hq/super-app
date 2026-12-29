@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@formstr/core": "workspace:*",
+    "@formstr/drive-sdk": "file:vendor/formstr-drive-sdk-0.2.2.tgz",
     "@formstr/kanban-sdk": "file:vendor/formstr-kanban-sdk-0.3.0.tgz",
     "@formstr/mcp": "file:vendor/formstr-mcp-0.13.0-drive.d5243c6.tgz",
     "@formstr/nostr-transport": "workspace:*",
