@@ -18,7 +18,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useBlossomServers } from "./blossomServers";
 import type { CardMedia, DriveFileRef } from "./boards";
-import { openCardMedia, uploadCardMedia } from "./cardMedia";
+import { openCardMedia, uploadCardMedia } from "./cardRecordings";
 import { downloadDriveBlobUrl, openMediaSession, type MediaPlayback } from "./mediaStream";
 import { message, Problem } from "./projectParts";
 
