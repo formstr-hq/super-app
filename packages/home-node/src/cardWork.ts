@@ -168,8 +168,8 @@ export class CardWork {
             bytes: file.bytes,
             name,
             type: file.mime,
-            // One folder per card so two recordings with the same name don't collide.
-            folder: `/Karm/${id}/${card.id}`,
+            // One recognisable folder per card so two recordings don't collide.
+            folder: driveFolder(project, card),
             ...(server.trim() ? { server: server.trim() } : {}),
           }),
         };
@@ -678,6 +678,21 @@ function cardMessage(card: Card, me?: Account): string {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** A recognisable Drive folder segment for a project or card, kept unique by a short id. */
+function folderPart(name: string, id: string): string {
+  const clean = name
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\\/]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60)
+    .trim();
+  return `${clean || "untitled"} [${id.slice(0, 8)}]`;
+}
+
+function driveFolder(project: Project, card: Card): string {
+  return `/Karm/${folderPart(project.name, project.id)}/${folderPart(card.title, card.id)}`;
 }
 
 /** Where an agent's notes belong: in a repository, the folder git ignores. */

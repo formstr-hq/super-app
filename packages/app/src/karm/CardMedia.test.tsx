@@ -162,13 +162,16 @@ describe("recordings on a card", () => {
 
       // The idle worker dropped the session: the page registers it again.
       fireEvent.error(video);
-      await waitFor(() => expect(starts).toHaveLength(2));
+      await waitFor(() => expect(starts).toHaveLength(2), { timeout: 2000 });
       expect(starts[1]).toBe(starts[0]);
       expect(load).toHaveBeenCalled();
 
-      // Still failing: fall back to decrypting the whole file.
+      // Metadata loading again must not reset the retry count: a later failure
+      // falls back to the whole file instead of reloading forever.
+      fireEvent.loadedMetadata(video);
       fireEvent.error(video);
       await waitFor(() => expect(video.getAttribute("src")).toMatch(/^blob:/));
+      expect(starts).toHaveLength(2);
     } finally {
       HTMLMediaElement.prototype.load = originalLoad;
       if (originalSW) Object.defineProperty(navigator, "serviceWorker", originalSW);
@@ -176,6 +179,33 @@ describe("recordings on a card", () => {
       if (originalSecure) Object.defineProperty(window, "isSecureContext", originalSecure);
       else Reflect.deleteProperty(window, "isSecureContext");
     }
+  });
+
+  it("forgets an uploaded copy when the local recording changes while the card is open", async () => {
+    mocks.karmRequest.mockImplementation(async (method: string) => {
+      if (method === "board/media/upload") return { drive };
+      return {};
+    });
+    const { rerender } = render(
+      <CardMediaList projectId="p" cardId="c" commentId="m" media={[local]} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Save demo.mp4 to Formstr Drive" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Upload to Drive" }));
+    expect(await screen.findByText("Saved to Formstr Drive")).toBeTruthy();
+
+    // The board now reports a re-recorded local file (new size/mtime, no Drive copy).
+    rerender(
+      <CardMediaList
+        projectId="p"
+        cardId="c"
+        commentId="m"
+        media={[{ ...local, size: 9, modifiedAt: 123 }]}
+      />,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Save demo.mp4 to Formstr Drive" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Saved to Formstr Drive")).toBeNull();
   });
 
   it("offers to save a local recording to Drive instead of sending it over the relays", async () => {

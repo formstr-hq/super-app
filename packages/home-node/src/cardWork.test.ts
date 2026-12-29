@@ -740,7 +740,6 @@ describe("recordings on a card", () => {
   };
 
   it("finds a recording named in a comment, uploads it to Formstr Drive, and saves its Drive copy", async () => {
-    let expectedFolder = "";
     const upload = vi.fn(async (login, file) => {
       const pubkey = await login.account();
       expect(pubkey).toBe(getPublicKey(sk));
@@ -749,9 +748,11 @@ describe("recordings on a card", () => {
       expect(file).toMatchObject({
         name: "demo.mp4",
         type: "video/mp4",
-        folder: expectedFolder,
         server: "https://blossom.example",
       });
+      expect(file.folder).toMatch(
+        /^\/Karm\/Launch \[[0-9a-f-]{8}\]\/Write the plan \[[0-9a-f-]{8}\]$/,
+      );
       return { alreadyThere: false, server: file.server!, file: driveRef };
     });
     const driveApi = {
@@ -762,7 +763,6 @@ describe("recordings on a card", () => {
     const t = setup(true, driveApi);
     writeFileSync(join(t.dir, "demo.mp4"), "hello world");
     const card = await t.addCard();
-    expectedFolder = `/Karm/${t.p.projectId}/${card.id}`;
     await t.request("_karm/board/comment", {
       ...t.p,
       cardId: card.id,

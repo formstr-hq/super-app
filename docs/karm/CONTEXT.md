@@ -677,10 +677,11 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Streaming is copied from formstr-drive.** `app/public/sw.js` plus `app/src/karm/mediaStream.ts` answer the
   media element's Range requests by decrypting just the requested slices with `@formstr/drive-sdk`; seeking a
   large video never downloads the whole file. Browsers without a service worker fall back to decrypting the file
-  into a blob URL. The recording also appears on drive.formstr.app in the Drive root folder.
+  into a blob URL. The recording also appears on drive.formstr.app in a `/Karm/<project> [id]/<card> [id]`
+  folder.
 - **Blossom server choice** uses the Blossom picker (defaults, relay-discovered, custom server), remembered
-  across uploads. Files go in a per-card folder (`/Karm/<project>/<card>`), and the dialog lets you rename the
-  file in Drive if the name is already taken.
+  across uploads. Files go in a recognisable per-card folder (`/Karm/<project> [id]/<card> [id]`), and the
+  dialog lets you rename the file in Drive if the name is already taken.
 - **Works with the computer off and for everyone on a shared board.** Drive copies live on
   `card.recordings` (not on the comment) and travel as `karm-media` card tags with the file's key, path, kind,
   mime and size. Both the app's shared-board reader (`sharedBoard.ts`) and other members' home nodes
@@ -688,8 +689,10 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
   copies by path and mtime/size, so same-named files and re-recorded files don't show the wrong copy, and a
   Drive copy stays when its local file is deleted.
 - **Idle service workers recover.** If Chrome stops the idle media service worker, a player error re-registers
-  the same session id on the page and reloads it at the same time/play state, falling back to a whole-file blob
-  if streaming still fails. A failed Range probe isn't cached, so a transient failure retries on the next open.
+  the same session id on the page after a short pause and reloads it at the same time/play state. The retry
+  count resets only once playback has moved past the failed position, so a later failure falls back to a
+  whole-file blob instead of looping. A failed Range probe isn't cached, so a transient failure retries on the
+  next open.
 - **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
   are capped at 100 MB. Older home nodes still show the comment text as before.
 

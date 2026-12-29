@@ -23,6 +23,7 @@ import { downloadDriveBlobUrl, openMediaSession, type MediaPlayback } from "./me
 import { message, Problem } from "./projectParts";
 
 const ADD_CUSTOM = "__add_custom__";
+const RETRY_DELAY_MS = 500;
 
 const sourceLabel = (source: "default" | "relay" | "custom") =>
   source === "relay" ? " (from relay)" : source === "custom" ? " (custom)" : "";
@@ -177,7 +178,7 @@ function UploadMediaDialog({
       <DialogContent sx={{ display: "grid", gap: 2 }}>
         <Typography color="text.secondary" sx={{ fontSize: 14 }}>
           It’s encrypted and uploaded straight from the computer to your Blossom server. Then it
-          plays on all your devices, even when the computer is offline.
+          plays on all your devices; on a shared project it also plays when the computer is offline.
         </Typography>
         <TextField
           label="Name in Drive"
@@ -223,13 +224,25 @@ function CardMediaItem({
   media: CardMedia;
   away?: boolean;
 }) {
-  const [uploaded, setUploaded] = useState<DriveFileRef | null>(null);
-  const drive = uploaded ?? media.drive;
+  const [uploaded, setUploaded] = useState<{
+    drive: DriveFileRef;
+    path?: string;
+    size?: number;
+    modifiedAt?: number;
+  } | null>(null);
+  const uploadedForCurrent =
+    uploaded &&
+    uploaded.path === media.path &&
+    uploaded.size === media.size &&
+    uploaded.modifiedAt === media.modifiedAt
+      ? uploaded.drive
+      : null;
+  const drive = media.drive ?? uploadedForCurrent;
   const [url, setUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const { name, kind, mime, path, size } = media;
+  const { name, kind, mime, path, size, modifiedAt } = media;
   const driveKey = drive
     ? `${drive.blobHash ?? drive.hash ?? ""}:${drive.server}:${drive.encryptionKey}`
     : "";
@@ -239,12 +252,14 @@ function CardMediaItem({
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const recoveringRef = useRef(false);
   const retriesRef = useRef(0);
+  const failedAtRef = useRef<number | null>(null);
   const pendingRestore = useRef<{ at: number; playing: boolean } | null>(null);
 
   useEffect(() => {
     let live = true;
     setProblem(null);
     retriesRef.current = 0;
+    failedAtRef.current = null;
     pendingRestore.current = null;
     if (!latestDrive.current) {
       setUrl(null);
@@ -283,10 +298,9 @@ function CardMediaItem({
         playbackRef.current = null;
       }
     };
-  }, [driveKey, name, kind, mime, path, size]);
+  }, [driveKey, name, kind, mime, path, size, modifiedAt]);
 
   const onLoadedMetadata = (el: HTMLVideoElement | HTMLAudioElement) => {
-    retriesRef.current = 0;
     const pending = pendingRestore.current;
     if (!pending) return;
     pendingRestore.current = null;
@@ -298,6 +312,13 @@ function CardMediaItem({
       }
     }
     if (pending.playing) void el.play().catch(() => {});
+  };
+
+  const onTimeUpdate = (el: HTMLVideoElement | HTMLAudioElement) => {
+    if (failedAtRef.current === null || el.currentTime <= failedAtRef.current + 0.5) return;
+    // Only once playback has really moved past the failed spot is another retry allowed.
+    retriesRef.current = 0;
+    failedAtRef.current = null;
   };
 
   const recoverStream = async () => {
@@ -312,19 +333,27 @@ function CardMediaItem({
     const el = mediaRef.current;
     const at = el?.currentTime ?? 0;
     const playing = !!el && !el.paused;
+    failedAtRef.current = at;
     pendingRestore.current = { at, playing };
     try {
       current.release();
       if (retriesRef.current < 1) {
         retriesRef.current += 1;
-        // The service worker may have been stopped while the card was idle:
-        // register the same session again, then reload the same stream URL.
+        // Wait a little first, then register the same session again so the worker
+        // (possibly stopped while the card was idle) serves the retried load.
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+        if (playbackRef.current !== current) return;
         const reopened = await openMediaSession(driveNow, current.streamId);
+        if (playbackRef.current !== current) {
+          reopened.release();
+          return;
+        }
         playbackRef.current = reopened;
         el?.load();
       } else {
-        // Streaming still fails: fall back to decrypting the whole file once.
+        // Streaming still fails after the retry: fall back to decrypting the whole file once.
         const blobUrl = await downloadDriveBlobUrl(driveNow);
+        if (playbackRef.current !== current) return;
         playbackRef.current = { url: blobUrl, release: () => {} };
         setUrl(blobUrl);
       }
@@ -349,6 +378,7 @@ function CardMediaItem({
         src={url}
         aria-label={name}
         onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget)}
+        onTimeUpdate={(e) => onTimeUpdate(e.currentTarget)}
         onError={() => void recoverStream()}
         sx={{
           width: "100%",
@@ -375,6 +405,7 @@ function CardMediaItem({
         src={url}
         aria-label={name}
         onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget)}
+        onTimeUpdate={(e) => onTimeUpdate(e.currentTarget)}
         onError={() => void recoverStream()}
         sx={{ width: "100%" }}
       />
@@ -429,7 +460,7 @@ function CardMediaItem({
           commentId={commentId}
           media={media}
           onClose={() => setSaving(false)}
-          onUploaded={setUploaded}
+          onUploaded={(next) => setUploaded({ drive: next, path, size, modifiedAt })}
         />
       )}
     </Box>
