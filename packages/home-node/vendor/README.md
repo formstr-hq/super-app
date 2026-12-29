@@ -1,6 +1,7 @@
-`formstr-mcp-0.13.0-pages.410714d.tgz` is `@formstr/mcp` built from common-packages commit `410714d`
-(branch `pr/pages-mcp-unattended`): the first with `publish_page`, `--modules` and `FORMSTR_MCP_NCRYPTSEC`,
-which npm's 0.12.0 doesn't have.
+`formstr-mcp-0.13.0-drive.d5243c6.tgz` is `@formstr/mcp` built from common-packages commit `d5243c6`
+(branch `pr/drive-mcp-tools`), without its source map. npm's 0.12.0 lacks `publish_page`, `--modules`,
+`FORMSTR_MCP_NCRYPTSEC` and the Drive file tools. Agents still get only the Pages tools: the agents' key has no
+Drive of its own.
 
 It stays here while Karm may still need more tools; the MCP gets its npm release once Karm is nearly
 complete. Then depend on that version in `package.json` and delete this folder.
