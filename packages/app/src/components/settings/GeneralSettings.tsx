@@ -1,5 +1,5 @@
 import { Box, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
-import { LayoutGrid, List, Moon, Sun } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
 
 import { useSettingsStore } from "../../stores/settingsStore";
 
@@ -8,7 +8,7 @@ import { Row } from "./Row";
 import { UpdateSettings } from "./UpdateSettings";
 
 export function GeneralSettings() {
-  const { themeMode, toggleTheme, formsView, setFormsView } = useSettingsStore();
+  const { themeMode, toggleTheme } = useSettingsStore();
 
   return (
     <Box>
@@ -30,24 +30,6 @@ export function GeneralSettings() {
             </ToggleButton>
             <ToggleButton value="dark" sx={{ textTransform: "none", gap: 0.75 }}>
               <Moon size={15} /> Dark
-            </ToggleButton>
-          </ToggleButtonGroup>
-        </Row>
-
-        <Row title="Forms layout" hint="Default view for the forms list">
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={formsView}
-            onChange={(_, v) => {
-              if (v) setFormsView(v);
-            }}
-          >
-            <ToggleButton value="grid" sx={{ textTransform: "none", gap: 0.75 }}>
-              <LayoutGrid size={15} /> Grid
-            </ToggleButton>
-            <ToggleButton value="list" sx={{ textTransform: "none", gap: 0.75 }}>
-              <List size={15} /> List
             </ToggleButton>
           </ToggleButtonGroup>
         </Row>

@@ -11,19 +11,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import {
-  Calendar,
-  ClipboardList,
-  FolderOpen,
-  Keyboard,
-  LogOut,
-  Moon,
-  Plus,
-  Search,
-  Sparkles,
-  Sun,
-  SquareKanban,
-} from "lucide-react";
+import { Keyboard, LogOut, Moon, Search, Sparkles, Sun } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 
@@ -71,64 +59,36 @@ export function CommandPalette({
 
   const allItems: CommandItem[] = [
     {
-      id: "nav-forms",
+      id: "nav-agent",
       group: "Navigate",
-      label: "Forms",
-      shortcut: "G F",
-      icon: ClipboardList,
-      action: () => run(() => navigate("/forms")),
+      label: "Conversations",
+      shortcut: "G A",
+      icon: Sparkles,
+      action: () => run(() => navigate("/agent")),
     },
     {
-      id: "nav-calendar",
+      id: "nav-projects",
       group: "Navigate",
-      label: "Calendar",
-      shortcut: "G C",
-      icon: Calendar,
-      action: () => run(() => navigate("/calendar")),
+      label: "Projects",
+      shortcut: "G P",
+      icon: Sparkles,
+      action: () => run(() => navigate("/projects")),
     },
     {
-      id: "nav-kanban",
+      id: "nav-scheduled",
       group: "Navigate",
-      label: "Kanban",
-      shortcut: "G K",
-      icon: SquareKanban,
-      action: () => run(() => navigate("/kanban")),
+      label: "Scheduled",
+      shortcut: "G S",
+      icon: Sparkles,
+      action: () => run(() => navigate("/scheduled")),
     },
     {
-      id: "nav-drive",
+      id: "nav-devices",
       group: "Navigate",
-      label: "Drive",
+      label: "Devices",
       shortcut: "G D",
-      icon: FolderOpen,
-      action: () => run(() => navigate("/drive")),
-    },
-    {
-      id: "new-form",
-      group: "Create",
-      label: "New form",
-      icon: Plus,
-      action: () => run(() => navigate("/forms?action=new")),
-    },
-    {
-      id: "new-event",
-      group: "Create",
-      label: "New event",
-      icon: Plus,
-      action: () => run(() => navigate("/calendar?action=new")),
-    },
-    {
-      id: "new-board",
-      group: "Create",
-      label: "New board",
-      icon: Plus,
-      action: () => run(() => navigate("/kanban?action=new")),
-    },
-    {
-      id: "new-file",
-      group: "Create",
-      label: "Upload file",
-      icon: Plus,
-      action: () => run(() => navigate("/drive?action=new")),
+      icon: Sparkles,
+      action: () => run(() => navigate("/devices")),
     },
     {
       id: "toggle-ai",

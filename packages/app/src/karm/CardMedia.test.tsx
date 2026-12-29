@@ -41,8 +41,7 @@ if (typeof globalThis.localStorage === "undefined") {
   } as Storage;
 }
 
-import { useDriveStore } from "../stores/driveStore";
-
+import { useBlossomServers } from "./blossomServers";
 import type { CardMedia, DriveFileRef } from "./boards";
 import { CardMediaList } from "./CardMedia";
 import { clearMediaStreamCache } from "./mediaStream";
@@ -93,20 +92,13 @@ beforeEach(() => {
     if (method === "board/media/attach") return {};
     return {};
   });
-  useDriveStore.setState({
-    files: [],
-    currentFolder: "/",
-    isLoading: false,
-    isUploading: false,
-    error: null,
-    previewUrls: {},
+  useBlossomServers.setState({
     servers: [
       { url: "https://my.server", source: "default" },
       { url: "https://other.server", source: "relay" },
     ],
     selectedServer: "https://my.server",
     customServers: [],
-    customFolders: [],
   });
 });
 
@@ -191,7 +183,7 @@ describe("recordings on a card", () => {
       target: { value: "custom.example" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(useDriveStore.getState().selectedServer).toBe("https://custom.example");
+    expect(useBlossomServers.getState().selectedServer).toBe("https://custom.example");
     fireEvent.click(screen.getByRole("button", { name: "Upload to Drive" }));
     await waitFor(() =>
       expect(mocks.karmRequest).toHaveBeenCalledWith(

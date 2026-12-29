@@ -70,7 +70,7 @@ describe("installRuntime", () => {
 
     const teardown = installRuntime(dataLayer, ME);
     await settle();
-    // The forms list is one of the warm scopes, so its relays get a standing
+    // The profile is one of the warm scopes, so its relays get a standing
     // subscription at install time rather than when a view mounts.
     const sock = f.last("wss://relay.damus.io");
     sock.open();

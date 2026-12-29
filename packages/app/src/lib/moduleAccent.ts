@@ -23,23 +23,8 @@ const INK: Record<AccentModule, Record<AccentMode, string>> = {
   drive: { light: "#0B6B60", dark: "#3FB5A4" },
 };
 
-/** Used off the modules (Settings) so the variables are always defined. */
+/** The neutral ink used across Karm. */
 const NEUTRAL_INK: Record<AccentMode, string> = { light: "#4A524E", dark: "#96A09A" };
-
-/** Route prefix → module. Kept explicit so a new route has to opt in. */
-const ROUTES: ReadonlyArray<readonly [string, AccentModule]> = [
-  ["/forms", "forms"],
-  ["/calendar", "calendar"],
-  ["/kanban", "kanban"],
-  ["/drive", "drive"],
-];
-
-export function moduleForPath(pathname: string): AccentModule | null {
-  for (const [prefix, module] of ROUTES) {
-    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) return module;
-  }
-  return null;
-}
 
 export function accentInk(module: AccentModule | null, mode: AccentMode): string {
   return module ? INK[module][mode] : NEUTRAL_INK[mode];

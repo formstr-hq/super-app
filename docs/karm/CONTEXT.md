@@ -678,6 +678,20 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
   media element's Range requests by decrypting just the requested slices with `@formstr/drive-sdk`; seeking a
   large video never downloads the whole file. Browsers without a service worker fall back to decrypting the file
   into a blob URL. The recording also appears on drive.formstr.app in the Drive root folder.
-- **Blossom server choice** is the same picker as the Drive screen (defaults, relay-discovered, custom server).
+- **Blossom server choice** uses the Blossom picker (defaults, relay-discovered, custom server), remembered
+  across uploads.
 - **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
   are capped at 100 MB. Older home nodes still show the comment text as before.
+
+### Standalone app screens removed (29 Dec)
+
+- **Forms, Calendar, Kanban and Drive stand-ins are gone from Karm.** Their pages, components, stores,
+  fill page and app-only helpers were deleted; people use the standalone Formstr apps for deep editing.
+  Karm keeps Conversations, Projects, Scheduled, Devices and Settings. Old `/forms`, `/calendar`,
+  `/kanban`, `/drive`, `/pages` and `/polls` links redirect to `/projects`.
+- **Karm keeps only what it uses**: the shared board pieces (`BoardView`, assignees), the Drive/Blossom
+  playback streaming for card recordings, and the agent/MCP services behind the old AI panel (which can
+  still act on data that then lives in the standalone apps). The Blossom server preference moved to
+  `app/src/karm/blossomServers.ts`.
+- **Local relay warm-up** now keeps only the profile and deletion scopes; module routes, palette entries,
+  full-bleed layout entries, header/sidebar tabs and the Forms layout/busy-time settings were removed.

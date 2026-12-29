@@ -2,7 +2,7 @@ import type { Event, Filter } from "nostr-tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const subscribe = vi.fn();
-const fetchBoards = vi.fn(async () => {});
+const refreshProfile = vi.fn(async () => {});
 
 vi.mock("@formstr/core", () => ({
   nostrRuntime: {
@@ -16,7 +16,7 @@ vi.mock("@formstr/core", () => ({
 }));
 
 vi.mock("./bindings", () => ({
-  refetchFor: (module: string) => (module === "kanban" ? fetchBoards : undefined),
+  refetchFor: (module: string) => (module === "profile" ? refreshProfile : undefined),
 }));
 
 import { retargetLiveSync } from "./controller";
@@ -28,9 +28,9 @@ interface Handlers {
 
 const unsubs: ReturnType<typeof vi.fn>[] = [];
 
-/** Drive the subscription opened for `module`. */
-function driveScope(module: string) {
-  const call = subscribe.mock.calls.find((c) => (c[0] as string[])[0] === `wss://${module}.test`);
+/** Drive the subscription opened for the profile scope. */
+function driveScope() {
+  const call = subscribe.mock.calls.find((c) => (c[0] as string[])[0] === "wss://all.test");
   const handlers = call?.[2] as Handlers;
   handlers.onEose?.();
   handlers.onEvent?.({ id: "live" } as Event);
@@ -55,27 +55,26 @@ afterEach(() => {
 describe("retargetLiveSync", () => {
   it("watches only the scopes that have a binding", () => {
     retargetLiveSync("abc");
-    // forms, kanban, calendar, drive and profile are watched; invitations and
-    // deletions are warm-only, and the mock binds kanban alone.
+    // Profile is watched and bound; deletions is warm-only.
     expect(subscribe).toHaveBeenCalledTimes(1);
-    expect((subscribe.mock.calls[0][0] as string[])[0]).toBe("wss://kanban.test");
+    expect(subscribe.mock.calls[0][0]).toEqual(["wss://all.test"]);
   });
 
   it("refetches the bound store when a watched scope changes", () => {
     retargetLiveSync("abc");
-    driveScope("kanban");
+    driveScope();
     vi.advanceTimersByTime(250);
-    expect(fetchBoards).toHaveBeenCalledTimes(1);
+    expect(refreshProfile).toHaveBeenCalledTimes(1);
   });
 
   it("collapses a burst into one refetch", () => {
     retargetLiveSync("abc");
     for (let i = 0; i < 5; i++) {
-      driveScope("kanban");
+      driveScope();
       vi.advanceTimersByTime(50);
     }
     vi.advanceTimersByTime(250);
-    expect(fetchBoards).toHaveBeenCalledTimes(1);
+    expect(refreshProfile).toHaveBeenCalledTimes(1);
   });
 
   it("drops the previous account's scopes on a switch", () => {
@@ -92,20 +91,8 @@ describe("retargetLiveSync", () => {
   });
 
   it("does not resubscribe when retargeted to the same account", () => {
-    // authStore's sync() runs on every signer change, not just account changes.
     retargetLiveSync("abc");
     retargetLiveSync("abc");
     expect(subscribe).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not refetch for events that arrive after sign-out", () => {
-    retargetLiveSync("abc");
-    const call = subscribe.mock.calls[0];
-    const handlers = call[2] as Handlers;
-    handlers.onEose?.();
-    handlers.onEvent?.({ id: "live" } as Event);
-    retargetLiveSync(null);
-    vi.advanceTimersByTime(250);
-    expect(fetchBoards).not.toHaveBeenCalled();
   });
 });

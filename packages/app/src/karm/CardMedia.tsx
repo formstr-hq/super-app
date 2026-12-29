@@ -16,8 +16,7 @@ import {
 import { CloudUpload, Plus, Server } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { useDriveStore } from "../stores/driveStore";
-
+import { useBlossomServers } from "./blossomServers";
 import type { CardMedia, DriveFileRef } from "./boards";
 import { openCardMedia, uploadCardMedia } from "./cardMedia";
 import type { MediaPlayback } from "./mediaStream";
@@ -46,9 +45,9 @@ function BlossomServerField({
   onChange: (url: string) => void;
   disabled?: boolean;
 }) {
-  const servers = useDriveStore((s) => s.servers);
-  const loadServers = useDriveStore((s) => s.loadServers);
-  const addCustomServer = useDriveStore((s) => s.addCustomServer);
+  const servers = useBlossomServers((s) => s.servers);
+  const loadServers = useBlossomServers((s) => s.loadServers);
+  const addCustomServer = useBlossomServers((s) => s.addCustomServer);
   const [adding, setAdding] = useState(false);
   const [customUrl, setCustomUrl] = useState("");
 
@@ -146,8 +145,8 @@ function UploadMediaDialog({
   onClose: () => void;
   onUploaded: (drive: DriveFileRef) => void;
 }) {
-  const selectedServer = useDriveStore((s) => s.selectedServer);
-  const setSelectedServer = useDriveStore((s) => s.setSelectedServer);
+  const selectedServer = useBlossomServers((s) => s.selectedServer);
+  const setSelectedServer = useBlossomServers((s) => s.setSelectedServer);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const upload = async () => {
