@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import type { Account } from "./authors.js";
 import type { Card } from "./boards.js";
 import { assignedTo, cardText, othersNote, titleOf } from "./cardText.js";
+import { DRIVE_INSTRUCTIONS, DRIVE_TOOLS } from "./driveTools.js";
 
 export const MCP_NAME = "karm";
 export const MCP_PATH = "/mcp";
@@ -34,6 +35,8 @@ export interface AgentTools {
   board?: AgentBoard;
   /** Send the person a notification on their devices; says how many got it now. */
   notify(input: { title: string; body?: string }): { devices: number };
+  /** Use the person's Drive. Karm asks them first, so this can take as long as they do. */
+  drive?(tool: string, args: Record<string, unknown>): Promise<string>;
 }
 
 const str = (description: string) => ({ type: "string", description });
@@ -163,9 +166,14 @@ const NOTIFY_TOOL = {
   required: ["title"],
 };
 
-/** The names Claude Code gives these tools; Karm allows them without asking. */
+/**
+ * The names Claude Code gives these tools; Karm allows them without asking. For
+ * the Drive tools that's because Karm then asks itself, whatever the agent does.
+ */
 const CLAUDE_NAMES = new Set(
-  [...TOOLS.map((t) => t.name), NOTIFY_TOOL.name].map((name) => `mcp__${MCP_NAME}__${name}`),
+  [...TOOLS, NOTIFY_TOOL, ...DRIVE_TOOLS]
+    .map((t) => t.name)
+    .map((name) => `mcp__${MCP_NAME}__${name}`),
 );
 
 /**
@@ -189,10 +197,14 @@ interface McpMessage {
 }
 
 /** Answer one MCP message; null when there's nothing to say (a notification). */
-export function answerMcp(tools: AgentTools, msg: McpMessage): object | null {
+export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | Promise<object> {
   if (msg.id === undefined || msg.id === null) return null;
   const reply = (body: object) => ({ jsonrpc: "2.0", id: msg.id, ...body });
-  const available = tools.board ? [...TOOLS, NOTIFY_TOOL] : [NOTIFY_TOOL];
+  const available = [
+    ...(tools.board ? TOOLS : []),
+    NOTIFY_TOOL,
+    ...(tools.drive ? DRIVE_TOOLS : []),
+  ];
   switch (msg.method) {
     case "initialize":
       return reply({
@@ -200,7 +212,11 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null {
           protocolVersion: msg.params?.protocolVersion ?? "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name: MCP_NAME, version: "0.1.0" },
-          instructions: [tools.board && BOARD_INSTRUCTIONS, NOTIFY_INSTRUCTIONS]
+          instructions: [
+            tools.board && BOARD_INSTRUCTIONS,
+            NOTIFY_INSTRUCTIONS,
+            tools.drive && DRIVE_INSTRUCTIONS,
+          ]
             .filter(Boolean)
             .join(" "),
         },
@@ -243,6 +259,11 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null {
             "No devices are connected right now; the notification will appear when one reconnects.",
           );
         }
+        if (tools.drive && DRIVE_TOOLS.some((t) => t.name === msg.params?.name))
+          return tools.drive(String(msg.params!.name), args).then(
+            (text) => say(text),
+            (e: Error) => say(e.message, true),
+          );
         const tool = tools.board ? TOOLS.find((t) => t.name === msg.params?.name) : undefined;
         if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });
         return say(tool.run(tools.board!, args));

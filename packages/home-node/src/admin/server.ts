@@ -29,7 +29,11 @@ export interface AdminDeps {
   /** An agent is working, or waiting for an answer: not a moment to restart the app. */
   busy?: () => boolean;
   /** The board tools, for agents on this computer. They have tokens of their own. */
-  mcp?: (token: string, msg: object) => object | null | undefined;
+  mcp?: (
+    token: string,
+    msg: object,
+    signal?: AbortSignal,
+  ) => object | null | undefined | Promise<object>;
   /** The accounts on this computer and any pending add waiting for a yes here. */
   owner?: Owner;
   /** Extra routes (e.g. pairing), tried before the built-in ones. Return true if handled. */
@@ -128,7 +132,40 @@ function requestToken(req: IncomingMessage, url: URL): string | null {
 
 const MAX_TOOL_CALL_BYTES = 1024 * 1024;
 
-/** One MCP call (streamable HTTP, answered directly; we never stream or push). */
+/** While a call waits for the person, tell the agent so this often. */
+const STILL_WAITING_MS = 10_000;
+
+/**
+ * An answer that waits for the person. Agents give up on a silent server within
+ * a minute, so it's a stream: started at once, with a sign of life until the answer.
+ */
+async function answerLater(
+  res: ServerResponse,
+  answer: Promise<object>,
+  progressToken: string | number | undefined,
+): Promise<void> {
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+  let progress = 0;
+  const alive = () =>
+    res.write(
+      progressToken === undefined
+        ? ": waiting\n\n"
+        : `event: message\ndata: ${JSON.stringify({
+            jsonrpc: "2.0",
+            method: "notifications/progress",
+            params: { progressToken, progress: ++progress, message: "Waiting for the person" },
+          })}\n\n`,
+    );
+  alive();
+  const timer = setInterval(alive, STILL_WAITING_MS);
+  try {
+    res.end(`event: message\ndata: ${JSON.stringify(await answer)}\n\n`);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** One MCP call (streamable HTTP; we never push). */
 async function answerTools(
   mcp: NonNullable<AdminDeps["mcp"]>,
   req: IncomingMessage,
@@ -146,8 +183,20 @@ async function answerTools(
       chunks.push(c as Buffer);
     }
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as object | object[];
-    const answers = [body].flat().map((m) => mcp(token, m ?? {}));
-    const said = answers.filter((a) => a);
+    const gone = new AbortController();
+    res.once("close", () => gone.abort());
+    const answers = [body].flat().map((m) => mcp(token, m ?? {}, gone.signal));
+    if (answers.length === 1 && answers[0] instanceof Promise) {
+      const meta = ([body].flat()[0] as { params?: { _meta?: { progressToken?: unknown } } }).params
+        ?._meta?.progressToken;
+      if (req.headers.accept?.includes("text/event-stream"))
+        return await answerLater(
+          res,
+          answers[0],
+          typeof meta === "string" || typeof meta === "number" ? meta : undefined,
+        );
+    }
+    const said = (await Promise.all(answers)).filter((a) => a);
     if (!said.length) {
       res.writeHead(202);
       res.end();

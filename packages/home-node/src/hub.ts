@@ -31,6 +31,9 @@
  *   conversation the hub starts itself (cardWork.ts), and so does each run of a
  *   scheduled task (scheduled.ts).
  *
+ * - Agents reach the person's Formstr Drive only through the hub, which asks each
+ *   time (driveTools.ts) and uses the login of the Karm app that said yes.
+ *
  * Request ids are rewritten on the way through, because several devices
  * share one id space on each agent's side. Agents never know there's more
  * than one device.
@@ -42,6 +45,8 @@ import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
+import type { Drive, DriveLogin } from "./driveFiles.js";
+import { DriveTools, NotAllowedHere, type Answer, type Question } from "./driveTools.js";
 import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import { listFolders, type Project, type ProjectStore } from "./projects.js";
@@ -84,6 +89,8 @@ export interface HubDevice {
   id: string;
   /** Friendly name, e.g. "Pixel 9" or "This computer". */
   name: string;
+  /** The device itself: the same when it connects again. */
+  peer?: string;
   send(msg: RpcMessage): void;
   /** Close this device's connection. */
   close(): void;
@@ -154,6 +161,8 @@ interface Permission {
   notificationId?: string;
   /** Hub-side request id used with each device it was shown to. */
   sentTo: Map<Client, string>;
+  /** A question of the hub's own: called with the answer, or null if it's no longer asked. */
+  own?: (answer: Answer | null) => void;
 }
 
 interface Live {
@@ -214,6 +223,8 @@ export interface HubOptions {
   mcpUrl?: string;
   /** The Pages tools, for projects that keep their docs on Formstr Pages. */
   pages?(): StdioServer;
+  /** The person's Formstr Drive, for agents they allow. */
+  drive?: Drive;
   /** The models agents offer. Default: remembered until Karm stops. */
   models?: AgentModels;
   /** Messages the agents already have. Default: remembered until Karm stops. */
@@ -236,6 +247,9 @@ const INITIALIZE = {
 /** An agent that stops this soon after starting, repeatedly, is left alone for a while. */
 const QUICK_EXIT_MS = 10_000;
 const REST_MS = 5 * 60_000;
+/** Signing in or unlocking on a device can take a while; so can approving in a signer app. */
+const SIGN_IN_MS = 5 * 60_000;
+const SIGN_MS = 2 * 60_000;
 /** An agent told to stop gets this long before it's closed. */
 const STOP_MS = 5000;
 
@@ -252,6 +266,11 @@ export class AgentHub {
   private readonly tokens = new Map<string, string>();
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
+  /** What the hub asked a device (`_karm/drive/*`), waiting for its answer. */
+  private readonly asked = new Map<string, { client: Client; done(msg: RpcMessage): void }>();
+  private readonly drive?: DriveTools;
+  /** Drive calls that agents are waiting on, by token and request id. */
+  private readonly calls = new Map<string, AbortController>();
   readonly cards: CardWork | null;
   readonly team?: TeamBoards;
   /** Not there if their file can't be read. */
@@ -265,6 +284,12 @@ export class AgentHub {
     this.accepted = opts.accepted ?? new AcceptedMessages();
     this.models = opts.models ?? new AgentModels();
     this.notifications = opts.notifications ?? new NotificationStore();
+    if (opts.drive)
+      this.drive = new DriveTools(opts.drive, {
+        folder: (sessionId) => this.sessions.get(sessionId)?.cwd ?? opts.workFolder(),
+        ask: (sessionId, question) => this.askOwn(sessionId, question),
+        login: (sessionId, peer) => this.loginOf(sessionId, peer),
+      });
     this.cards =
       opts.projects && opts.boards
         ? new CardWork(opts.projects, opts.boards, {
@@ -307,10 +332,18 @@ export class AgentHub {
   }
 
   /** An agent's call to the Karm tools. Undefined if the token opens nothing. */
-  mcp(token: string, msg: object): object | null | undefined {
+  mcp(
+    token: string,
+    msg: object,
+    signal?: AbortSignal,
+  ): object | null | undefined | Promise<object> {
     const grant = this.grants.get(token);
     if (!grant) return undefined;
     if (grant.projectId && !this.cards?.hasProject(grant.projectId)) return undefined;
+    // An agent that gives up on a call may say so and keep the connection open.
+    const { method, params } = msg as RpcMessage;
+    if (method === "notifications/cancelled")
+      this.calls.get(callKey(token, params?.requestId))?.abort();
     const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
     const board =
       grant.projectId && this.cards
@@ -327,6 +360,18 @@ export class AgentHub {
         });
         return { devices: this.clients.size };
       },
+      ...(this.drive && {
+        drive: (name: string, args: Record<string, unknown>) => {
+          if (!sessionId) throw new Error("This conversation isn't open in Karm.");
+          const call = new AbortController();
+          const key = callKey(token, (msg as RpcMessage).id);
+          this.calls.set(key, call);
+          signal?.addEventListener("abort", () => call.abort(), { once: true });
+          return this.drive!.call(sessionId, name, args, call.signal).finally(
+            () => this.calls.get(key) === call && this.calls.delete(key),
+          );
+        },
+      }),
     };
     return answerMcp(tools, msg);
   }
@@ -467,6 +512,7 @@ export class AgentHub {
     for (const [key, perm] of this.permissions) {
       if (perm.agent !== agentId) continue;
       this.permissions.delete(key);
+      perm.own?.(null);
       this.notifications.removePermissions(perm.sessionId);
       this.clearNotification(perm.notificationId);
     }
@@ -518,6 +564,7 @@ export class AgentHub {
       // Notifications (session/cancel, …) go to the conversation's agent.
       if (!msg.method) return;
       const params = this.withWorkFolder(msg.params);
+      if (msg.method === "session/cancel") this.dropQuestions(String(params?.sessionId), true);
       const agent = this.agentFor(params);
       if (agent) this.running.get(agent)?.link.send({ ...msg, params });
       return;
@@ -824,24 +871,42 @@ export class AgentHub {
     if (!s?.busy || !run) return;
     run.link.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     // It may be waiting for one of these.
-    for (const [key, p] of this.permissions) {
-      if (p.sessionId !== sessionId) continue;
-      this.permissions.delete(key);
-      const result = { outcome: { outcome: "cancelled" } };
-      run.link.send({ jsonrpc: "2.0", id: p.agentId, result });
-      for (const [client, requestId] of p.sentTo)
-        client.device.send({
-          jsonrpc: "2.0",
-          method: "_karm/permission_resolved",
-          params: { sessionId, requestId, toolCallId: p.params?.toolCall?.toolCallId },
-        });
-      this.clearNotification(p.notificationId);
-    }
+    this.dropQuestions(sessionId);
     this.notifications.removePermissions(sessionId);
     this.announce();
     setTimeout(() => {
       if (this.sessions.get(sessionId) === s && s.busy) run.link.stop();
     }, this.opts.stopMs ?? STOP_MS).unref?.();
+  }
+
+  /** Stop asking this conversation's questions, or only the hub's own. */
+  private dropQuestions(sessionId: string, onlyOwn = false): void {
+    for (const p of [...this.permissions.values()])
+      if (p.sessionId === sessionId && (p.own || !onlyOwn)) this.dropQuestion(p);
+  }
+
+  private dropQuestion(p: Permission): void {
+    if (!this.permissions.delete(p.key)) return;
+    if (p.own) p.own(null);
+    else
+      this.running.get(p.agent)?.link.send({
+        jsonrpc: "2.0",
+        id: p.agentId,
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    for (const [client, requestId] of p.sentTo)
+      client.device.send({
+        jsonrpc: "2.0",
+        method: "_karm/permission_resolved",
+        params: {
+          sessionId: p.sessionId,
+          requestId,
+          toolCallId: p.params?.toolCall?.toolCallId,
+        },
+      });
+    this.clearNotification(p.notificationId);
+    if (p.notificationId) this.notifications.remove(p.notificationId);
+    this.announce();
   }
 
   /** Open a conversation in its agent, unless it is already. */
@@ -1055,9 +1120,11 @@ export class AgentHub {
     for (const [key, perm] of this.permissions) {
       if (perm.sessionId !== sessionId) continue;
       this.permissions.delete(key);
+      perm.own?.(null);
       this.clearNotification(perm.notificationId);
     }
     this.notifications.removePermissions(sessionId);
+    this.drive?.forget(sessionId);
     const run = this.ensure(agentId);
     const init = run ? await run.ready : null;
     const caps = init?.result?.agentCapabilities?.sessionCapabilities ?? {};
@@ -1266,6 +1333,11 @@ export class AgentHub {
 
   /** A device answered a permission question. The first answer counts. */
   private permissionAnswered(client: Client, msg: RpcMessage): void {
+    const asked = this.asked.get(String(msg.id));
+    if (asked) {
+      if (asked.client === client) asked.done(msg);
+      return;
+    }
     for (const p of this.permissions.values()) {
       if (p.sentTo.get(client) !== msg.id) continue;
       // A device that has moved to another conversation (or Start fresh)
@@ -1276,9 +1348,11 @@ export class AgentHub {
       if (p.notificationId) this.notifications.remove(p.notificationId);
       if (![...this.permissions.values()].some((x) => x.sessionId === p.sessionId))
         this.notifications.removePermissions(p.sessionId);
-      this.running
-        .get(p.agent)
-        ?.link.send({ jsonrpc: "2.0", id: p.agentId, result: msg.result, error: msg.error });
+      if (p.own) p.own({ option: msg.result?.outcome?.optionId ?? null, peer: peerOf(client) });
+      else
+        this.running
+          .get(p.agent)
+          ?.link.send({ jsonrpc: "2.0", id: p.agentId, result: msg.result, error: msg.error });
       const optionId = msg.result?.outcome?.optionId ?? null;
       for (const [other, otherId] of p.sentTo) {
         if (other === client || !this.clients.has(other.device.id)) continue;
@@ -1500,20 +1574,120 @@ export class AgentHub {
       params: msg.params,
       sentTo: new Map(),
     };
+    const what = typeof call?.title === "string" ? call.title.trim() : "";
+    this.show(perm, what ? `Wants to run: ${what}` : "Open Karm to answer its question.");
+  }
+
+  /** Put a question to the person: on the devices viewing its conversation, and as a notification. */
+  private show(perm: Permission, body: string): void {
+    const { sessionId, agent } = perm;
     this.permissions.set(perm.key, perm);
     for (const c of this.clients.values())
       if (c.session === sessionId) this.showPermission(perm, c);
-    const agentName = this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
-    const what = typeof call?.title === "string" ? call.title.trim() : "";
     perm.notificationId = this.notify({
-      title: `${agentName} needs your approval`,
-      body: what ? `Wants to run: ${what}` : "Open Karm to answer its question.",
+      title: `${this.shortName(agent)} needs your approval`,
+      body,
       kind: "permission",
       sessionId,
-      agent: agentId,
+      agent,
     }).id;
     this.cards?.waiting(sessionId);
     this.announce();
+  }
+
+  private shortName(agentId: string): string {
+    return this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
+  }
+
+  // ── the person's Drive ─────────────────────────────────────────────────
+
+  /** A question of Karm's own about what an agent wants. Never answered for the person. */
+  private askOwn(sessionId: string, q: Question): { answer: Promise<Answer | null>; drop(): void } {
+    const agent = this.sessions.get(sessionId)?.agent;
+    if (!agent) throw new Error("This conversation isn't open in Karm.");
+    const key = this.nextId("perm");
+    const title = `${this.shortName(agent)} wants to ${q.wants}`;
+    let own!: (answer: Answer | null) => void;
+    const answer = new Promise<Answer | null>((done) => (own = done));
+    const perm: Permission = {
+      key,
+      agent,
+      sessionId,
+      agentId: key,
+      params: {
+        sessionId,
+        toolCall: {
+          toolCallId: `karm-${key}`,
+          title,
+          kind: "other",
+          rawInput: { path: q.detail },
+        },
+        options: [
+          { optionId: "once", name: "Allow once", kind: "allow_once" },
+          ...(q.always
+            ? [{ optionId: "always", name: "Always in this conversation", kind: "allow_always" }]
+            : []),
+          { optionId: "no", name: "Deny", kind: "reject_once" },
+        ],
+        // Tells the app that a yes also lets this conversation use its login for Drive.
+        _meta: { karm: { drive: true } },
+      },
+      sentTo: new Map(),
+      own,
+    };
+    this.show(perm, `Wants to ${q.wants}`);
+    return { answer, drop: () => this.dropQuestion(perm) };
+  }
+
+  /** The login of the Karm app on the device that said yes. */
+  private loginOf(sessionId: string, peer: string): DriveLogin {
+    const ask = async (what: string, params: object, ms: number) => {
+      const client = [...this.clients.values()].reverse().find((c) => peerOf(c) === peer);
+      if (!client) throw new NotAllowedHere("The device that allowed this isn't connected now.");
+      const answer = await this.askDevice(
+        client,
+        `_karm/drive/${what}`,
+        { sessionId, ...params },
+        ms,
+      );
+      if (!answer.error) return answer.result;
+      const { code, message } = answer.error;
+      if (code === -32601)
+        throw new Error(
+          "Karm on the device that allowed this is too old. Update it and try again.",
+        );
+      const text = message.replace(/^(Error: )+/, "");
+      throw /not allowed here/i.test(text) ? new NotAllowedHere(text) : new Error(text);
+    };
+    return {
+      account: async () => String((await ask("account", {}, SIGN_IN_MS)).pubkey),
+      openKey: async (event) => String((await ask("key", { event }, SIGN_MS)).key),
+      authorize: async (verb, hash) => (await ask("authorize", { verb, hash }, SIGN_MS)).event,
+    };
+  }
+
+  /** Ask one device something and wait for its answer. */
+  private askDevice(
+    client: Client,
+    method: string,
+    params: object,
+    ms: number,
+  ): Promise<RpcMessage> {
+    return new Promise((resolve) => {
+      const id = this.nextId("k");
+      const done = (msg: RpcMessage) => {
+        clearTimeout(timer);
+        this.asked.delete(id);
+        resolve(msg);
+      };
+      const timer = setTimeout(
+        () => done({ error: { code: -32000, message: "The Karm app didn't answer in time." } }),
+        ms,
+      );
+      timer.unref?.();
+      this.asked.set(id, { client, done });
+      client.device.send({ jsonrpc: "2.0", id, method, params });
+    });
   }
 
   private taskMay(sessionId: string, call: Parameters<typeof allowedUnasked>[2]): boolean {
@@ -1562,6 +1736,9 @@ export class AgentHub {
     if (!this.clients.delete(client.device.id)) return;
     for (const p of this.pending.values()) if (p.client === client) p.client = null;
     for (const perm of this.permissions.values()) perm.sentTo.delete(client);
+    for (const a of [...this.asked.values()])
+      if (a.client === client)
+        a.done({ error: { code: -32000, message: "The device that allowed this disconnected." } });
     for (const s of this.sessions.values()) if (s.replayTo === client) s.replayTo = null;
     if (client.session) this.maybeIdle(client.session);
     this.announce();
@@ -1625,6 +1802,10 @@ export class AgentHub {
     return out;
   }
 }
+
+const callKey = (token: string, id: unknown) => `${token} ${JSON.stringify(id)}`;
+
+const peerOf = (c: Client): string => c.device.peer ?? c.device.id;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function messageIdOf(params: any): string | undefined {

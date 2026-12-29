@@ -16,6 +16,7 @@ import { leaveAppImage } from "./appImage.js";
 import { BoardStore } from "./boards.js";
 import { MCP_PATH } from "./boardTools.js";
 import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
+import { FormstrDrive } from "./driveFiles.js";
 import { agentDefaultEnv, extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
@@ -177,6 +178,7 @@ function main(): void {
         }),
     }),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
+    drive: new FormstrDrive(),
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
     models: new AgentModels(join(dirname(cfg.path), "agent-models.json")),

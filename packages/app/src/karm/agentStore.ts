@@ -47,6 +47,7 @@ import {
   type ConversationTab,
   type ConversationTabsState,
 } from "./conversationTabState";
+import { allowDrive, driveLogin } from "./driveLogin";
 import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import {
@@ -231,8 +232,10 @@ export function karmRequest<T>(method: string, params: Record<string, unknown> =
   return client.karm<T>(method, params);
 }
 
-/** Karm's own board tools in plain words; other tools keep their title. */
+/** Karm's own tools in plain words; other tools keep their title. */
 export function toolTitle(title: string | undefined): string | undefined {
+  const drive = /^mcp__karm__(list|download|upload)_drive_files?$/.exec(title ?? "");
+  if (drive) return `Drive: ${drive[1] === "list" ? "list files" : `${drive[1]} file`}`;
   const board = /^mcp__karm__(\w+)$/.exec(title ?? "");
   return board ? `Board: ${board[1].replace(/_/g, " ")}` : title;
 }
@@ -827,8 +830,16 @@ export const useAgentStore = create<AgentState>((set, get) => {
                 detail: describe(req.title, req.rawInput),
                 options: req.options,
               });
-              return new Promise((resolve) => waiting.set(id, resolve));
+              return new Promise((resolve) =>
+                waiting.set(id, (optionId) => {
+                  const kind = req.options.find((o) => o.optionId === optionId)?.kind;
+                  if (req.drive && req.sessionId && kind?.startsWith("allow"))
+                    allowDrive(req.sessionId, kind === "allow_always");
+                  resolve(optionId);
+                }),
+              );
             },
+            onDrive: driveLogin,
           });
           await c.initialize();
           set({ agents: c.agents });

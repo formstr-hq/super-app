@@ -113,6 +113,7 @@ export function connectDevice(
   const handle = hub.attach({
     id,
     name: deviceName,
+    peer: duplex.peer,
     send(msg) {
       if (closed) return;
       const bytes = encode(msg);

@@ -28,6 +28,7 @@ vi.mock("../components/CommandPalette", () => ({
   CommandPalette: () => <div />,
   useCommandPaletteHotkey: vi.fn(),
 }));
+vi.mock("../karm/driveLogin", () => ({ allowDrive: vi.fn(), driveLogin: vi.fn() }));
 vi.mock("../components/LoginDialog", () => ({ LoginDialog: () => <div /> }));
 
 import { AppShell } from "./AppShell";

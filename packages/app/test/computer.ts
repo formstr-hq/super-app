@@ -13,6 +13,7 @@ import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { afterEach, beforeEach, vi } from "vitest";
 
 import { AcceptedMessages } from "../../home-node/src/acceptedMessages";
+import type { Drive } from "../../home-node/src/driveFiles";
 import { AgentHub, type RpcMessage } from "../../home-node/src/hub";
 import { connectDevice } from "../../home-node/src/hubBridge";
 import { HomeNodeState } from "../../home-node/src/state";
@@ -51,6 +52,17 @@ export class Computer {
   private stopNow: (() => void) | null = null;
   hub: AgentHub | null = null;
   phone = "";
+  /** The person's Drive, as agents here reach it. */
+  drive?: Drive;
+  private token = "";
+
+  /** The agent uses one of Karm's tools; what it's told. */
+  async useTool(name: string, args: object = {}): Promise<string> {
+    const params = { name, arguments: args };
+    const msg = { jsonrpc: "2.0", id: 1, method: "tools/call", params };
+    const answer = (await this.hub!.mcp(this.token, msg)) as RpcMessage;
+    return answer.result.content[0].text as string;
+  }
 
   get prompts(): string[] {
     return [...this.transcripts.values()].flat();
@@ -64,6 +76,8 @@ export class Computer {
       agents: () => [{ id: "claude", name: "Claude", start: () => this.agent() }],
       workFolder: () => "/w",
       accepted: new AcceptedMessages(this.file),
+      mcpUrl: "http://127.0.0.1:1/mcp",
+      drive: this.drive,
     });
     this.hub = hub;
     listener.onConnection((duplex) => {
@@ -127,7 +141,10 @@ export class Computer {
         queueMicrotask(() => {
           const id = m.params?.sessionId as string;
           const answer = (result: unknown) => toHub({ id: m.id, result });
-          if (m.method === "initialize") return answer({ agentCapabilities: {} });
+          if (m.method === "initialize")
+            return answer({ agentCapabilities: { mcpCapabilities: { http: true } } });
+          const [karm] = m.params?.mcpServers ?? [];
+          if (karm) this.token = karm.headers[0].value.replace("Bearer ", "");
           if (m.method === "session/new") {
             const sessionId = `s${this.transcripts.size + 1}`;
             this.transcripts.set(sessionId, []);
@@ -215,8 +232,9 @@ export async function another(name: string) {
   return { computer, link };
 }
 
-export async function connected() {
+export async function connected(drive?: Drive) {
   const computer = new Computer();
+  computer.drive = drive;
   const phone = await openApp();
   await pairWith(computer);
   computer.start();
