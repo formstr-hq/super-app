@@ -27,6 +27,8 @@ export interface Connection {
   env?: Record<string, string>;
   /** …or a server on the web. */
   url?: string;
+  /** How it's spoken to, if its instructions say. Otherwise the address tells. */
+  transport?: "http" | "sse";
   headers?: Record<string, string>;
   /** Only in conversations about these projects. Everywhere if not given. */
   projects?: string[];
@@ -52,15 +54,29 @@ const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HEADER = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
 const LOOPBACK = /^(localhost|127(\.\d+){3}|\[::1\])$/;
-const MAX = { connections: 50, args: 50, values: 30, text: 8000, without: 1000 } as const;
-/** Programs that show something need these, and agents often don't pass them on. */
-const SCREEN = [
+const MAX = { connections: 50, args: 50, values: 30, text: 8000 } as const;
+/** What programs may need and agents often don't pass on: where things are, the screen, the proxy. */
+const NEEDED = [
+  "PATH",
   "DISPLAY",
   "WAYLAND_DISPLAY",
   "XAUTHORITY",
   "XDG_RUNTIME_DIR",
   "DBUS_SESSION_BUS_ADDRESS",
+  ...["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
+  "NODE_EXTRA_CA_CERTS",
 ];
+
+/** What a connection is sure to have in any agent. Trying one with only this tells the truth. */
+export function surroundings(from: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(
+    NEEDED.flatMap((name) => {
+      const value = from[name];
+      // A proxy's password would end up on a command line.
+      return value && !(/proxy$/i.test(name) && value.includes("@")) ? [[name, value]] : [];
+    }),
+  );
+}
 
 export class ConnectionStore {
   private saved: Saved = { connections: [], without: [] };
@@ -92,18 +108,16 @@ export class ConnectionStore {
         ...selfCommand(CONNECTION_COMMAND, this.file, c.id),
         env: [
           { name: "BUN_BE_BUN", value: "0" },
-          ...SCREEN.flatMap((name) => {
-            const value = process.env[name];
-            return value ? [{ name, value }] : [];
-          }),
+          ...Object.entries(surroundings()).map(([name, value]) => ({ name, value })),
         ],
       }));
   }
 
   /** This conversation is someone else's: it never gets the person's connections. */
   withhold(sessionId: string): void {
-    const without = [...this.saved.without.filter((s) => s !== sessionId), sessionId];
-    this.write({ ...this.saved, without: without.slice(-MAX.without) });
+    if (this.saved.without.includes(sessionId)) return;
+    // However many: forgetting one would give it the person's accounts.
+    this.write({ ...this.saved, without: [...this.saved.without, sessionId] });
   }
 
   /** `_karm/connections/*`, from a device. */
@@ -171,15 +185,17 @@ export class ConnectionStore {
   private place(input: Params, before?: Connection): Partial<Connection> {
     if (!("command" in input) && !("url" in input)) {
       if (!before) throw new Error("Say what to run, or a web address.");
-      const { command, args, env, url, headers } = before;
-      return url ? { url, headers } : { command, args, env };
+      const { command, args, env, url, transport, headers } = before;
+      return url ? { url, ...(transport && { transport }), headers } : { command, args, env };
     }
     if (input.url) {
       const headers = values(input.headers, before?.headers, HEADER, "header");
       const url = address(text(input.url, "address"));
       if (Object.keys(headers).length && url.protocol === "http:" && !LOOPBACK.test(url.hostname))
         throw new Error("Use an https address: others on the network could read your token.");
-      return { url: url.href, headers };
+      const { transport } = input;
+      const known = transport === "sse" || transport === "http";
+      return { url: url.href, ...(known && { transport }), headers };
     }
     const command = text(input.command, "command").trim();
     if (!command) throw new Error("Say what to run, or a web address.");
@@ -191,7 +207,9 @@ export class ConnectionStore {
   /** Start it and ask for its tools. How that went is kept with it. */
   private async tryOut(connection: Connection): Promise<void> {
     const { id } = connection;
-    let trying = this.checking.get(id);
+    // One that has changed since is a different try, and needn't wait for the old one.
+    const which = `${id} ${way(connection)}`;
+    let trying = this.checking.get(which);
     if (!trying) {
       trying = this.check(connection)
         .then((checked) => {
@@ -204,8 +222,8 @@ export class ConnectionStore {
             connections: this.saved.connections.map((c) => (c === now ? next : c)),
           });
         })
-        .finally(() => this.checking.delete(id));
-      this.checking.set(id, trying);
+        .finally(() => this.checking.delete(which));
+      this.checking.set(which, trying);
     }
     await trying;
   }
@@ -261,8 +279,6 @@ function values(
   );
 }
 
-const sameWay = (a: Connection, b: Connection) => {
-  const way = ({ command, args, env, url, headers }: Connection) =>
-    JSON.stringify([command, args, env, url, headers]);
-  return way(a) === way(b);
-};
+const way = ({ command, args, env, url, transport, headers }: Connection) =>
+  JSON.stringify([command, args, env, url, transport, headers]);
+const sameWay = (a: Connection, b: Connection) => way(a) === way(b);

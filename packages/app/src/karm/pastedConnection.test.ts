@@ -63,7 +63,8 @@ describe("reading what a README says", () => {
     ).toEqual({
       name: "stripe",
       url: "https://mcp.stripe.com/",
-      headers: { Authorization: "" },
+      transport: "http",
+      headers: { Authorization: "Bearer " },
     });
     expect(readPasted('{"url": "https://a.dev/mcp", "headers": {"X-Key": "k1"}}').headers).toEqual({
       "X-Key": "k1",
@@ -85,6 +86,92 @@ describe("reading what a README says", () => {
       "2 in there (a, b)",
     );
     expect(() => readPasted('node "x')).toThrow("isn’t closed");
+  });
+});
+
+describe("what looks like Claude's but isn't, and the other way round", () => {
+  const docker = [
+    "run",
+    "-i",
+    "--rm",
+    "-e",
+    "GITHUB_TOKEN",
+    "ghcr.io/github/github-mcp-server:latest",
+  ];
+  it("leaves a command's own options alone, and asks for what Docker passes on", () => {
+    for (const dashes of ["", "-- "])
+      expect(readPasted(`claude mcp add gh ${dashes}docker ${docker.join(" ")}`)).toEqual({
+        ...{ name: "gh", command: "docker", args: docker, env: { GITHUB_TOKEN: "" } },
+      });
+    expect(readPasted(`docker ${docker.join(" ")}`).name).toBe("github");
+    expect(readPasted("claude mcp add x npx pkg -t stdio -s 5 -H h").args).toEqual([
+      "pkg",
+      "-t",
+      "stdio",
+      "-s",
+      "5",
+      "-H",
+      "h",
+    ]);
+    expect(readPasted("claude mcp add x npx pkg -e KEY=v --scope user")).toMatchObject({
+      args: ["pkg"],
+      env: { KEY: "v" },
+    });
+  });
+  it("reads add-json, VS Code's and Codex's, and never runs an agent instead", () => {
+    const json = '{"type":"stdio","command":"npx","args":["-y","x"],"env":{"T":"abc"}}';
+    const expected = { name: "my-x", command: "npx", args: ["-y", "x"], env: { T: "abc" } };
+    expect(readPasted(`claude mcp add-json my-x '${json}'`)).toEqual(expected);
+    expect(
+      readPasted(`claude mcp add-json -s user my-x '${JSON.stringify(JSON.parse(json), null, 2)}'`),
+    ).toEqual(expected);
+    expect(readPasted(`code --add-mcp '{"name":"my-x",${json.slice(1)}'`)).toEqual(expected);
+    expect(readPasted("codex mcp add my-x --env T=abc -- npx -y x")).toEqual(expected);
+    expect(readPasted("codex mcp add l --url https://l.dev/mcp")).toEqual({
+      name: "l",
+      url: "https://l.dev/mcp",
+      headers: {},
+    });
+    expect(() => readPasted("claude mcp add-from-claude-desktop")).toThrow("sets up an agent");
+    expect(() => readPasted("claude mcp add --new-thing v x npx y")).toThrow("--new-thing");
+    expect(readPasted("claude mcp serve")).toMatchObject({
+      command: "claude",
+      args: ["mcp", "serve"],
+    });
+  });
+  it("keeps how a web server is spoken to", () => {
+    expect(readPasted('{"x":{"type":"sse","url":"https://a.dev/events"}}').transport).toBe("sse");
+    expect(readPasted("claude mcp add -t sse x https://a.dev/events").transport).toBe("sse");
+    expect(readPasted('{"x":{"type":"streamable-http","url":"https://a.dev/sse"}}').transport).toBe(
+      "http",
+    );
+  });
+  it("empties placeholders, but not names that are real", () => {
+    const env = {
+      A: "my-project",
+      B: "my_database",
+      C: "my-api-key",
+      D: "postgres://u:<password>@h",
+      E: "$HOME/data",
+      F: "${HOME}/x",
+    };
+    expect(readPasted(JSON.stringify({ x: { command: "x", env } })).env).toEqual({
+      ...env,
+      C: "",
+      D: "",
+    });
+    expect(
+      readPasted('{"url":"https://a.dev","headers":{"Authorization":"Bearer ${TOKEN}"}}').headers,
+    ).toEqual({ Authorization: "Bearer " });
+  });
+  it("takes one command, not several", () => {
+    expect(() => readPasted("npm install -g x\nx serve")).toThrow("more than one command");
+    expect(() => readPasted("cd x && node y.js")).toThrow("one program");
+    expect(readPasted("# Start it\nnpx \\\n  -y x\n")).toMatchObject({
+      command: "npx",
+      args: ["-y", "x"],
+    });
+    expect(readPasted('x "a && b" "&&"').args).toEqual(["a && b", "&&"]);
   });
 });
 

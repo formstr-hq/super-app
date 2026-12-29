@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -11,13 +11,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { checkConnection, pipe, runConnection } from "./connectionPipe";
-import { ConnectionStore, readConnections, type Connection } from "./connections";
+import { ConnectionStore, readConnections, surroundings, type Connection } from "./connections";
 import { AgentHub, type RpcMessage } from "./hub";
 
 const dir = () => mkdtempSync(join(tmpdir(), "karm-connections-"));
 const ID = "aaaaaaaa";
 const ok = async () => ({ tools: [{ name: "hello" }] });
-function store(check = ok) {
+function store(check: (c: Connection) => ReturnType<typeof ok> = ok) {
   const file = join(dir(), "connections.json");
   const s = new ConnectionStore(file, check);
   const save = (connection: object) =>
@@ -138,6 +138,47 @@ describe("keeping connections", () => {
     expect((await second).connections[0].checked).toBeUndefined();
   });
 
+  it("tries a corrected one at once, not after the old one", async () => {
+    const tries: Array<[Connection, (c: { tools: Array<{ name: string }> }) => void]> = [];
+    const { s, save } = store((c) => new Promise((r) => tries.push([c, r])));
+    await save({ name: "a", command: "wrong" });
+    const first = s.request("_karm/connections/check", { id: ID });
+    await save({ command: "right" });
+    const second = s.request("_karm/connections/check", { id: ID });
+    expect(tries.map(([c]) => c.command)).toEqual(["wrong", "right"]);
+    tries[1][1]({ tools: [{ name: "new" }] });
+    await second;
+    tries[0][1]({ tools: [{ name: "old" }] });
+    expect((await first).connections[0].checked?.tools).toEqual([{ name: "new" }]);
+  });
+
+  it("remembers how a web server is spoken to", async () => {
+    const { s, save } = store();
+    await save({ name: "a", url: "https://a.dev/events", transport: "sse" });
+    await save({ on: false });
+    expect(s.list()[0].transport).toBe("sse");
+  });
+
+  it("never forgets a teammate's conversation, however many there are", () => {
+    const { file, s } = store();
+    writeFileSync(file, JSON.stringify({ connections: [program()], without: [] }));
+    const mine = new ConnectionStore(file, ok);
+    for (let i = 0; i < 1200; i++) mine.withhold(`s${i}`);
+    expect(new ConnectionStore(file, ok).servers(undefined, "s0")).toEqual([]);
+    expect(s.list()).toEqual([]);
+  });
+
+  it("doesn't put a proxy's password on a command line", () => {
+    expect(
+      surroundings({
+        PATH: "/bin",
+        HTTPS_PROXY: "http://u:p@proxy",
+        HTTP_PROXY: "http://proxy",
+        KEY: "x",
+      }),
+    ).toEqual({ PATH: "/bin", HTTP_PROXY: "http://proxy" });
+  });
+
   it("leaves a file it can't read alone", () => {
     const file = join(dir(), "connections.json");
     writeFileSync(file, "{oops");
@@ -166,8 +207,103 @@ describe("trying one", () => {
     const { problem } = await checkConnection(program({ TOKEN: "sesame-1", LOUD: "1" }));
     expect(problem).toContain("bad token •••");
     const silent = { ...program(), args: ["-e", "setInterval(() => {}, 1000)"] };
-    expect((await checkConnection(silent, undefined, 300)).problem).toContain("didn't answer");
+    expect((await checkConnection(silent, {}, 300)).problem).toContain("didn't answer");
   });
+});
+
+describe("what a program is given and leaves behind", () => {
+  const say = (code: string): Connection => ({ ...program(), args: ["-e", code] });
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("doesn't get the home node's admin token", async () => {
+    vi.stubEnv("HOME_NODE_ADMIN_TOKEN", "admin-1");
+    const c = say(
+      'console.error("admin:" + process.env.HOME_NODE_ADMIN_TOKEN, "own:" + process.env.TOKEN2)',
+    );
+    const { problem } = await checkConnection({ ...c, env: { TOKEN2: "own" } });
+    vi.unstubAllEnvs();
+    expect(problem).toContain("admin:undefined own:own");
+  });
+
+  it("is found under the home folder, as a shell would", async () => {
+    const c = say("console.error(process.argv.slice(1).join())");
+    const { problem } = await checkConnection({
+      ...c,
+      args: [...c.args!, "~/a", "$HOME/b", "${HOME}/c", "x~", "$HOMER"],
+    });
+    const h = homedir();
+    expect(problem).toContain([`${h}/a`, `${h}/b`, `${h}/c`, "x~", "$HOMER"].join());
+  });
+
+  it("hides a token before cutting anything off", async () => {
+    const token = "s3cret-".repeat(20);
+    const loud = say('console.error("x".repeat(1400) + process.env.TOKEN); process.exit(1)');
+    const { problem } = await checkConnection({ ...loud, env: { TOKEN: token } });
+    expect(problem).toContain("•••");
+    expect(problem).not.toContain("s3cret");
+  });
+
+  // Ignores its input closing and being asked to stop; started by another program, as with npx.
+  const STUBBORN = `require("fs").writeFileSync(process.argv[1], String(process.pid));
+process.on("SIGTERM", () => {}); process.on("SIGINT", () => {}); setInterval(() => {}, 1000);`;
+  function stubborn() {
+    const pidFile = join(dir(), "pid");
+    const outer = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(STUBBORN)}, process.argv[1]], { stdio: "inherit" }); setInterval(() => {}, 1000)`;
+    return { pidFile, c: { ...program(), args: ["-e", outer, pidFile] } };
+  }
+  const pidIn = (file: string) =>
+    vi.waitFor(() => {
+      const pid = Number(readFileSync(file, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      return pid;
+    }, 5000);
+
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "is stopped with all it started, in a hurry (input closed before: %s)",
+    async (closed) => {
+      const { pidFile, c } = stubborn();
+      const file = join(dir(), "connections.json");
+      writeFileSync(file, JSON.stringify({ connections: [c] }));
+      const launcher = spawn(process.execPath, [
+        "--import",
+        "tsx",
+        "-e",
+        `import("./src/connectionPipe.ts").then((m) => m.runConnection(${JSON.stringify(file)}, "${ID}")).then(() => process.exit(0))`,
+      ]);
+      const pid = await pidIn(pidFile);
+      const ended = new Promise((r) => launcher.on("exit", r));
+      if (closed) {
+        launcher.stdin.end();
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      const asked = Date.now();
+      launcher.kill("SIGINT");
+      launcher.kill("SIGTERM");
+      await ended;
+      expect(alive(pid)).toBe(false);
+      // Claude Code doesn't wait longer than this.
+      expect(Date.now() - asked).toBeLessThan(500);
+    },
+    15_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "is stopped after a try",
+    async () => {
+      const { pidFile, c } = stubborn();
+      expect((await checkConnection(c, {}, 1000)).problem).toContain("didn't answer");
+      const pid = await pidIn(pidFile);
+      await vi.waitFor(() => expect(alive(pid)).toBe(false), 1000);
+    },
+    15_000,
+  );
 });
 
 describe("being one", () => {

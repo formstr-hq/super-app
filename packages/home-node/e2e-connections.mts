@@ -172,7 +172,23 @@ if (process.platform === "linux") {
   if (!lines.some((l) => l.includes("connections.json"))) finish(1, "saw no launcher running");
   step("the token is on no command line");
 }
+// The launcher and the server end with the conversation's agent.
+const running = () =>
+  readdirSync("/proc").filter((p) => {
+    try {
+      const line = readFileSync(`/proc/${p}/cmdline`, "utf8");
+      return line.includes(work) && /connections\.json|server\.cjs/.test(line);
+    } catch {
+      return false;
+    }
+  }).length;
 // Don't leave the test in the person's list of conversations.
 await request("_karm/delete_session", { sessionId });
+if (process.platform === "linux") {
+  node.kill();
+  await sleep(3000);
+  if (running()) finish(1, `${running()} connection programs were left running`);
+  step("nothing was left running");
+}
 console.log("✅ all steps passed");
 finish(0);

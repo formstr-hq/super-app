@@ -117,6 +117,7 @@ function Row({
             }}
           >
             {url ?? line(command, args)}
+            {connection.transport === "sse" && " (SSE)"}
           </Typography>
           <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>
             {[set.length && `Saved: ${set.join(", ")}`, checked && `Last tried ${when(checked.at)}`]
@@ -197,7 +198,8 @@ export function ConnectionsPage() {
   const tryOut = async (id: string) => {
     setTrying((all) => [...all, id]);
     await show(checkConnection(id));
-    setTrying((all) => all.filter((x) => x !== id));
+    // Only this try: a corrected one may have started since.
+    setTrying((all) => all.filter((_, i) => i !== all.indexOf(id)));
   };
 
   if (!npub)

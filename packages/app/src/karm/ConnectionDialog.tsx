@@ -6,6 +6,7 @@ import {
   DialogContent,
   DialogTitle,
   IconButton,
+  InputAdornment,
   MenuItem,
   TextField,
   Typography,
@@ -24,6 +25,8 @@ interface Value {
   name: string;
   value: string;
   kept: boolean;
+  /** "Bearer", when only the token after it is to be filled in. */
+  scheme?: string;
 }
 
 let lastKey = 0;
@@ -31,7 +34,16 @@ const value = (name = "", text = "", kept = false): Value => ({
   ...{ key: ++lastKey, name, value: text, kept },
 });
 const fromPasted = (all: Record<string, string> = {}) =>
-  Object.entries(all).map(([name, text]) => value(name, text));
+  Object.entries(all).map(([name, text]) => {
+    const scheme = /^(\w+) $/.exec(text)?.[1];
+    return scheme ? { ...value(name), scheme } : value(name, text);
+  });
+
+/** With its scheme, also if that was pasted along with the token. */
+const whole = ({ scheme, value: text }: Value) =>
+  scheme && !text.toLowerCase().startsWith(`${scheme.toLowerCase()} `)
+    ? `${scheme} ${text.trim()}`
+    : text;
 
 /** Add an MCP server from whatever its README says, or change one. */
 export function ConnectionDialog({
@@ -54,6 +66,7 @@ export function ConnectionDialog({
   const [place, setPlace] = useState(
     connection?.url ?? (connection ? line(connection.command, connection.args) : ""),
   );
+  const [transport, setTransport] = useState(connection?.transport);
   const [values, setValues] = useState<Value[]>(() =>
     (connection?.env ?? connection?.headers ?? []).map((n) => value(n, "", true)),
   );
@@ -67,6 +80,7 @@ export function ConnectionDialog({
       const p = readPasted(pasted);
       setName(p.name);
       setWeb(!!p.url);
+      setTransport(p.transport);
       setPlace(p.url ?? line(p.command, p.args));
       setValues(fromPasted(p.url ? p.headers : p.env));
       setRead(true);
@@ -82,12 +96,12 @@ export function ConnectionDialog({
       const set = Object.fromEntries(
         values
           .filter((v) => v.name.trim())
-          .map((v) => [v.name.trim(), v.kept && !v.value ? null : v.value]),
+          .map((v) => [v.name.trim(), v.kept && !v.value ? null : whole(v)]),
       );
       const [command = "", ...args] = web ? [] : words(place);
       const connections = await saveConnection({
         ...{ id, name: name.trim(), projects: only },
-        ...(web ? { url: place.trim(), headers: set } : { command, args, env: set }),
+        ...(web ? { url: place.trim(), transport, headers: set } : { command, args, env: set }),
       });
       onClose({ connections, id });
     } catch (e) {
@@ -99,6 +113,12 @@ export function ConnectionDialog({
   const change = (key: number, to: Partial<Value>) =>
     setValues((all) => all.map((v) => (v.key === key ? { ...v, ...to } : v)));
   const missing = values.some((v) => v.name.trim() && !v.value && !v.kept);
+  const placeholder = /<[^<>\s]+>/.exec(place)?.[0];
+  const hint = placeholder
+    ? `Replace ${placeholder} first.`
+    : /(api[-_]?key|token|secret|password)[= ][^\s-]/i.test(place)
+      ? "Keys in here can be seen on your devices and by others on that computer. Use a setting below if you can."
+      : undefined;
 
   return (
     <Dialog open onClose={() => !saving && onClose()} fullWidth maxWidth="sm">
@@ -147,6 +167,8 @@ export function ConnectionDialog({
                 value={place}
                 disabled={saving}
                 onChange={(e) => setPlace(e.target.value)}
+                error={!!placeholder}
+                helperText={hint}
                 slotProps={{
                   htmlInput: {
                     spellCheck: false,
@@ -165,7 +187,9 @@ export function ConnectionDialog({
                       size="small"
                       value={v.name}
                       disabled={saving}
-                      onChange={(e) => change(v.key, { name: e.target.value, kept: false })}
+                      onChange={(e) =>
+                        change(v.key, { name: e.target.value, kept: false, scheme: undefined })
+                      }
                       placeholder={web ? "Authorization" : "API_KEY"}
                       sx={{ flex: 1 }}
                       slotProps={{ htmlInput: { "aria-label": "Setting name", spellCheck: false } }}
@@ -176,9 +200,16 @@ export function ConnectionDialog({
                       value={v.value}
                       disabled={saving}
                       onChange={(e) => change(v.key, { value: e.target.value })}
-                      placeholder={v.kept ? "Saved" : web ? "Bearer …" : "Value"}
+                      placeholder={
+                        v.kept ? "Saved" : v.scheme ? "Token" : web ? "Bearer …" : "Value"
+                      }
                       sx={{ flex: 1 }}
                       slotProps={{
+                        input: {
+                          startAdornment: v.scheme && (
+                            <InputAdornment position="start">{v.scheme}</InputAdornment>
+                          ),
+                        },
                         htmlInput: {
                           "aria-label": `Value of ${v.name || "the setting"}`,
                           autoComplete: "new-password",
@@ -268,7 +299,11 @@ export function ConnectionDialog({
           <Button
             type="submit"
             variant="contained"
-            disabled={read ? saving || !name.trim() || !place.trim() || missing : !pasted.trim()}
+            disabled={
+              read
+                ? saving || !name.trim() || !place.trim() || missing || !!placeholder
+                : !pasted.trim()
+            }
           >
             {!read ? "Next" : saving ? "Saving…" : connection ? "Save" : "Add and try it"}
           </Button>

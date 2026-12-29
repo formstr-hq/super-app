@@ -112,6 +112,57 @@ it("keeps saved keys that aren't typed again", async () => {
   expect(send).not.toHaveBeenCalledWith("connections/check", expect.anything());
 });
 
+it("asks only for the token after Bearer, and takes it with or without", async () => {
+  for (const typed of ["t0ken", "Bearer t0ken"]) {
+    there = [];
+    const { unmount } = show();
+    await paste(
+      '{"x": {"type": "sse", "url": "https://a.dev/e", "headers": {"Authorization": "Bearer <token>"}}}',
+    );
+    expect(screen.getByRole("button", { name: "Add and try it" })).toBeDisabled();
+    expect(screen.getByText("Bearer")).toBeInTheDocument();
+    type("Value of Authorization", typed);
+    press("Add and try it");
+    await screen.findByText("Works · 1 tool");
+    expect(saves().at(-1)).toMatchObject({
+      transport: "sse",
+      headers: { Authorization: "Bearer t0ken" },
+    });
+    unmount();
+  }
+});
+
+it("tries a corrected one while the old one is still being tried", async () => {
+  const answers: Array<() => void> = [];
+  const usual = send.getMockImplementation()!;
+  send.mockImplementation(((method: string, params: never) =>
+    method === "connections/check"
+      ? new Promise((r) => answers.push(() => r(usual(method, params))))
+      : usual(method, params)) as never);
+  show();
+  await paste("npx wrong-mcp");
+  press("Add and try it");
+  fireEvent.click(await screen.findByText("Trying it…"));
+  press("Edit");
+  type(/What runs on/, "npx right-mcp");
+  press("Save");
+  await waitFor(() => expect(answers).toHaveLength(2));
+  // The old one says nothing about the new one, which is still being tried.
+  const now = there;
+  answers[0]();
+  await waitFor(() => expect(there).not.toBe(now));
+  expect(screen.getByText("Trying it…")).toBeInTheDocument();
+  answers[1]();
+  await screen.findByText("Works · 1 tool");
+});
+
+it("wants placeholders in the command replaced first", async () => {
+  show();
+  await paste("npx some-mcp --api-key <KEY>");
+  expect(screen.getByText("Replace <KEY> first.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add and try it" })).toBeDisabled();
+});
+
 it("turns one off, and asks before removing it", async () => {
   there = [{ id: "a", name: "mail", on: true, command: "x", args: [] }];
   show();

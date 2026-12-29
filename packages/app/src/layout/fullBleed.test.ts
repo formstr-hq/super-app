@@ -8,6 +8,7 @@ describe("isFullBleedRoute", () => {
     expect(isFullBleedRoute("/projects")).toBe(true);
     expect(isFullBleedRoute("/projects/p1/board")).toBe(true);
     expect(isFullBleedRoute("/scheduled")).toBe(true);
+    expect(isFullBleedRoute("/connections")).toBe(true);
   });
 
   it("no longer treats the removed standalone app routes as full-bleed", () => {

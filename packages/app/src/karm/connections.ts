@@ -8,6 +8,7 @@ export interface Connection {
   command?: string;
   args?: string[];
   url?: string;
+  transport?: "http" | "sse";
   /** Only which values are set. What they are stays on the computer. */
   env?: string[];
   headers?: string[];
@@ -27,6 +28,7 @@ export interface ConnectionFields {
   command?: string;
   args?: string[];
   url?: string;
+  transport?: "http" | "sse";
   /** null keeps the value the computer has. */
   env?: Record<string, string | null>;
   headers?: Record<string, string | null>;

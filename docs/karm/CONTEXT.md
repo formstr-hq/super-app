@@ -712,6 +712,10 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
   `karm-home-node connection <file> <id>`, which reads the rest there and passes messages on (`connectionPipe.ts`). So
   web servers also work in agents without MCP over HTTP, and tokens aren't on a command line (Claude Code puts its MCP
   settings on one). Devices are told which values are set, never what they are.
+- **Ending one** stops the server and all it started (`npx` runs the real one two steps down). Agents kill the launcher
+  about 400 ms after asking it to stop, so on a signal it doesn't wait for the server.
+- **Trying one** uses only what's sure to be there in every agent (`surroundings`), and never the home node's admin token.
+- **Keys in a command or web address** are shown on every device, unlike those under "Keys and settings". The dialog says so.
 - **Not a sandbox:** a connection's program runs as the person, and so do agents, which could read the file.
 - **Where:** in every conversation, or only those about chosen projects. Applies to new and reopened conversations.
 - **Not for teammates' runs:** a conversation started for someone else never gets them, also when it's reopened.
