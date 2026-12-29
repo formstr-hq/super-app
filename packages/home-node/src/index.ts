@@ -12,6 +12,7 @@ import { AcceptedMessages } from "./acceptedMessages.js";
 import { startAdminServer } from "./admin/server.js";
 import { AgentModels } from "./agentModels.js";
 import { trackAgents } from "./agents.js";
+import { leaveAppImage } from "./appImage.js";
 import { BoardStore } from "./boards.js";
 import { MCP_PATH } from "./boardTools.js";
 import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
@@ -73,6 +74,7 @@ process.on("uncaughtException", guard("uncaught exception"));
 process.on("unhandledRejection", guard("unhandled rejection"));
 
 function main(): void {
+  leaveAppImage();
   extendPath();
   const cfg: ResolvedConfig = loadConfig();
   // Stop agents left over from a run that was killed outright.
