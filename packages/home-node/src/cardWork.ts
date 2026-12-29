@@ -42,6 +42,8 @@ export interface Conversations {
     cwd: string | undefined,
     projectId: string,
     model?: string,
+    /** It's for a teammate, so without the connections of the person here. */
+    forOther?: boolean,
   ): Promise<Started>;
   /** Stop what a conversation is doing, whatever it takes. */
   stop(sessionId: string): void;
@@ -552,7 +554,7 @@ export class CardWork {
         sessionId,
         agent,
         model: working,
-      } = await this.inTime(this.talk.start(agentId, project.folder, project.id, model));
+      } = await this.inTime(this.talk.start(agentId, project.folder, project.id, model, !!asked));
       // Starting takes a while, and access can be withdrawn meanwhile.
       if (asked && !asked.allowed()) throw new Error("They can no longer run agents here.");
       const me = this.accountIn(project.id, sessionId);

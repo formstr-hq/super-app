@@ -45,6 +45,7 @@ import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
+import type { ConnectionStore } from "./connections.js";
 import type { Drive, DriveLogin } from "./driveFiles.js";
 import { DriveTools, NotAllowedHere, type Answer, type Question } from "./driveTools.js";
 import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
@@ -223,6 +224,8 @@ export interface HubOptions {
   mcpUrl?: string;
   /** The Pages tools, for projects that keep their docs on Formstr Pages. */
   pages?(): StdioServer;
+  /** MCP servers the person added (`_karm/connections/*`). */
+  connections?: ConnectionStore;
   /** The person's Formstr Drive, for agents they allow. */
   drive?: Drive;
   /** The models agents offer. Default: remembered until Karm stops. */
@@ -293,7 +296,8 @@ export class AgentHub {
     this.cards =
       opts.projects && opts.boards
         ? new CardWork(opts.projects, opts.boards, {
-            start: (agent, cwd, projectId, model) => this.startFor(agent, cwd, projectId, model),
+            start: (agent, cwd, projectId, model, forOther) =>
+              this.startFor(agent, cwd, projectId, model, forOther),
             stop: (sessionId) => this.stopWork(sessionId),
             open: (sessionId, agent, cwd) => this.openFor(sessionId, agent, cwd),
             say: (sessionId, blocks) => this.say(sessionId, blocks),
@@ -633,6 +637,19 @@ export class AgentHub {
             error: { code: -32000, message: e.message },
           }),
       );
+    if (method.startsWith("_karm/connections/"))
+      return void (
+        this.opts.connections?.request(method, msg.params ?? {}) ??
+        Promise.reject(new Error("The connections on this computer can't be read."))
+      ).then(
+        (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
     if (method === "_karm/notifications/list") {
       const since = typeof msg.params?.since === "number" ? msg.params.since : undefined;
       const notifications = this.notifications
@@ -735,17 +752,23 @@ export class AgentHub {
     return undefined;
   }
 
-  /** Everything a conversation gets: the Karm tools, and for a project its board and docs tools. */
+  /**
+   * Everything a conversation gets: the Karm tools, the person's connections,
+   * and for a project its board and docs tools. Not the connections if it's
+   * started for someone else: those are the person's own accounts.
+   */
   private projectTools(
     init: RpcMessage,
     projectId: string | undefined,
     agent: string,
     sessionId?: string,
+    forOther = false,
   ): ProjectTools {
     const { servers, token } = this.boardTools(init, projectId, agent, sessionId);
     const pages = projectId ? this.pagesTools(projectId) : undefined;
     if (sessionId) this.notePages(sessionId, !!pages);
-    return { servers: pages ? [...servers, pages] : servers, token, pages: !!pages };
+    const own = forOther ? [] : (this.opts.connections?.servers(projectId, sessionId) ?? []);
+    return { servers: [...servers, ...(pages ? [pages] : []), ...own], token, pages: !!pages };
   }
 
   /** The Pages tools, if the project keeps its docs there. Every agent can start one of these. */
@@ -819,16 +842,19 @@ export class AgentHub {
     folder: string | undefined,
     projectId: string | undefined,
     model?: string,
+    forOther = false,
   ): Promise<Started & { cwd: string }> {
     const { id, init } = await this.readyAgent(agentId);
     const cwd = folder ?? this.opts.workFolder();
-    const tools: ProjectTools = this.projectTools(init, projectId, id);
+    const tools: ProjectTools = this.projectTools(init, projectId, id, undefined, forOther);
     const answer = await this.ask(id, "session/new", { cwd, mcpServers: tools.servers });
     const sessionId = answer.result?.sessionId as string | undefined;
     if (!sessionId) {
       if (tools.token) this.grants.delete(tools.token);
       throw new Error(answer.error?.message ?? "The agent couldn't start.");
     }
+    // Also not when it's opened again later.
+    if (forOther) this.opts.connections?.withhold(sessionId);
     this.models.note(id, answer.result);
     const setup = (await this.applyDefaults(id, answer.result)) as SessionSetup;
     let working: string | undefined;

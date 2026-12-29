@@ -34,7 +34,7 @@ const renderSidebar = () =>
 describe("Sidebar (mobile drawer nav)", () => {
   it("lists Karm's sections", () => {
     renderSidebar();
-    ["Conversations", "Projects", "Scheduled", "Devices"].forEach((label) =>
+    ["Conversations", "Projects", "Scheduled", "Connections", "Devices"].forEach((label) =>
       expect(screen.getByText(label)).toBeInTheDocument(),
     );
   });

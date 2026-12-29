@@ -16,6 +16,8 @@ import { leaveAppImage } from "./appImage.js";
 import { BoardStore } from "./boards.js";
 import { MCP_PATH } from "./boardTools.js";
 import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.js";
+import { checkConnection, runConnection } from "./connectionPipe.js";
+import { CONNECTION_COMMAND, ConnectionStore } from "./connections.js";
 import { FormstrDrive } from "./driveFiles.js";
 import { agentDefaultEnv, extendPath } from "./harnesses.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
@@ -160,6 +162,14 @@ function main(): void {
     // Conversations still work; the file is left as it is to be repaired.
     console.error(`projects.json can't be read: ${(e as Error).message}`);
   }
+  let connections: ConnectionStore | undefined;
+  try {
+    connections = new ConnectionStore(resolve(dirname(cfg.path), "connections.json"), (c) =>
+      checkConnection(c, cfg.harness.cwd ?? homedir()),
+    );
+  } catch (e) {
+    console.error(`connections.json can't be read: ${(e as Error).message}`);
+  }
   const adminHost = resolveAdminHosts(cfg.admin.host).hosts[0];
   const boards = new BoardStore(join(dirname(cfg.path), "boards"));
   const hub = new AgentHub({
@@ -178,6 +188,7 @@ function main(): void {
         }),
     }),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
+    connections,
     drive: new FormstrDrive(),
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
@@ -286,4 +297,12 @@ function main(): void {
 }
 
 if (process.argv[2] === PAGES_COMMAND) void runPagesTools(process.argv[3]);
+else if (process.argv[2] === CONNECTION_COMMAND)
+  runConnection(process.argv[3], process.argv[4]).then(
+    () => process.exit(0),
+    (e: Error) => {
+      console.error(e.message);
+      process.exit(1);
+    },
+  );
 else main();

@@ -703,11 +703,27 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
   are capped at 100 MB. Older home nodes still show the comment text as before.
 
+### Connections: MCP servers for every agent (branch `feat/karm-connections`, 29 Dec)
+
+- **Add an MCP server once, under Connections** (`ConnectionsPage.tsx`, `ConnectionDialog.tsx`), and every agent on that
+  computer has it. `pastedConnection.ts` reads what its README says: a command, a web address, `claude mcp add …`, or
+  JSON for Claude, VS Code or opencode. Karm then starts it once and shows its tools, or why it didn't work.
+- **Karm holds it** (`home-node/src/connections.ts`, `connections.json`, mode 600). An agent only gets
+  `karm-home-node connection <file> <id>`, which reads the rest there and passes messages on (`connectionPipe.ts`). So
+  web servers also work in agents without MCP over HTTP, and tokens aren't on a command line (Claude Code puts its MCP
+  settings on one). Devices are told which values are set, never what they are.
+- **Not a sandbox:** a connection's program runs as the person, and so do agents, which could read the file.
+- **Where:** in every conversation, or only those about chosen projects. Applies to new and reopened conversations.
+- **Not for teammates' runs:** a conversation started for someone else never gets them, also when it's reopened.
+- **Asking first** is up to the agent: Claude Code asks before using a tool, opencode doesn't unless set to.
+- **Left out:** servers that need a sign-in page (OAuth), and connections shared between computers.
+- **Test:** `build:sidecar`, then `tsx e2e-connections.mts <agent id> [model]` in `packages/home-node`.
+
 ### Standalone app screens removed (29 Dec)
 
 - **Forms, Calendar, Kanban and Drive stand-ins are gone from Karm.** Their pages, components, stores,
   fill page and app-only helpers were deleted; people use the standalone Formstr apps for deep editing.
-  Karm keeps Conversations, Projects, Scheduled, Devices and Settings. Old `/forms`, `/calendar`,
+  Karm keeps Conversations, Projects, Scheduled, Connections, Devices and Settings. Old `/forms`, `/calendar`,
   `/kanban`, `/drive`, `/pages` and `/polls` links redirect to `/projects`.
 - **Karm keeps only what it uses**: the shared board pieces (`BoardView`, assignees), the Drive/Blossom
   playback streaming for card recordings, and the agent/MCP services behind the old AI panel (which can

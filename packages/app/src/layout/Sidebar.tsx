@@ -10,7 +10,14 @@ import {
   Tooltip,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { CalendarClock, FolderKanban, LogIn, MonitorSmartphone, Sparkles } from "lucide-react";
+import {
+  CalendarClock,
+  FolderKanban,
+  LogIn,
+  MonitorSmartphone,
+  Plug,
+  Sparkles,
+} from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { AccountMenu } from "../components/AccountMenu";
@@ -24,6 +31,7 @@ const NAV_ITEMS = [
   { label: "Conversations", path: "/agent", icon: Sparkles },
   { label: "Projects", path: "/projects", icon: FolderKanban },
   { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
+  { label: "Connections", path: "/connections", icon: Plug },
   { label: "Devices", path: "/devices", icon: MonitorSmartphone },
 ] as const;
 
