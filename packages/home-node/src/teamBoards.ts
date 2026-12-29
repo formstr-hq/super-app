@@ -190,6 +190,16 @@ export class TeamBoards {
   }
 
   /**
+   * Is this person on the project, as last seen? Only asks the relays about
+   * someone new to us. Not for access to this computer: that's `isOnProject`.
+   */
+  async isMember(projectId: string, pubkey: string): Promise<boolean> {
+    if (this.running.get(projectId)?.status.removed)
+      throw new Error("You're no longer on this shared project.");
+    return !!this.people(projectId)?.includes(pubkey) || this.isOnProject(projectId, pubkey);
+  }
+
+  /**
    * Is this person on the project right now? Asks the relays, and brings the
    * cards up to date. Throws if they can't say: an old answer isn't good enough.
    */

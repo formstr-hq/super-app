@@ -9,6 +9,7 @@ import { BoardStore, type Card } from "./boards";
 import { CardWork, type Conversations } from "./cardWork";
 import { AgentHub, type AgentLink, type RpcMessage } from "./hub";
 import { ProjectStore } from "./projects";
+import type { TeamBoards } from "./teamBoards";
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
@@ -39,6 +40,8 @@ function setup(http = true) {
   });
   /** The accounts on this computer. */
   const accounts: string[] = [];
+  /** Who's on the project, if it's shared. */
+  const members: string[] = [];
   const projects = new ProjectStore(join(dir, "projects.json"), () => accounts);
   const hub = new AgentHub({
     agents: () => [{ id: "claude", name: "Claude", start }],
@@ -47,6 +50,11 @@ function setup(http = true) {
     boards: new BoardStore(join(dir, "boards")),
     mcpUrl: "http://127.0.0.1:1/mcp",
     pages: () => ({ name: "karm-pages", command: "karm", args: [], env: [] }),
+    team: () =>
+      ({
+        status: () => undefined,
+        isMember: async (_: string, who: string) => members.includes(who),
+      }) as unknown as TeamBoards,
   });
   const inbox: RpcMessage[] = [];
   const conn = hub.attach({
@@ -67,6 +75,7 @@ function setup(http = true) {
   const sent = (method: string) => received.filter((m) => m.method === method);
   return {
     accounts,
+    members,
     dir,
     hub,
     inbox,
@@ -586,7 +595,11 @@ describe("projects with an account", () => {
       t.request("_karm/board/assign", { ...t.p, cardId: card.id, person, assigned });
     expect((await assign(bob.pubkey))?.error?.message).toMatch(/Share the project first/);
     t.projects.setShared(t.p.projectId, { coordinate: "32301:x:y", key: "nsec1" });
-    expect((await assign("Bob"))?.error?.message).toBe("Choose a person.");
+    t.members.push(alice.pubkey);
+    for (const stranger of [bob.pubkey, "Bob", undefined])
+      expect((await assign(stranger))?.error?.message).toBe("That person isn't on this project.");
+    expect((await t.card()).assignees).toBeUndefined();
+    t.members.push(bob.pubkey);
     await assign(bob.pubkey);
     await assign(bob.pubkey);
     await assign(alice.pubkey);
@@ -596,6 +609,8 @@ describe("projects with an account", () => {
     await t.request("_karm/board/give", { ...t.p, cardId: card.id });
     const text = t.use("get_card", { card_id: card.id });
     expect(text).toMatch(/assigned to: .*Alice \(who you work for\)/);
+    // Also once they've left.
+    t.members.splice(0);
     await assign(alice.pubkey, false);
     expect(t.use("list_cards", {})).toMatch(/assigned to npub1/);
   });

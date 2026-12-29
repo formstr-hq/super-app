@@ -212,6 +212,21 @@ describe("a shared project", () => {
     expect(b.team.status(b.id)).toMatchObject({ waiting: false });
   });
 
+  it("knows who can be assigned: also someone just invited, not someone who was removed", async () => {
+    const [a, b, c] = [await person("Asha"), await person("Bo"), await person("Cy")];
+    let board = await shared(a, b);
+    await ask(a, "refresh");
+    const isMember = (p: Person) => a.team.isMember(a.id, p.pubkey);
+    expect([await isMember(a), await isMember(b), await isMember(c)]).toEqual([true, true, false]);
+    board = await a.app.changeTeam(board, { add: [{ pubkey: c.pubkey, role: "participant" }] });
+    expect(await isMember(c)).toBe(true);
+    await a.app.changeTeam(board, { remove: [b.pubkey] });
+    await ask(a, "refresh");
+    expect(await isMember(b)).toBe(false);
+    await ask(b, "refresh");
+    await expect(b.team.isMember(b.id, a.pubkey)).rejects.toThrow("no longer on");
+  });
+
   it("takes in assignments made while a computer still had an older Karm", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     const card = a.boards.add(a.id, { title: "Plan" });

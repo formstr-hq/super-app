@@ -633,6 +633,8 @@ A project can keep its docs on **Formstr Pages** (Edit project → "Where docs a
   has none, which counts as "nobody", so an update doesn't undo what others assigned meanwhile.
 - **Requests say who to add or take off** (`_karm/board/assign`), not the whole list, so two people assigning at once
   on one computer don't undo each other. Between computers the last change to the list wins.
+- **Only people on the project can be put on a card**; the home node checks too, asking the relays about someone it
+  doesn't know yet. Anyone can be taken off, also after they left.
 - **"Assigned to you"** is on the project's overview, and above the board on a device without a computer. "You" is the
   project's account on the computer, or the signed-in account without one. Done cards aren't listed.
 - **"Check for changes"** on the board asks the relays now and listens anew. The home node also does so every minute.

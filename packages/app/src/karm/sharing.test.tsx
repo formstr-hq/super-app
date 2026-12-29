@@ -395,6 +395,19 @@ describe("signed in on a device that isn't connected to a computer", () => {
     await waitFor(async () => expect(await assignees()).toEqual([me]));
     // On top of the board, outside it.
     expect(await screen.findByText("Assigned to you")).toBeTruthy();
+
+    // Someone who left can be taken off, and not put on again.
+    const now = await fetchShared((await teamSdk.openTeam(shared!.coordinate, shared!.key))!);
+    await teamSdk.updateCard(now.board, now.raw[0], { assignees: [them] });
+    const without = await teamSdk.changeTeam(now.board, { remove: [them] });
+    const { assignCard } = sharedWrites(
+      () => fetchShared(without),
+      me,
+      () => {},
+    );
+    await assignCard("p", now.raw[0].id, them, false);
+    expect(await assignees()).toEqual([]);
+    await expect(assignCard("p", now.raw[0].id, them, true)).rejects.toThrow(/isn't on this/);
   });
 
   it("checks for changes when asked", async () => {
@@ -407,6 +420,14 @@ describe("signed in on a device that isn't connected to a computer", () => {
     expect(screen.getByText("Checking for changes…")).toBeTruthy();
     expect(await screen.findByText("Book the hall")).toBeTruthy();
     await waitFor(() => expect(screen.queryByText("Checking for changes…")).toBeNull());
+
+    // It says when it checked, also after saving something.
+    const status = vi.spyOn(teamRelays, "status");
+    const saved = { relays: [], sent: { accepted: ["a", "b"], asked: 3 } };
+    status.mockReturnValue(saved);
+    fireEvent.click(screen.getByRole("button", { name: "Check for changes" }));
+    expect(await screen.findByText(/^Saved on 2 of 3 relays, checked \d/)).toBeTruthy();
+    status.mockRestore();
   });
 
   it("closes the new card's dialog once it's saved, however slow reading is", async () => {

@@ -35,9 +35,10 @@ export function SyncLine({
         ? `This is the copy on this device. ${problem} Trying again.`
         : !current
           ? "This is the copy on this device. Checking for changes…"
-          : sent
-            ? `Saved on ${sent.accepted.length} of ${sent.asked} relays`
-            : upToDate("Up to date", checkedAt);
+          : upToDate(
+              sent ? `Saved on ${sent.accepted.length} of ${sent.asked} relays` : "Up to date",
+              checkedAt,
+            );
   return (
     // Stays in view: a card is often added at the end of a long list.
     <Box

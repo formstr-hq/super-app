@@ -48,6 +48,8 @@ export interface Conversations {
   /** Send a message without waiting for the answer; `turnEnded` hears about that. */
   say(sessionId: string, blocks: Said[]): void;
   busy(sessionId: string): boolean;
+  /** Is this person on the shared project? Throws if that can't be found out. */
+  isMember(projectId: string, pubkey: string): Promise<boolean>;
   agentName(agentId: string | undefined): string;
   /** Something changed on a project's board. */
   boardChanged(projectId: string): void;
@@ -134,6 +136,12 @@ export class CardWork {
         return changed(this.boards.unlink(id, cardId, params.linkId));
       case "_karm/board/assign":
         if (!project.shared) throw new Error("Share the project first, to assign cards to people.");
+        // Someone who left can still be taken off.
+        if (
+          params.assigned !== false &&
+          !(await this.talk.isMember(id, String(params.person ?? "")))
+        )
+          throw new Error("That person isn't on this project.");
         return changed(
           this.boards.setAssigned(id, cardId, params.person, params.assigned !== false),
         );
