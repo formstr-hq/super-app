@@ -15,7 +15,6 @@ vi.mock("../stores", () => ({
     aiPanelOpen: false,
     setSidebarOpen: vi.fn(),
   })),
-  useInvitationsStore: { getState: () => ({ start: vi.fn(), stop: vi.fn() }) },
 }));
 vi.mock("./Header", () => ({ Header: () => <div data-testid="header" /> }));
 vi.mock("./Sidebar", () => ({

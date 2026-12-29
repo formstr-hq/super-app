@@ -35,6 +35,14 @@ watchConnection();
 if (savedHomeNode()) void useAgentStore.getState().connect();
 // The desktop and phone apps keep themselves up to date.
 void startUpdates();
+// Streams uploaded Formstr Drive recordings straight into a media element.
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/sw.js").catch((error) => {
+      console.warn("Failed to register the media service worker", error);
+    });
+  });
+}
 
 function ThemedApp() {
   const themeMode = useSettingsStore((s) => s.themeMode);

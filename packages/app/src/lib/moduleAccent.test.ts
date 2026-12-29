@@ -1,35 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import {
-  ACCENT_MODULES,
-  accentInk,
-  accentVars,
-  moduleForPath,
-  type AccentModule,
-} from "./moduleAccent";
-
-describe("moduleForPath", () => {
-  it("maps each module route to its module", () => {
-    expect(moduleForPath("/forms")).toBe("forms");
-    expect(moduleForPath("/calendar")).toBe("calendar");
-    expect(moduleForPath("/kanban")).toBe("kanban");
-    expect(moduleForPath("/drive")).toBe("drive");
-  });
-
-  it("maps nested routes to their module", () => {
-    expect(moduleForPath("/kanban/30301:9f2c:hii")).toBe("kanban");
-    expect(moduleForPath("/forms/fill/naddr1abc")).toBe("forms");
-  });
-
-  it("returns null off the modules", () => {
-    expect(moduleForPath("/settings")).toBeNull();
-    expect(moduleForPath("/")).toBeNull();
-  });
-
-  it("does not match a route that merely starts with a module name", () => {
-    expect(moduleForPath("/formstr")).toBeNull();
-  });
-});
+import { ACCENT_MODULES, accentInk, accentVars, type AccentModule } from "./moduleAccent";
 
 describe("accentInk", () => {
   it("gives every module a distinct ink in both modes", () => {
@@ -56,7 +27,6 @@ describe("accentVars", () => {
   it("derives tint, wash and line from the same ink", () => {
     const vars = accentVars("kanban", "light");
     expect(vars["--fs-accent"]).toBe(accentInk("kanban", "light"));
-    // #A31E63 → 163, 30, 99
     expect(vars["--fs-accent-tint"]).toBe("rgba(163, 30, 99, 0.12)");
     expect(vars["--fs-accent-wash"]).toBe("rgba(163, 30, 99, 0.06)");
     expect(vars["--fs-accent-line"]).toBe("rgba(163, 30, 99, 0.28)");

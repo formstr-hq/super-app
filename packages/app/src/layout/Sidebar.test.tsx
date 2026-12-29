@@ -32,17 +32,18 @@ const renderSidebar = () =>
   );
 
 describe("Sidebar (mobile drawer nav)", () => {
-  it("lists every module", () => {
+  it("lists Karm's sections", () => {
     renderSidebar();
-    ["Forms", "Calendar", "Kanban", "Drive"].forEach((label) =>
+    ["Conversations", "Projects", "Scheduled", "Devices"].forEach((label) =>
       expect(screen.getByText(label)).toBeInTheDocument(),
     );
   });
 
-  it("no longer lists the removed modules", () => {
+  it("no longer lists the removed standalone apps", () => {
     renderSidebar();
-    expect(screen.queryByText("Pages")).not.toBeInTheDocument();
-    expect(screen.queryByText("Polls")).not.toBeInTheDocument();
+    ["Forms", "Calendar", "Kanban", "Drive", "Pages", "Polls"].forEach((label) =>
+      expect(screen.queryByText(label)).not.toBeInTheDocument(),
+    );
   });
 
   it("offers Sign In when logged out", () => {

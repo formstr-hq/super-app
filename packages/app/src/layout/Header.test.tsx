@@ -37,18 +37,19 @@ const renderAt = (path: string) =>
     </MemoryRouter>,
   );
 
-describe("Header module tabs", () => {
-  it("renders all module tabs as links", () => {
-    renderAt("/calendar");
-    ["Forms", "Calendar", "Kanban", "Drive"].forEach((label) =>
+describe("Header navigation", () => {
+  it("renders only Karm tabs, not the removed standalone apps", () => {
+    renderAt("/projects");
+    ["Conversations", "Projects", "Scheduled", "Devices"].forEach((label) =>
       expect(screen.getByRole("link", { name: label })).toBeInTheDocument(),
     );
-    expect(screen.queryByRole("link", { name: "Pages" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Polls" })).not.toBeInTheDocument();
+    ["Forms", "Calendar", "Kanban", "Drive", "Pages", "Polls"].forEach((label) =>
+      expect(screen.queryByRole("link", { name: label })).not.toBeInTheDocument(),
+    );
   });
 
   it("marks the active route with aria-current", () => {
-    renderAt("/calendar");
-    expect(screen.getByRole("link", { name: "Calendar" })).toHaveAttribute("aria-current", "page");
+    renderAt("/projects");
+    expect(screen.getByRole("link", { name: "Projects" })).toHaveAttribute("aria-current", "page");
   });
 });

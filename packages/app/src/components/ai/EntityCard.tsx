@@ -1,8 +1,6 @@
-import { resolveRef } from "@formstr/core";
 import { Box, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
 import { Calendar, ClipboardList, FileText, FolderOpen } from "lucide-react";
-import { useNavigate } from "react-router-dom";
 
 import type { EntityRef } from "../../ai/types";
 
@@ -18,21 +16,15 @@ const MODULE_TEXT: Record<string, { light: string; dark: string }> = {
   drive: { light: "#7e22ce", dark: "#d8b4fe" },
 };
 
+/** A created entity; it lives in the standalone app, so this is just a label. */
 export function EntityCard({ entity }: { entity: EntityRef }) {
-  const navigate = useNavigate();
   const theme = useTheme();
   const mode = theme.palette.mode;
   const Icon = MODULE_ICONS[entity.module] ?? FileText;
   const textColor = MODULE_TEXT[entity.module]?.[mode] ?? theme.palette.text.secondary;
-  const route = entity.route ?? (entity.ref ? resolveRef(entity.ref) : null);
 
   return (
     <Box
-      component="button"
-      onClick={() => {
-        if (route) navigate(route);
-      }}
-      disabled={!route}
       title={`${entity.module}: ${entity.label}`}
       sx={{
         display: "inline-flex",
@@ -46,12 +38,6 @@ export function EntityCard({ entity }: { entity: EntityRef }) {
         fontSize: 12,
         color: textColor,
         bgcolor: `${textColor}11`,
-        cursor: route ? "pointer" : "default",
-        transition: "filter 150ms",
-        "&:hover": route ? { filter: "brightness(1.1)" } : {},
-        "&:disabled": { opacity: 0.8 },
-        background: "none",
-        fontFamily: "inherit",
       }}
     >
       <Icon size={12} />

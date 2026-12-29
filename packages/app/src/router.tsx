@@ -4,15 +4,7 @@ import { createBrowserRouter, Navigate, type RouteObject } from "react-router-do
 
 import { homeRoute } from "./karm/homeRoute";
 import { AppShell } from "./layout";
-import { FillPage } from "./pages/FillPage";
 
-const FormsPage = lazy(() => import("./pages/FormsPage").then((m) => ({ default: m.FormsPage })));
-const CalendarPage = lazy(() =>
-  import("./pages/CalendarPage").then((m) => ({ default: m.CalendarPage })),
-);
-const KanbanPage = lazy(() =>
-  import("./pages/KanbanPage").then((m) => ({ default: m.KanbanPage })),
-);
 const AgentPage = lazy(() => import("./karm/AgentPage").then((m) => ({ default: m.AgentPage })));
 const DevicesPage = lazy(() =>
   import("./karm/DevicesPage").then((m) => ({ default: m.DevicesPage })),
@@ -30,7 +22,6 @@ const ScheduledPage = lazy(() =>
 const SharedProjectPage = lazy(() =>
   import("./karm/SharedProjectPage").then((m) => ({ default: m.SharedProjectPage })),
 );
-const DrivePage = lazy(() => import("./pages/DrivePage").then((m) => ({ default: m.DrivePage })));
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
 );
@@ -72,7 +63,6 @@ function LazyRoute({ children }: { children: ReactNode }) {
 
 /** Exported so tests can mount the same tree in a memory router. */
 export const routes: RouteObject[] = [
-  { path: "/forms/fill/:naddr", element: <FillPage /> },
   {
     path: "/pair",
     element: (
@@ -134,43 +124,27 @@ export const routes: RouteObject[] = [
           </LazyRoute>
         ),
       },
+      // The standalone app screens (forms, calendar, kanban, drive, pages,
+      // polls) are gone from Karm; people use the standalone apps for depth.
+      // Keep their old links working by landing on projects.
       {
         path: "forms/*",
-        element: (
-          <LazyRoute>
-            <FormsPage />
-          </LazyRoute>
-        ),
+        element: <Navigate to="/projects" replace />,
       },
       {
         path: "calendar/*",
-        element: (
-          <LazyRoute>
-            <CalendarPage />
-          </LazyRoute>
-        ),
+        element: <Navigate to="/projects" replace />,
       },
       {
         path: "kanban/*",
-        element: (
-          <LazyRoute>
-            <KanbanPage />
-          </LazyRoute>
-        ),
+        element: <Navigate to="/projects" replace />,
       },
       {
         path: "drive/*",
-        element: (
-          <LazyRoute>
-            <DrivePage />
-          </LazyRoute>
-        ),
+        element: <Navigate to="/projects" replace />,
       },
-      // Pages and Polls moved out of this app and live on in the MCP server
-      // only. Redirect rather than 404 — both routes were shipped, so links to
-      // them exist in the wild.
-      { path: "pages/*", element: <Navigate to="/forms" replace /> },
-      { path: "polls/*", element: <Navigate to="/forms" replace /> },
+      { path: "pages/*", element: <Navigate to="/projects" replace /> },
+      { path: "polls/*", element: <Navigate to="/projects" replace /> },
       {
         path: "settings",
         element: (

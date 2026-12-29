@@ -10,8 +10,8 @@ import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
 import { NotificationToasts } from "../karm/NotificationToasts";
 import { UpdateBar } from "../karm/UpdateBar";
-import { accentVars, moduleForPath } from "../lib/moduleAccent";
-import { useAuthStore, useSettingsStore, useInvitationsStore } from "../stores";
+import { accentVars } from "../lib/moduleAccent";
+import { useAuthStore, useSettingsStore } from "../stores";
 
 import { isFullBleedRoute } from "./fullBleed";
 import { Header } from "./Header";
@@ -41,29 +41,18 @@ export function AppShell() {
   const theme = useTheme();
   const pathname = useLocation().pathname;
   const pubkey = useAuthStore((s) => s.pubkey);
-  const locked = useAuthStore((s) => s.locked);
   useEffect(() => {
     if (!pubkey) return;
     void relayManager.fetchUserRelays(pubkey);
   }, [pubkey]);
-  // The invitation inbox needs the signer to decrypt wraps. Wait until the
-  // account is unlocked: starting it while locked would call getSigner() on
-  // mount and open the passphrase dialog before the person asked to sign
-  // anything.
-  useEffect(() => {
-    if (!pubkey || locked) return;
-    void useInvitationsStore.getState().start();
-    return () => useInvitationsStore.getState().stop();
-  }, [pubkey, locked]);
-
-  // The active module's ink, published to the document root so every surface
-  // can read it without the route being threaded through the MUI theme.
+  // The shell's ink, published to the document root so every surface can read
+  // it without threading through the MUI theme.
   const mode = theme.palette.mode;
   useEffect(() => {
     const root = document.documentElement;
-    const vars = accentVars(moduleForPath(pathname), mode);
+    const vars = accentVars(null, mode);
     for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
-  }, [pathname, mode]);
+  }, [mode]);
 
   useEffect(() => {
     const check = () => {

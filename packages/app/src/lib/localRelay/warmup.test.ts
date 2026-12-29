@@ -41,8 +41,8 @@ describe("WarmupRegistry", () => {
     const registry = new WarmupRegistry(dataLayer, 0);
     registry.start(ME);
 
-    expect(registry.covers({ kinds: [14083], authors: [ME] })).toBe(true);
-    expect(registry.covers({ kinds: [14083], authors: ["b".repeat(64)] })).toBe(false);
+    expect(registry.covers({ kinds: [0], authors: [ME] })).toBe(true);
+    expect(registry.covers({ kinds: [0], authors: ["b".repeat(64)] })).toBe(false);
     expect(registry.covers({ kinds: [9999], authors: [ME] })).toBe(false);
   });
 
@@ -55,10 +55,10 @@ describe("WarmupRegistry", () => {
     const registry = new WarmupRegistry(fakeDataLayer());
     registry.start(ME);
 
-    expect(registry.covers({ kinds: [14083], authors: [ME] })).toBe(false);
+    expect(registry.covers({ kinds: [0], authors: [ME] })).toBe(false);
 
     vi.advanceTimersByTime(3000);
-    expect(registry.covers({ kinds: [14083], authors: [ME] })).toBe(true);
+    expect(registry.covers({ kinds: [0], authors: [ME] })).toBe(true);
   });
 
   it("vouches for nothing once stopped", () => {
@@ -68,7 +68,7 @@ describe("WarmupRegistry", () => {
     registry.start(ME);
     registry.stop();
 
-    expect(registry.covers({ kinds: [14083], authors: [ME] })).toBe(false);
+    expect(registry.covers({ kinds: [0], authors: [ME] })).toBe(false);
   });
 
   it("vouches for a scope another owner registered, once it has had time to sync", () => {
@@ -122,8 +122,8 @@ describe("WarmupRegistry", () => {
     registry.start(other);
 
     expect(dataLayer.declared.filter((d) => d.live).length).toBe(scopesFor(other).length);
-    expect(registry.covers({ kinds: [14083], authors: [ME] })).toBe(false);
-    expect(registry.covers({ kinds: [14083], authors: [other] })).toBe(true);
+    expect(registry.covers({ kinds: [0], authors: [ME] })).toBe(false);
+    expect(registry.covers({ kinds: [0], authors: [other] })).toBe(true);
   });
 
   it("exposes the registry in force, and forgets it on sign-out", () => {

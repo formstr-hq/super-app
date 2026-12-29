@@ -4,9 +4,7 @@ import { Menu as MenuIcon, Moon, Search, Sparkles, Sun } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { AccountMenu } from "../components/AccountMenu";
-import { RelayStatus } from "../components/RelayStatus";
 import { Wordmark } from "../components/Wordmark";
-import { moduleForPath } from "../lib/moduleAccent";
 import { useAuthStore, useSettingsStore } from "../stores";
 import { MONO_FONT } from "../theme";
 
@@ -14,10 +12,6 @@ const NAV_ITEMS = [
   { label: "Conversations", path: "/agent" },
   { label: "Projects", path: "/projects" },
   { label: "Scheduled", path: "/scheduled" },
-  { label: "Forms", path: "/forms" },
-  { label: "Calendar", path: "/calendar" },
-  { label: "Kanban", path: "/kanban" },
-  { label: "Drive", path: "/drive" },
   { label: "Devices", path: "/devices" },
 ] as const;
 
@@ -25,10 +19,6 @@ const ROUTE_LABELS: Record<string, string> = {
   "/agent": "Karm",
   "/projects": "Projects",
   "/scheduled": "Scheduled",
-  "/forms": "Forms",
-  "/calendar": "Calendar",
-  "/kanban": "Kanban",
-  "/drive": "Drive",
   "/devices": "Devices",
 };
 
@@ -47,7 +37,6 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
   const routeLabel =
     Object.entries(ROUTE_LABELS).find(([path]) => location.pathname.startsWith(path))?.[1] ??
     "Formstr";
-  const activeModule = moduleForPath(location.pathname);
 
   return (
     <AppBar
@@ -71,10 +60,10 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
           <MenuIcon size={18} />
         </IconButton>
 
-        {/* Brand — the asterisk carries the active module's ink */}
+        {/* Brand */}
         <Wordmark height={30} />
 
-        {/* Module tabs (desktop) */}
+        {/* Main navigation (desktop) */}
         <Box sx={{ display: { xs: "none", md: "flex" }, alignItems: "center", gap: 0.25, ml: 1 }}>
           {NAV_ITEMS.map(({ label, path }) => (
             <NavLink key={path} to={path} style={{ textDecoration: "none" }}>
@@ -106,9 +95,6 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
         )}
 
         <Box sx={{ flex: 1 }} />
-
-        {/* Relay asterisk — one arm per relay this module publishes to */}
-        {activeModule && <RelayStatus module={activeModule} />}
 
         {/* Search pill */}
         {onOpenCommandPalette && (

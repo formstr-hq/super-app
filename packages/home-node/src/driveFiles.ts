@@ -25,6 +25,8 @@ import {
 import type { Event, EventTemplate } from "nostr-tools";
 import WebSocket from "ws";
 
+import type { DriveFileRef } from "./boards.js";
+
 /** The same relays as drive.formstr.app (`drive` in @formstr/core of common-packages). */
 export const DRIVE_RELAYS = [
   "wss://relay.formstr.app",
@@ -63,11 +65,35 @@ export interface DriveUpload {
   server?: string;
 }
 
+export interface DriveUploadResult {
+  alreadyThere: boolean;
+  server: string;
+  /** Enough to play it inline on a card, when the file is in the single-blob format. */
+  file?: DriveFileRef;
+}
+
 export interface Drive {
   list(login: DriveLogin): Promise<DriveFileInfo[]>;
   download(login: DriveLogin, name: string, folder?: string): Promise<Uint8Array>;
-  upload(login: DriveLogin, file: DriveUpload): Promise<{ alreadyThere: boolean; server: string }>;
+  upload(login: DriveLogin, file: DriveUpload): Promise<DriveUploadResult>;
 }
+
+const refOf = (f: FileEntry): DriveFileRef => ({
+  ...(f.id ? { id: f.id } : {}),
+  name: f.name,
+  size: f.size,
+  type: f.type,
+  folder: folderOf(f),
+  uploadedAt: f.uploadedAt,
+  server: f.servers[0] ?? "",
+  ...(f.servers.length ? { servers: f.servers } : {}),
+  encryptionKey: f.encryptionKey,
+  encryptionAlgorithm: f.encryptionAlgorithm,
+  ...(f.blobHash ? { blobHash: f.blobHash } : {}),
+  ...(f.chunkSize !== undefined ? { chunkSize: f.chunkSize } : {}),
+  ...(f.unencryptedFileHash ? { unencryptedFileHash: f.unencryptedFileHash } : {}),
+  ...(f.previewHash ? { previewHash: f.previewHash } : {}),
+});
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
 const folderOf = (f: FileEntry) => normalizeFolderPath(f.folderPath ?? "/");
@@ -124,7 +150,7 @@ export class FormstrDrive implements Drive {
           (!file.server || f.servers.some((s) => trimSlash(s) === trimSlash(file.server!))),
       );
       if (same && (await isBlobLive(same, transport)))
-        return { alreadyThere: true, server: same.servers[0] ?? "" };
+        return { alreadyThere: true, server: same.servers[0] ?? "", file: refOf(same) };
       if (there.some((f) => f.name === file.name))
         throw new Error(
           `A different file named "${file.name}" is already in ${folder}. Use another name or folder.`,
@@ -143,7 +169,27 @@ export class FormstrDrive implements Drive {
       );
       if (!done.publishResult.accepted)
         throw new Error("The file was stored, but no relay would list it in the Drive.");
-      return { alreadyThere: false, server };
+      const created = done.metadata.file;
+      return {
+        alreadyThere: false,
+        server,
+        file: {
+          ...(created.id ? { id: created.id } : {}),
+          name: created.name,
+          size: created.size,
+          type: created.type,
+          folder: created.folder ?? folder,
+          uploadedAt: created.uploadedAt,
+          server: created.server ?? created.servers[0] ?? server,
+          servers: created.servers,
+          encryptionKey: created.encryptionKey,
+          encryptionAlgorithm: created.encryptionAlgorithm,
+          blobHash: created.blobHash,
+          chunkSize: created.chunkSize,
+          unencryptedFileHash: created.unencryptedFileHash,
+          ...(created.previewHash ? { previewHash: created.previewHash } : {}),
+        },
+      };
     });
   }
 

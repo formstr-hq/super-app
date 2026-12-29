@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { isDesktopApp, isPhoneApp } from "../karm/platform";
 import { copyText } from "../lib/clipboard";
-import { downloadTextFile } from "../lib/exportResponses";
+import { downloadTextFile } from "../lib/downloadTextFile";
 import { MONO_FONT } from "../theme";
 
 /** A recovery key on screen, with ways to save it. */

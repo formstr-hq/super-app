@@ -283,7 +283,7 @@ export function PairPage() {
               See my shared projects
             </Button>
           )}
-          <Button sx={{ mt: 1 }} onClick={() => navigate("/forms")}>
+          <Button sx={{ mt: 1 }} onClick={() => navigate("/projects")}>
             Use Karm without a computer
           </Button>
           <Typography variant="caption" color="text.secondary" sx={{ textAlign: "center", mt: 1 }}>
