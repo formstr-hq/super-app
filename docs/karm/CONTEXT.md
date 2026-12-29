@@ -354,8 +354,8 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   (any agent on the computer) with the card, its comments and your instructions, such as "test it
   yourself" or "record a video". The card stays in Review ("being reviewed"); nothing else can start on
   it meanwhile, and the reviewer can't move or edit it. Its comments go along with the next "Ask for changes",
-  or by themselves with "Send review to …". Recordings stay on the computer, named in the comment:
-  Karm can't play them yet.
+  or by themselves with "Send review to …". Recordings are saved on the computer, named in the comment,
+  found by the home node, uploaded to Formstr Drive and streamed inline on every connected device (see "Review recordings" below).
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these
@@ -663,3 +663,21 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Left out:** renaming, moving and deleting. Pages still use the agents' own key and can't reach the person's pages.
 - **Limits:** 100 MB a file. What keeps an agent out is that Karm holds the login; a program the person signed in
   themselves (`npx @formstr/mcp login`) doesn't go through this.
+
+### Review recordings (branch `feat/karm-review-videos`, 29 Dec)
+
+- **Review videos, screenshots and sounds play inline from Formstr Drive.** The home node finds media files named in
+  card comments that are inside the project's folder (absolute, `~/…`, `.karm/…`, relative, markdown links,
+  backticked paths, spaces allowed) and labels them as media on `_karm/board/get`. Each recording has a **Save to
+  Drive** button; once saved, it streams inline in the card dialog on every connected device.
+- **No recording bytes cross the relays.** Saving asks the connected app for its Drive login (`_karm/drive/*`,
+  one-time grant) and the home node uploads the encrypted recording straight from the computer to the chosen
+  Blossom server over HTTPS using `@formstr/drive-sdk` (`home-node/src/driveFiles.ts`). Only the small Drive file
+  metadata (`id`, `blobHash`, `chunkSize`, `servers`, key) is kept on the comment (`_karm/board/media/attach`).
+- **Streaming is copied from formstr-drive.** `app/public/sw.js` plus `app/src/karm/mediaStream.ts` answer the
+  media element's Range requests by decrypting just the requested slices with `@formstr/drive-sdk`; seeking a
+  large video never downloads the whole file. Browsers without a service worker fall back to decrypting the file
+  into a blob URL. The recording also appears on drive.formstr.app in the Drive root folder.
+- **Blossom server choice** is the same picker as the Drive screen (defaults, relay-discovered, custom server).
+- **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
+  are capped at 100 MB. Older home nodes still show the comment text as before.

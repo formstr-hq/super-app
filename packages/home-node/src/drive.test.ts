@@ -514,7 +514,17 @@ describe("the person's Drive", () => {
     const drive = new FormstrDrive([relay.url]);
     const bytes = new TextEncoder().encode("the secret plan");
     const file = { bytes, name: "plan.txt", type: "text/plain", folder: "/work" };
-    expect(await drive.upload(login, file)).toEqual({ alreadyThere: false, server: url });
+    expect(await drive.upload(login, file)).toMatchObject({
+      alreadyThere: false,
+      server: url,
+      file: {
+        name: "plan.txt",
+        folder: "/work",
+        server: url,
+        chunkSize: expect.any(Number),
+        blobHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    });
     expect(blobs.size).toBe(1);
     expect([...blobs.values()][0].toString("latin1")).not.toContain("secret");
     expect(await drive.list(login)).toEqual([

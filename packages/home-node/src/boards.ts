@@ -25,6 +25,39 @@ export interface CardLink {
   account?: Account;
 }
 
+/** Where a recording was saved in Formstr Drive: enough for any device to fetch and stream it. */
+export interface DriveFileRef {
+  /** NIP-FS file id (the event's `d` tag). */
+  id?: string;
+  name: string;
+  /** Older app-shaped copies only. New uploads use `blobHash` + `chunkSize`. */
+  hash?: string;
+  size: number;
+  type: string;
+  folder: string;
+  uploadedAt: number;
+  server: string;
+  servers?: string[];
+  encryptionKey: string;
+  encryptionAlgorithm?: string;
+  blobHash?: string;
+  chunkSize?: number;
+  unencryptedFileHash?: string;
+  previewHash?: string;
+}
+
+/** A video, image or sound a comment names, on this computer or in Formstr Drive. */
+export interface CardMedia {
+  name: string;
+  kind: "video" | "image" | "audio";
+  mime: string;
+  /** Relative to the project's folder, while the file is on this computer. */
+  path?: string;
+  size?: number;
+  /** Set once the recording has been uploaded to Formstr Drive. */
+  drive?: DriveFileRef;
+}
+
 export interface CardComment {
   id: string;
   /** Who wrote it. "karm" is the home node saying what happened. */
@@ -38,6 +71,8 @@ export interface CardComment {
   review?: string;
   /** A review comment that the agent doing the work has been given. */
   sent?: boolean;
+  /** Media named in the comment, with Drive copies saved here. */
+  media?: CardMedia[];
 }
 
 /** The latest review of a card: another agent looking at the work, in a conversation of its own. */
@@ -105,6 +140,7 @@ const MAX_REVIEWS = 50;
 const MAX_SESSIONS = 500;
 const MAX_EDITORS = 50;
 const MAX_ASSIGNEES = 50;
+const MAX_MEDIA = 20;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -120,6 +156,95 @@ function text(value: unknown, field: keyof typeof MAX): string {
   if (v.length > MAX[field]) throw new Error(`That ${field} is too long.`);
   return v;
 }
+
+const HEX64 = /^[0-9a-f]{64}$/i;
+const cleanDrive = (value: unknown): DriveFileRef | undefined => {
+  if (!value || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  const hash = typeof v.hash === "string" && HEX64.test(v.hash) ? v.hash.toLowerCase() : undefined;
+  const blobHash =
+    typeof v.blobHash === "string" && HEX64.test(v.blobHash) ? v.blobHash.toLowerCase() : undefined;
+  const key = typeof v.encryptionKey === "string" ? v.encryptionKey.toLowerCase() : "";
+  const server = typeof v.server === "string" ? v.server.trim() : "";
+  const name = typeof v.name === "string" ? v.name.trim().slice(0, MAX.title) : "";
+  if ((!hash && !blobHash) || !HEX64.test(key) || !name) return undefined;
+  if (!/^https?:\/\/\S+$/i.test(server) || server.length > 500) return undefined;
+  const size = typeof v.size === "number" && Number.isFinite(v.size) && v.size >= 0 ? v.size : 0;
+  const uploadedAt =
+    typeof v.uploadedAt === "number" && Number.isFinite(v.uploadedAt) ? v.uploadedAt : Date.now();
+  const type =
+    typeof v.type === "string" && v.type.trim()
+      ? v.type.trim().slice(0, 120)
+      : "application/octet-stream";
+  const folder =
+    typeof v.folder === "string" && v.folder.startsWith("/") ? v.folder.slice(0, 500) : "/";
+  const unencryptedFileHash =
+    typeof v.unencryptedFileHash === "string" && HEX64.test(v.unencryptedFileHash)
+      ? v.unencryptedFileHash.toLowerCase()
+      : undefined;
+  const previewHash =
+    typeof v.previewHash === "string" && HEX64.test(v.previewHash)
+      ? v.previewHash.toLowerCase()
+      : undefined;
+  const chunkSize =
+    typeof v.chunkSize === "number" && Number.isInteger(v.chunkSize) && v.chunkSize > 0
+      ? v.chunkSize
+      : undefined;
+  const servers = Array.isArray(v.servers)
+    ? v.servers.filter(
+        (s): s is string => typeof s === "string" && /^https?:\/\/\S+$/i.test(s) && s.length <= 500,
+      )
+    : undefined;
+  const id = typeof v.id === "string" && /^[\w-]{1,100}$/.test(v.id) ? v.id : undefined;
+  const algorithm =
+    typeof v.encryptionAlgorithm === "string" ? v.encryptionAlgorithm.slice(0, 40) : undefined;
+  return {
+    ...(id ? { id } : {}),
+    name,
+    ...(hash ? { hash } : {}),
+    size,
+    type,
+    folder,
+    uploadedAt,
+    server,
+    ...(servers?.length ? { servers } : {}),
+    encryptionKey: key,
+    ...(algorithm ? { encryptionAlgorithm: algorithm } : {}),
+    ...(blobHash ? { blobHash } : {}),
+    ...(chunkSize !== undefined ? { chunkSize } : {}),
+    ...(unencryptedFileHash ? { unencryptedFileHash } : {}),
+    ...(previewHash ? { previewHash } : {}),
+  };
+};
+
+const cleanMedia = (value: unknown): CardMedia => {
+  if (!value || typeof value !== "object") throw new Error("Which recording?");
+  const v = value as Record<string, unknown>;
+  const name = typeof v.name === "string" ? v.name.trim().slice(0, MAX.title) : "";
+  if (!name) throw new Error("Which recording?");
+  const kind = v.kind === "video" || v.kind === "image" || v.kind === "audio" ? v.kind : "video";
+  const mime =
+    typeof v.mime === "string" && v.mime.trim()
+      ? v.mime.trim().slice(0, 120)
+      : kind === "image"
+        ? "image/png"
+        : kind === "audio"
+          ? "audio/mpeg"
+          : "video/mp4";
+  const path =
+    typeof v.path === "string" && v.path.trim() ? v.path.trim().slice(0, MAX.target) : undefined;
+  const size =
+    typeof v.size === "number" && Number.isFinite(v.size) && v.size >= 0 ? v.size : undefined;
+  const drive = cleanDrive(v.drive);
+  return {
+    name,
+    kind,
+    mime,
+    ...(path ? { path } : {}),
+    ...(size !== undefined ? { size } : {}),
+    ...(drive ? { drive } : {}),
+  };
+};
 
 export function isColumn(value: unknown): value is ColumnId {
   return COLUMNS.includes(value as ColumnId);
@@ -261,6 +386,28 @@ export class BoardStore {
     if (review) comment.review = review;
     return this.patch(projectId, cardId, {
       comments: [...card.comments, comment].slice(-MAX_COMMENTS),
+    });
+  }
+
+  /** A recording in this comment now has a copy in Formstr Drive. */
+  attachMedia(projectId: string, cardId: unknown, commentId: unknown, raw: unknown): Card {
+    const card = this.card(projectId, cardId);
+    const comment = card.comments.find((c) => c.id === commentId);
+    if (!comment) throw new Error("That comment no longer exists.");
+    const media = cleanMedia(raw);
+    if (!media.drive) throw new Error("That recording wasn't saved to Formstr Drive.");
+    const existing = comment.media ?? [];
+    const same = (m: CardMedia) =>
+      (!!media.path && m.path === media.path) || (m.name === media.name && !media.path);
+    const at = existing.findIndex(same);
+    const next =
+      at >= 0
+        ? existing.map((m, i) =>
+            i === at ? { ...m, ...media, path: m.path ?? media.path, drive: media.drive } : m,
+          )
+        : [...existing, media].slice(-MAX_MEDIA);
+    return this.patch(projectId, cardId, {
+      comments: card.comments.map((c) => (c.id === commentId ? { ...c, media: next } : c)),
     });
   }
 

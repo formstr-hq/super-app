@@ -25,6 +25,38 @@ export interface CardLink {
   account?: Account;
 }
 
+/** Where a recording was saved in Formstr Drive: enough to fetch and stream it on any device. */
+export interface DriveFileRef {
+  /** NIP-FS file id (the event's `d` tag). */
+  id?: string;
+  name: string;
+  /** Older app-shaped copies only. New uploads use `blobHash` + `chunkSize`. */
+  hash?: string;
+  size: number;
+  type: string;
+  folder: string;
+  uploadedAt: number;
+  server: string;
+  servers?: string[];
+  encryptionKey: string;
+  encryptionAlgorithm?: string;
+  blobHash?: string;
+  chunkSize?: number;
+  unencryptedFileHash?: string;
+  previewHash?: string;
+}
+
+/** A video, image or sound a comment names, on the computer or in Formstr Drive. */
+export interface CardMedia {
+  name: string;
+  kind: "video" | "image" | "audio";
+  mime: string;
+  /** Relative to the project's folder, while the file is on the computer. */
+  path?: string;
+  size?: number;
+  drive?: DriveFileRef;
+}
+
 export interface CardComment {
   id: string;
   by: "person" | "agent" | "karm";
@@ -37,6 +69,8 @@ export interface CardComment {
   review?: string;
   /** A review comment that the agent doing the work has been given. */
   sent?: boolean;
+  /** Recordings and screenshots named in the comment. */
+  media?: CardMedia[];
 }
 
 export interface ProjectCard {

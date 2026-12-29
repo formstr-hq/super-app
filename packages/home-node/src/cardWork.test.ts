@@ -2,11 +2,12 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { generateSecretKey, getPublicKey } from "nostr-tools";
-import { describe, expect, it } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { describe, expect, it, vi } from "vitest";
 
 import { BoardStore, type Card } from "./boards";
 import { CardWork, type Conversations } from "./cardWork";
+import type { Drive } from "./driveFiles";
 import { AgentHub, type AgentLink, type RpcMessage } from "./hub";
 import { ProjectStore } from "./projects";
 import type { TeamBoards } from "./teamBoards";
@@ -14,7 +15,7 @@ import type { TeamBoards } from "./teamBoards";
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
 /** An agent that starts conversations and waits for the test to finish its turns. */
-function setup(http = true) {
+function setup(http = true, drive?: Drive) {
   const dir = mkdtempSync(join(tmpdir(), "karm-work-"));
   const received: RpcMessage[] = [];
   let toHub: (m: RpcMessage) => void = () => {};
@@ -48,6 +49,7 @@ function setup(http = true) {
     workFolder: () => "/work",
     projects,
     boards: new BoardStore(join(dir, "boards")),
+    ...(drive ? { drive } : {}),
     mcpUrl: "http://127.0.0.1:1/mcp",
     pages: () => ({ name: "karm-pages", command: "karm", args: [], env: [] }),
     team: () =>
@@ -82,6 +84,7 @@ function setup(http = true) {
     p,
     projects,
     request,
+    receive: (m: RpcMessage) => conn.receive(m),
     sent,
     crash: () => exit(),
     say: (m: RpcMessage) => toHub(m),
@@ -715,5 +718,161 @@ describe("projects with an account", () => {
     await t.request("_karm/board/comment", { ...t.p, cardId: card.id, text: "Hi" });
     expect((await t.card()).comments[0].name).toBe("You");
     expect((await t.card()).comments[0].account).toBeUndefined();
+  });
+});
+
+describe("recordings on a card", () => {
+  const sk = generateSecretKey();
+  const driveRef = {
+    id: "d1",
+    name: "demo.mp4",
+    size: 11,
+    type: "video/mp4",
+    folder: "/",
+    uploadedAt: 1,
+    server: "https://blossom.example",
+    servers: ["https://blossom.example"],
+    encryptionKey: "b".repeat(64),
+    encryptionAlgorithm: "aes-gcm",
+    blobHash: "c".repeat(64),
+    chunkSize: 65536,
+    unencryptedFileHash: "d".repeat(64),
+  };
+
+  it("finds a recording named in a comment, uploads it to Formstr Drive, and saves its Drive copy", async () => {
+    const upload = vi.fn(async (login, file) => {
+      const pubkey = await login.account();
+      expect(pubkey).toBe(getPublicKey(sk));
+      const auth = await login.authorize("upload", driveRef.blobHash);
+      expect(auth.kind).toBe(24242);
+      expect(file).toMatchObject({
+        name: "demo.mp4",
+        type: "video/mp4",
+        folder: "/",
+        server: "https://blossom.example",
+      });
+      return { alreadyThere: false, server: file.server!, file: driveRef };
+    });
+    const driveApi = {
+      list: vi.fn(async () => []),
+      download: vi.fn(),
+      upload,
+    } as unknown as Drive;
+    const t = setup(true, driveApi);
+    writeFileSync(join(t.dir, "demo.mp4"), "hello world");
+    const card = await t.addCard();
+    await t.request("_karm/board/comment", {
+      ...t.p,
+      cardId: card.id,
+      text: "Video (1 s): demo.mp4",
+    });
+    const comment = (await t.card()).comments.at(-1)!;
+    expect(comment.media).toEqual([
+      { name: "demo.mp4", kind: "video", mime: "video/mp4", path: "demo.mp4", size: 11 },
+    ]);
+
+    t.receive({
+      jsonrpc: "2.0",
+      id: "upload-1",
+      method: "_karm/board/media/upload",
+      params: {
+        ...t.p,
+        cardId: card.id,
+        commentId: comment.id,
+        path: "demo.mp4",
+        server: "https://blossom.example",
+        grant: "grant-1",
+      },
+    });
+    const seen = new Set<RpcMessage["id"]>();
+    for (;;) {
+      const answer = t.inbox.find((m) => m.id === "upload-1" && !m.method);
+      if (answer) {
+        expect(answer.result?.drive).toMatchObject({
+          name: "demo.mp4",
+          blobHash: driveRef.blobHash,
+        });
+        break;
+      }
+      const ask = t.inbox.find(
+        (m) =>
+          m.method?.startsWith("_karm/drive/") &&
+          m.params?.sessionId === "grant-1" &&
+          !seen.has(m.id),
+      );
+      if (ask) {
+        seen.add(ask.id);
+        if (ask.method === "_karm/drive/account") {
+          t.receive({ jsonrpc: "2.0", id: ask.id, result: { pubkey: getPublicKey(sk) } });
+        } else if (ask.method === "_karm/drive/authorize") {
+          const now = Math.floor(Date.now() / 1000);
+          t.receive({
+            jsonrpc: "2.0",
+            id: ask.id,
+            result: {
+              event: finalizeEvent(
+                {
+                  kind: 24242,
+                  created_at: now,
+                  content: "Upload encrypted file",
+                  tags: [
+                    ["t", "upload"],
+                    ["x", ask.params.hash],
+                    ["expiration", String(now + 300)],
+                  ],
+                },
+                sk,
+              ),
+            },
+          });
+        } else if (ask.method === "_karm/drive/key") {
+          t.receive({ jsonrpc: "2.0", id: ask.id, error: { code: -1, message: "unused" } });
+        }
+      }
+      await tick();
+    }
+    expect(upload).toHaveBeenCalledTimes(1);
+
+    const attached = await t.request("_karm/board/media/attach", {
+      ...t.p,
+      cardId: card.id,
+      commentId: comment.id,
+      media: { ...comment.media![0], drive: driveRef },
+    });
+    expect(attached?.result.card.comments.at(-1).media?.[0].drive).toMatchObject({
+      name: "demo.mp4",
+      blobHash: driveRef.blobHash,
+    });
+    expect((await t.card()).comments.at(-1)?.media?.[0].drive?.blobHash).toBe(driveRef.blobHash);
+    expect(t.inbox.some((m) => m.method === "_karm/board")).toBe(true);
+  });
+
+  it("refuses uploads without a device grant, outside the project, or with a bad Drive copy", async () => {
+    const t = setup();
+    writeFileSync(join(t.dir, "demo.mp4"), "hello");
+    const card = await t.addCard();
+    await t.request("_karm/board/comment", { ...t.p, cardId: card.id, text: "Video: demo.mp4" });
+    const comment = (await t.card()).comments.at(-1)!;
+    expect(
+      (
+        await t.request("_karm/board/media/upload", {
+          ...t.p,
+          cardId: card.id,
+          commentId: comment.id,
+          path: "demo.mp4",
+          server: "https://blossom.example",
+        })
+      )?.error?.message,
+    ).toMatch(/connected device/);
+    expect(
+      (
+        await t.request("_karm/board/media/attach", {
+          ...t.p,
+          cardId: card.id,
+          commentId: comment.id,
+          media: { ...comment.media![0], drive: { ...driveRef, encryptionKey: "nope" } },
+        })
+      )?.error?.message,
+    ).toMatch(/wasn't saved to Formstr Drive/);
   });
 });

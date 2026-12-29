@@ -1,0 +1,376 @@
+/** Inline players for videos, images and sounds on a card's comments. */
+import {
+  Box,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  ListSubheader,
+  MenuItem,
+  TextField,
+  Typography,
+} from "@mui/material";
+import { CloudUpload, Plus, Server } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { useDriveStore } from "../stores/driveStore";
+
+import type { CardMedia, DriveFileRef } from "./boards";
+import { openCardMedia, uploadCardMedia } from "./cardMedia";
+import type { MediaPlayback } from "./mediaStream";
+import { message, Problem } from "./projectParts";
+
+const ADD_CUSTOM = "__add_custom__";
+
+const sourceLabel = (source: "default" | "relay" | "custom") =>
+  source === "relay" ? " (from relay)" : source === "custom" ? " (custom)" : "";
+
+function formatBytes(bytes: number): string {
+  if (bytes === 0) return "0 B";
+  const k = 1024;
+  const units = ["B", "KB", "MB", "GB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), units.length - 1);
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${units[i]}`;
+}
+
+/** Pick a Blossom server, or add one of your own, as in the Drive screen. */
+function BlossomServerField({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string;
+  onChange: (url: string) => void;
+  disabled?: boolean;
+}) {
+  const servers = useDriveStore((s) => s.servers);
+  const loadServers = useDriveStore((s) => s.loadServers);
+  const addCustomServer = useDriveStore((s) => s.addCustomServer);
+  const [adding, setAdding] = useState(false);
+  const [customUrl, setCustomUrl] = useState("");
+
+  useEffect(() => {
+    void loadServers();
+  }, [loadServers]);
+
+  const add = () => {
+    const url = customUrl.trim();
+    if (!url) return;
+    addCustomServer(url);
+    setCustomUrl("");
+    setAdding(false);
+  };
+
+  return (
+    <>
+      <TextField
+        select
+        size="small"
+        label="Blossom server"
+        value={value}
+        disabled={disabled || adding}
+        onChange={(e) => {
+          if (e.target.value === ADD_CUSTOM) {
+            setAdding(true);
+            return;
+          }
+          onChange(e.target.value);
+        }}
+        helperText="Where the encrypted file is stored. The same server picks the default for Drive uploads."
+        slotProps={{
+          input: {
+            startAdornment: <Server size={14} style={{ marginRight: 6, opacity: 0.6 }} />,
+          },
+        }}
+      >
+        <ListSubheader sx={{ fontSize: 11, lineHeight: 2 }}>Blossom server</ListSubheader>
+        {servers.map((s) => (
+          <MenuItem key={s.url} value={s.url} sx={{ fontSize: 13 }}>
+            {s.url.replace(/^https?:\/\//, "")}
+            <Typography
+              component="span"
+              variant="caption"
+              sx={{ ml: 0.5, color: "text.secondary" }}
+            >
+              {sourceLabel(s.source)}
+            </Typography>
+          </MenuItem>
+        ))}
+        <Divider />
+        <MenuItem value={ADD_CUSTOM} sx={{ fontSize: 13, gap: 0.75 }}>
+          <Plus size={13} /> Add custom server…
+        </MenuItem>
+      </TextField>
+      {adding && (
+        <Box sx={{ display: "flex", gap: 0.75, alignItems: "center" }}>
+          <TextField
+            value={customUrl}
+            onChange={(e) => setCustomUrl(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                add();
+              }
+              if (e.key === "Escape") setAdding(false);
+            }}
+            placeholder="https://your-blossom-server.com"
+            size="small"
+            autoFocus
+            fullWidth
+            slotProps={{ htmlInput: { "aria-label": "Custom Blossom server" } }}
+          />
+          <Button size="small" onClick={add} disabled={!customUrl.trim()}>
+            Add
+          </Button>
+        </Box>
+      )}
+    </>
+  );
+}
+
+function UploadMediaDialog({
+  projectId,
+  cardId,
+  commentId,
+  media,
+  onClose,
+  onUploaded,
+}: {
+  projectId: string;
+  cardId: string;
+  commentId: string;
+  media: CardMedia;
+  onClose: () => void;
+  onUploaded: (drive: DriveFileRef) => void;
+}) {
+  const selectedServer = useDriveStore((s) => s.selectedServer);
+  const setSelectedServer = useDriveStore((s) => s.setSelectedServer);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const upload = async () => {
+    if (!media.path) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      const drive = await uploadCardMedia(projectId, cardId, commentId, media, selectedServer);
+      onUploaded(drive);
+      onClose();
+    } catch (e) {
+      setProblem(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onClose={busy ? undefined : onClose} fullWidth maxWidth="xs">
+      <DialogTitle sx={{ fontSize: 18 }}>Save {media.name} to Formstr Drive</DialogTitle>
+      <DialogContent sx={{ display: "grid", gap: 2 }}>
+        <Typography color="text.secondary" sx={{ fontSize: 14 }}>
+          It’s encrypted and uploaded straight from the computer to your Blossom server. Then it
+          plays on all your devices, even when the computer is offline.
+        </Typography>
+        <BlossomServerField value={selectedServer} onChange={setSelectedServer} disabled={busy} />
+        <Problem text={problem} />
+      </DialogContent>
+      <DialogActions>
+        <Button color="inherit" onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button
+          variant="contained"
+          onClick={() => void upload()}
+          disabled={busy || !media.path}
+          startIcon={
+            busy ? <CircularProgress size={14} color="inherit" /> : <CloudUpload size={16} />
+          }
+        >
+          {busy ? "Uploading…" : "Upload to Drive"}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function CardMediaItem({
+  projectId,
+  cardId,
+  commentId,
+  media,
+  away,
+}: {
+  projectId: string;
+  cardId: string;
+  commentId: string;
+  media: CardMedia;
+  away?: boolean;
+}) {
+  const [uploaded, setUploaded] = useState<DriveFileRef | null>(null);
+  const drive = uploaded ?? media.drive;
+  const [url, setUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const { name, kind, mime, path, size } = media;
+  const driveKey = drive
+    ? `${drive.blobHash ?? drive.hash ?? ""}:${drive.server}:${drive.encryptionKey}`
+    : "";
+  const latestDrive = useRef(drive);
+  latestDrive.current = drive;
+
+  useEffect(() => {
+    let live = true;
+    let playback: MediaPlayback | null = null;
+    setProblem(null);
+    if (!latestDrive.current) {
+      setUrl(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    openCardMedia({
+      name,
+      kind,
+      mime,
+      ...(path ? { path } : {}),
+      ...(size !== undefined ? { size } : {}),
+      drive: latestDrive.current,
+    }).then(
+      (opened) => {
+        if (!live) {
+          opened.release();
+          return;
+        }
+        playback = opened;
+        setUrl(opened.url);
+        setLoading(false);
+      },
+      (e) => {
+        if (!live) return;
+        setUrl(null);
+        setProblem(message(e));
+        setLoading(false);
+      },
+    );
+    return () => {
+      live = false;
+      playback?.release();
+    };
+  }, [driveKey, name, kind, mime, path, size]);
+
+  const player = url ? (
+    kind === "video" ? (
+      <Box
+        component="video"
+        controls
+        playsInline
+        preload="metadata"
+        src={url}
+        aria-label={name}
+        sx={{
+          width: "100%",
+          maxHeight: 360,
+          display: "block",
+          borderRadius: 1,
+          bgcolor: "#000",
+        }}
+      />
+    ) : kind === "image" ? (
+      <Box
+        component="img"
+        src={url}
+        alt={name}
+        sx={{ maxWidth: "100%", maxHeight: 360, borderRadius: 1, display: "block" }}
+      />
+    ) : (
+      <Box component="audio" controls src={url} aria-label={name} sx={{ width: "100%" }} />
+    )
+  ) : null;
+
+  return (
+    <Box sx={{ mt: 1 }}>
+      {player}
+      {!url && loading && (
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, py: 1 }}>
+          <CircularProgress size={14} />
+          <Typography sx={{ fontSize: 13, color: "text.secondary" }}>Opening {name}…</Typography>
+        </Box>
+      )}
+      {problem && <Problem text={problem} />}
+      {!url && !loading && !problem && !drive && (!path || away) && (
+        <Typography sx={{ fontSize: 13, color: "text.secondary", py: 0.5 }}>
+          {name} is on the computer. Connect to it to save it to Drive.
+        </Typography>
+      )}
+      {!url && !loading && !problem && !drive && path && !away && (
+        <Typography sx={{ fontSize: 13, color: "text.secondary", py: 0.5 }}>
+          Save this recording to Formstr Drive to play it on all your devices.
+        </Typography>
+      )}
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1, mt: 0.75, flexWrap: "wrap" }}>
+        <Typography noWrap sx={{ fontSize: 12.5, color: "text.secondary", flex: 1, minWidth: 0 }}>
+          {name}
+          {size !== undefined ? ` · ${formatBytes(size)}` : ""}
+        </Typography>
+        {drive ? (
+          <Typography sx={{ fontSize: 12.5, color: "success.main" }}>
+            Saved to Formstr Drive
+          </Typography>
+        ) : path && !away ? (
+          <Button
+            size="small"
+            variant="outlined"
+            color="inherit"
+            aria-label={`Save ${name} to Formstr Drive`}
+            onClick={() => setSaving(true)}
+          >
+            Save to Drive
+          </Button>
+        ) : null}
+      </Box>
+      {saving && (
+        <UploadMediaDialog
+          projectId={projectId}
+          cardId={cardId}
+          commentId={commentId}
+          media={media}
+          onClose={() => setSaving(false)}
+          onUploaded={setUploaded}
+        />
+      )}
+    </Box>
+  );
+}
+
+/** Everything a comment names that can be played or shown inline. */
+export function CardMediaList({
+  projectId,
+  cardId,
+  commentId,
+  media,
+  away,
+}: {
+  projectId: string;
+  cardId: string;
+  commentId: string;
+  media?: CardMedia[];
+  away?: boolean;
+}) {
+  if (!media?.length) return null;
+  return (
+    <>
+      {media.map((m, i) => (
+        <CardMediaItem
+          key={`${m.path ?? m.drive?.hash ?? m.name}-${i}`}
+          projectId={projectId}
+          cardId={cardId}
+          commentId={commentId}
+          media={m}
+          away={away}
+        />
+      ))}
+    </>
+  );
+}

@@ -299,6 +299,14 @@ export class AgentHub {
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
+            uploadMedia: async (peer, grant, file) => {
+              if (!opts.drive)
+                throw new Error("Formstr Drive isn't available on this computer. Update it there.");
+              const done = await opts.drive.upload(this.loginOf(grant, peer), file);
+              if (!done.file)
+                throw new Error("This computer couldn't read the uploaded recording.");
+              return done.file;
+            },
             // "Claude Code (yours)" tells copies apart in menus; on a card it's just Claude Code.
             agentName: (id) => this.spec(id)?.name.replace(/ \([^)]*\)$/, "") ?? "The agent",
             boardChanged: (projectId) => this.announceBoard(projectId),
@@ -582,7 +590,7 @@ export class AgentHub {
     if (method.startsWith("_karm/projects/")) return this.projectRequest(client, msg);
     if (method.startsWith("_karm/board/") || method.startsWith("_karm/docs/"))
       return void (
-        this.cards?.request(method, msg.params ?? {}) ??
+        this.cards?.request(method, msg.params ?? {}, { peer: peerOf(client) }) ??
         Promise.reject(new Error("Projects aren't available on this computer."))
       ).then(
         (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),

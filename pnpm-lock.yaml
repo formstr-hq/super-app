@@ -116,6 +116,9 @@ importers:
       '@formstr/core':
         specifier: workspace:*
         version: link:../core
+      '@formstr/drive-sdk':
+        specifier: file:../home-node/vendor/formstr-drive-sdk-0.2.2.tgz
+        version: file:packages/home-node/vendor/formstr-drive-sdk-0.2.2.tgz(typescript@5.9.3)
       '@formstr/kanban-sdk':
         specifier: ^0.1.1
         version: 0.1.1(typescript@5.9.3)
