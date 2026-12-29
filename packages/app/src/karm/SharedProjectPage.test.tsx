@@ -11,7 +11,11 @@ vi.mock("./agentStore", () => ({
   useAgentStore: (pick: (s: object) => unknown) =>
     pick({ status: "ready", agents: [{ id: "a", name: "Agent" }] }),
 }));
-vi.mock("./sharing", () => ({ attachSharedProject: attach, findSharedProject: find }));
+vi.mock("./sharing", () => ({
+  attachSharedProject: attach,
+  findSharedProject: find,
+  mayChangeColumns: () => false,
+}));
 vi.mock("./useSharedProject", () => ({
   useSharedProject: () => ({
     opened: {

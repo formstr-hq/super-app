@@ -24,7 +24,6 @@ import { AssignDialog } from "./AssignDialog";
 import { Assignees } from "./assignees";
 import {
   CardWritesContext,
-  COLUMNS,
   giveCard,
   hasFindings,
   listDocs,
@@ -33,11 +32,11 @@ import {
   useReviewerAsking,
   type CardLink,
   type CardWrites,
-  type ColumnId,
   type DocInfo,
   type ProjectCard,
 } from "./boards";
 import { CardMediaList } from "./CardMedia";
+import { ColumnsContext, isFinished } from "./columns";
 import { ago } from "./ConversationList";
 import { Markdown } from "./Markdown";
 import { ActivityLabel } from "./ProjectBoard";
@@ -148,7 +147,7 @@ export function ProjectCardDialog({
 }: {
   project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
-  onMove: (column: ColumnId) => Promise<unknown>;
+  onMove: (column: string) => Promise<unknown>;
   onOpenDoc: (path: string) => void;
   onClose: () => void;
   /** Run on the connected computer when this card is only on a shared board here. */
@@ -223,10 +222,12 @@ export function ProjectCardDialog({
       ? undefined
       : (agent?: string, model?: string) => giveCard(project.id, card.id, agent, model);
 
+  const columns = useContext(ColumnsContext);
+  const finished = isFinished(columns, card.column);
   const findings = hasFindings(card);
   const reviewing = card.column === "review" && !activity;
   // Its conversation can take a message whenever the agent isn't in the middle of one.
-  const canReply = !!card.sessionId && !activity && card.column !== "done";
+  const canReply = !!card.sessionId && !activity && !finished;
 
   return (
     <AccountsShown.Provider value={accountsOn(card)}>
@@ -272,13 +273,13 @@ export function ProjectCardDialog({
               value={card.column}
               disabled={busy}
               onChange={(e) => {
-                const to = e.target.value as ColumnId;
+                const to = e.target.value;
                 void attempt(() => onMove(to));
               }}
               inputProps={{ "aria-label": "Column" }}
               sx={{ fontSize: 14 }}
             >
-              {COLUMNS.map((c) => (
+              {columns.map((c) => (
                 <MenuItem key={c.id} value={c.id}>
                   {c.name}
                 </MenuItem>
@@ -363,7 +364,7 @@ export function ProjectCardDialog({
                 Accept, move to Done
               </Button>
             )}
-            {(give || board) && !activity && card.column !== "done" && !reviewing && (
+            {(give || board) && !activity && !finished && !reviewing && (
               <Button
                 variant={card.agent ? "outlined" : "contained"}
                 disabled={busy || (agents.length === 0 && !board)}

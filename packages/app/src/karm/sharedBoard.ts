@@ -20,15 +20,14 @@ import { profileName } from "../lib/profileCache";
 
 import type { Account, Author } from "./accounts";
 import {
-  COLUMNS,
   cleanDriveRef,
   type CardComment,
   type CardLink,
   type CardMedia,
   type CardWrites,
-  type ColumnId,
   type ProjectCard,
 } from "./boards";
+import { columnsOn } from "./columns";
 import { peopleOn, teamSdk } from "./sharing";
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -52,6 +51,7 @@ export function readCards(
   cards: KanbanCard[],
   comments: KanbanComment[],
 ): ProjectCard[] {
+  const columns = columnsOn(board);
   // People's names, only as their own computers give them.
   const names = new Map<string, string>();
   const nameIt = (signer: string, name: string | undefined) => {
@@ -132,7 +132,7 @@ export function readCards(
         title: c.title,
         description: c.description,
         author,
-        column: COLUMNS.find((x) => x.id === c.status)?.id ?? "todo",
+        column: columns.find((x) => x.id === c.status)?.id ?? "todo",
         assignees: c.assignees.filter((p) => HEX.test(p)),
         agent: worker?.[1] || undefined,
         agentName: nameOf(worker?.[4]),
@@ -202,7 +202,7 @@ export function sharedWrites(
   current: () => Promise<SharedBoard>,
   me: string,
   changed: (change: Change) => void,
-): CardWrites & { move: (cardId: string, column: ColumnId, index?: number) => Promise<void> } {
+): CardWrites & { move: (cardId: string, column: string, index?: number) => Promise<void> } {
   const called = profileName(me);
   const myName = called && called !== formatNpub(me) ? called : "";
   const signed = ["karm-name", myName];

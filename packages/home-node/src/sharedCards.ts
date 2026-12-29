@@ -19,13 +19,13 @@ import { cleanName, type Account, type Author } from "./authors.js";
 import {
   cleanAssignees,
   cleanDriveRef,
-  isColumn,
   MAX,
   type Card,
   type CardComment,
   type CardLink,
   type DriveFileRef,
 } from "./boards.js";
+import { readColumns, type Column } from "./columns.js";
 
 export interface SharedRecording {
   commentId: string;
@@ -253,12 +253,17 @@ function claimed(at: string | undefined, seconds: number): string {
   return ms > 0 && ms <= seconds * 1000 ? new Date(ms).toISOString() : isoOf(seconds);
 }
 
+/** The shared board's columns, in our own terms. */
+export const columnsOn = (board: KanbanBoard): Column[] =>
+  readColumns([...board.columns].sort((a, b) => a.order - b.order));
+
 /** What's on the shared board, read into our own terms. */
 export function readRemote(
   board: KanbanBoard,
   cards: KanbanCard[],
   comments: KanbanComment[],
 ): RemoteCard[] {
+  const columns = new Set<string | undefined>(columnsOn(board).map((c) => c.id));
   // People's names, only as their own computers give them.
   const names = new Map<string, string>();
   const nameIt = (signer: string, name: string | undefined) => {
@@ -361,7 +366,7 @@ export function readRemote(
       fields: {
         title: cut(card.title, MAX.title),
         description: cut(card.description, MAX.description),
-        place: { column: isColumn(card.status) ? card.status : "todo", rank: card.rank },
+        place: { column: columns.has(card.status) ? card.status! : "todo", rank: card.rank },
         links,
         assignees: cleanAssignees(card.assignees),
         media,

@@ -3,10 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuthStore } from "../stores";
 
-import { withCardMoved, type CardWrites, type ColumnId } from "./boards";
+import { withCardMoved, type CardWrites } from "./boards";
+import type { Column } from "./columns";
 import { message, notSaved } from "./projectParts";
 import {
   fetchShared,
+  readCards,
   sharedWrites,
   withChange,
   type Change,
@@ -14,6 +16,7 @@ import {
 } from "./sharedBoard";
 import {
   cachedSdk,
+  changeColumns,
   findSharedProject,
   NotOnProjectError,
   openSharedProject,
@@ -192,11 +195,19 @@ export function useSharedProject(id: string) {
       deleteCard: counted(all.deleteCard),
       assignCard: counted(all.assignCard),
       move: counted(all.move),
-    } satisfies CardWrites & { move: unknown };
+      setColumns: counted(async (columns: Column[], before: Column[]) => {
+        const next = await changeColumns((await get()).board, columns, before);
+        if (!live.current) return;
+        const { raw, comments } = live.current;
+        live.current = { board: next, raw, comments, cards: readCards(next, raw, comments) };
+        setOpened(live.current);
+        void reload.current();
+      }),
+    } satisfies CardWrites & { move: unknown; setColumns: unknown };
   }, [pubkey]);
 
   /** Shown moved at once, and put back if it couldn't be saved. */
-  const move = async (cardId: string, column: ColumnId, index?: number) => {
+  const move = async (cardId: string, column: string, index?: number) => {
     if (!writes || !opened) return;
     setFailedMove(null);
     setOpened({ ...opened, cards: withCardMoved(opened.cards, cardId, column, index) });

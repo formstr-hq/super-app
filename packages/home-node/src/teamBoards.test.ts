@@ -177,6 +177,29 @@ describe("a shared project", () => {
     await until(() => cards(b).length === 0);
   });
 
+  it("has the same columns for everyone, and To do for cards in one that's gone", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    const board = await shared(a, b);
+    const columns = [
+      { id: "todo", name: "To do", order: 0 },
+      { id: "a1", name: "Analysis", order: 1 },
+      { id: "done", name: "Done", order: 2 },
+      { id: "w1", name: "Wontfix", order: 3 },
+    ];
+    const ids = (p: Person) => p.boards.columns(p.id).map((c) => c.id);
+    await a.app.changeTeam(board, { columns });
+    for (const p of [a, b])
+      await until(() => ids(p).join() === ["todo", "a1", "doing", "review", "done", "w1"].join());
+    b.boards.move(b.id, card.id, "a1");
+    await until(() => titled(a, "Plan")?.column === "a1");
+    await a.app.changeTeam(board, { columns: columns.filter((c) => c.id !== "a1") });
+    for (const p of [a, b])
+      await until(() => !ids(p).includes("a1") && titled(p, "Plan")?.column === "todo");
+    b.boards.move(b.id, card.id, "review");
+    await until(() => titled(a, "Plan")?.column === "review");
+  }, 20_000);
+
   it("keeps what both did while they couldn't reach each other", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     const card = a.boards.add(a.id, { title: "Plan" });
@@ -242,6 +265,7 @@ describe("a shared project", () => {
     await shared(a, b);
     await ask(a, "refresh");
     expect((await ask(a, "info")).people).toEqual([a.pubkey, b.pubkey]);
+    expect((await ask(b, "info")).admins).toEqual([a.pubkey]);
 
     a.boards.setAssigned(a.id, card.id, b.pubkey, true);
     await until(() => titled(b, "Plan")?.assignees?.includes(b.pubkey));

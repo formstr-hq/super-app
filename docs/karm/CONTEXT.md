@@ -356,6 +356,12 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   it meanwhile, and the reviewer can't move or edit it. Its comments go along with the next "Ask for changes",
   or by themselves with "Send review to …". Recordings are saved on the computer, named in the comment,
   found by the home node, uploaded to Formstr Drive and streamed inline on every connected device (see "Review recordings" below).
+- **Columns of your own** (`columns.ts` in the home node and the app, branch `feat/karm-columns`, 29 Dec):
+  the four above are fixed ids the work depends on (give, review, accept), always there and in that
+  order. People add others among them; only a column's place has a meaning: after Done = finished
+  ("Wontfix"), so agents can't move cards there. On a shared board the columns are the board's own
+  (owner and admins change them, signed in the app) and computers take them over. Cards in a column
+  that's gone are read as To do. Karm versions before this show such cards as To do, or not at all.
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these

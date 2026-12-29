@@ -14,17 +14,11 @@
  * The hub runs the conversations; this decides what they mean for the cards.
  */
 import { accountName, authorName, isOther, quote, type Account } from "./authors.js";
-import {
-  isColumn,
-  type BoardStore,
-  type Card,
-  type CardComment,
-  type ColumnId,
-  type DriveFileRef,
-} from "./boards.js";
+import { type BoardStore, type Card, type CardComment, type DriveFileRef } from "./boards.js";
 import type { AgentBoard } from "./boardTools.js";
 import { readLocalMedia, withBoardMedia, withCardMedia } from "./cardMedia.js";
 import { byOf, cardText, othersNote, titleOf } from "./cardText.js";
+import { columnLabel, findColumn, isFinished, type Column, type FixedColumn } from "./columns.js";
 import {
   createDoc,
   docInfo,
@@ -114,7 +108,7 @@ export class CardWork {
     private readonly startLimitMs = 60_000,
   ) {}
 
-  withCounts(p: Project): Project & { cards: Record<ColumnId, number> } {
+  withCounts(p: Project): Project & { cards: Record<FixedColumn, number> } {
     return { ...p, cards: this.boards.counts(p.id) };
   }
 
@@ -136,13 +130,21 @@ export class CardWork {
     };
     switch (method) {
       case "_karm/board/get":
-        return { cards: withBoardMedia(this.boards.get(id).cards, project.folder) };
+        return {
+          ...this.boards.get(id),
+          cards: withBoardMedia(this.boards.get(id).cards, project.folder),
+        };
       case "_karm/board/add":
         return changed(this.boards.add(id, params, { account }));
       case "_karm/board/update":
         return changed(this.boards.update(id, cardId, params, { account }));
       case "_karm/board/move":
         return changed(this.boards.move(id, cardId, params.column, params.index));
+      case "_karm/board/columns":
+        // Only its people can change those of a shared board, with their own keys.
+        if (project.shared) throw new Error("Change the columns on the shared board.");
+        this.boards.setColumns(id, params.columns);
+        return changed();
       case "_karm/board/comment":
         return changed(this.comment(id, cardId, params.text));
       case "_karm/board/media/upload": {
@@ -250,7 +252,7 @@ export class CardWork {
     const author = () => ({ agent: name, account: account() });
     const open = (id: unknown) => {
       const card = this.boards.card(projectId, id);
-      if (card.column === "done")
+      if (this.finished(projectId, card))
         throw new Error("This card is done. The person can move it back if there's more to do.");
       return card;
     };
@@ -264,6 +266,7 @@ export class CardWork {
       // Whose words it reads as its task, rather than whose board changes it makes.
       account: () => (sessionId && this.asked.get(sessionId)?.by) || account(),
       cards: () => this.boards.get(projectId).cards,
+      columns: () => this.boards.columns(projectId),
       card: (id) => this.boards.card(projectId, id),
       add: (title, description) =>
         changed(this.boards.add(projectId, { title, description }, author())),
@@ -289,12 +292,20 @@ export class CardWork {
             : this.boards.comment(projectId, id, "agent", name, text, account()),
         ),
       move: (id, column) => {
-        if (column === "done")
-          throw new Error("Only the person moves cards to done. Move it to review instead.");
-        if (!isColumn(column)) throw new Error("Choose todo, doing or review.");
+        const columns = this.boards.columns(projectId);
+        const label = (c: Column) => columnLabel(columns, c.id);
+        const to = findColumn(columns, column);
+        if (!to) {
+          const all = columns.filter((c) => !isFinished(columns, c.id)).map(label);
+          throw new Error(`No such column. Choose one of: ${all.join(", ")}.`);
+        }
+        if (isFinished(columns, to.id))
+          throw new Error(
+            `Only the person moves cards to ${label(to)}. Move it to review instead.`,
+          );
         if (reviewing(id))
           throw new Error("You're reviewing this card. Comment on it; the person moves it.");
-        return changed(this.boards.move(projectId, open(id).id, column));
+        return changed(this.boards.move(projectId, open(id).id, to.id));
       },
       link: (id, target, title) =>
         changed(this.link(project, open(id).id, target, title, account())),
@@ -421,6 +432,10 @@ export class CardWork {
     return this.boards.comment(projectId, cardId, "karm", "Karm", text, account);
   }
 
+  private finished(projectId: string, card: Card): boolean {
+    return isFinished(this.boards.columns(projectId), card.column);
+  }
+
   private working(card: Card): boolean {
     return (
       this.starting.has(card.id) ||
@@ -482,7 +497,7 @@ export class CardWork {
   /** Throws if an agent can't be started on a card now. */
   checkFree(projectId: string, cardId: string): void {
     const card = this.boards.card(projectId, cardId);
-    if (card.column === "done") throw new Error("This card is done.");
+    if (this.finished(projectId, card)) throw new Error("This card is done.");
     if (this.working(card)) throw new Error("An agent is already working on this card.");
   }
 

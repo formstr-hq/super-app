@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import type { Account } from "./authors.js";
 import type { Card } from "./boards.js";
 import { assignedTo, cardText, othersNote, titleOf } from "./cardText.js";
+import { columnLabel, COLUMNS, type Column } from "./columns.js";
 import { DRIVE_INSTRUCTIONS, DRIVE_TOOLS } from "./driveTools.js";
 
 export const MCP_NAME = "karm";
@@ -21,6 +22,7 @@ export interface AgentBoard {
   /** The account the agent works for, if the project has one. */
   account(): Account | undefined;
   cards(): Card[];
+  columns(): Column[];
   card(id: unknown): Card;
   add(title: unknown, description: unknown): Card;
   update(id: unknown, change: { title?: unknown; description?: unknown }): Card;
@@ -51,13 +53,14 @@ interface Tool {
   run(board: AgentBoard, args: Record<string, unknown>): string;
 }
 
-const line = (c: Card, me?: Account, assigned = "") =>
-  `- [${c.column}] ${titleOf(c, me)} (id: ${c.id})${assigned && ` assigned to ${assigned}`}`;
+const line = (b: AgentBoard, c: Card, assigned = "") =>
+  `- [${columnLabel(b.columns(), c.column)}] ${titleOf(c, b.account())} (id: ${c.id})${assigned && ` assigned to ${assigned}`}`;
 
-function describe(c: Card, me?: Account, assigned = ""): string {
+function describe(b: AgentBoard, c: Card, assigned = ""): string {
+  const me = b.account();
   const { title, description, links, comments } = cardText(c, me);
   return [
-    `${title}\nid: ${c.id}\ncolumn: ${c.column}${assigned && `\nassigned to: ${assigned}`}`,
+    `${title}\nid: ${c.id}\ncolumn: ${columnLabel(b.columns(), c.column)}${assigned && `\nassigned to: ${assigned}`}`,
     description,
     links && `Links:\n${links}`,
     comments(() => true),
@@ -65,6 +68,13 @@ function describe(c: Card, me?: Account, assigned = ""): string {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** The columns people added, which may be empty. */
+function otherColumns(b: AgentBoard): string[] {
+  const columns = b.columns();
+  if (columns.length === COLUMNS.length) return [];
+  return [`\nColumns, in order: ${columns.map((c) => columnLabel(columns, c.id)).join(", ")}`];
 }
 
 const TOOLS: Tool[] = [
@@ -77,7 +87,8 @@ const TOOLS: Tool[] = [
     run: (b) =>
       b
         .cards()
-        .map((c, _, all) => line(c, b.account(), assignedTo(c, all, b.account())))
+        .map((c, _, all) => line(b, c, assignedTo(c, all, b.account())))
+        .concat(otherColumns(b))
         .join("\n") || "The board is empty.",
   },
   {
@@ -88,7 +99,7 @@ const TOOLS: Tool[] = [
     readOnly: true,
     run: (b, a) => {
       const card = b.card(a.card_id);
-      return describe(card, b.account(), assignedTo(card, b.cards(), b.account()));
+      return describe(b, card, assignedTo(card, b.cards(), b.account()));
     },
   },
   {
@@ -96,7 +107,7 @@ const TOOLS: Tool[] = [
     description: "Add a card to To do. Use it for work that should be done later, not for notes.",
     properties: { title: str("Short title"), description: str("What needs doing (markdown)") },
     required: ["title"],
-    run: (b, a) => `Added.\n${line(b.add(a.title, a.description), b.account())}`,
+    run: (b, a) => `Added.\n${line(b, b.add(a.title, a.description))}`,
   },
   {
     name: "update_card",
@@ -104,7 +115,7 @@ const TOOLS: Tool[] = [
     properties: { card_id: CARD_ID, title: str("New title"), description: str("New description") },
     required: ["card_id"],
     run: (b, a) =>
-      `Changed.\n${line(b.update(a.card_id, { title: a.title, description: a.description }), b.account())}`,
+      `Changed.\n${line(b, b.update(a.card_id, { title: a.title, description: a.description }))}`,
   },
   {
     name: "comment_on_card",
@@ -120,13 +131,15 @@ const TOOLS: Tool[] = [
   {
     name: "move_card",
     description:
-      "Move a card: doing when you start on it, review when you've finished and the person should look. Only the person moves cards to done.",
+      "Move a card: doing when you start on it, review when you've finished and the person should look. " +
+      "Boards can have other columns too (list_cards names them); use those only if the person asks. " +
+      "Only the person moves cards to done, or to a column after it.",
     properties: {
       card_id: CARD_ID,
-      column: { type: "string", enum: ["todo", "doing", "review"] },
+      column: str("todo, doing, review, or the name of another column on this board"),
     },
     required: ["card_id", "column"],
-    run: (b, a) => `Moved.\n${line(b.move(a.card_id, a.column), b.account())}`,
+    run: (b, a) => `Moved.\n${line(b, b.move(a.card_id, a.column))}`,
   },
   {
     name: "link_to_card",

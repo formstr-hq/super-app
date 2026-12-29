@@ -13,13 +13,13 @@ vi.mock("../lib/profileCache", () => ({
 
 import * as store from "./agentStore";
 import { AssignedToYou } from "./assignees";
-import { withCardMoved, type ColumnId, type ProjectCard } from "./boards";
+import { withCardMoved, type ProjectCard } from "./boards";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { ProjectDoc } from "./ProjectDocs";
 import type { Project } from "./projects";
 
-const card = (id: string, column: ColumnId, more: Partial<ProjectCard> = {}): ProjectCard => ({
+const card = (id: string, column: string, more: Partial<ProjectCard> = {}): ProjectCard => ({
   id,
   title: id,
   description: "",
@@ -33,7 +33,7 @@ const card = (id: string, column: ColumnId, more: Partial<ProjectCard> = {}): Pr
 
 describe("withCardMoved", () => {
   const cards = [card("a", "todo"), card("b", "doing"), card("c", "todo"), card("d", "todo")];
-  const column = (all: ProjectCard[], id: ColumnId) =>
+  const column = (all: ProjectCard[], id: string) =>
     all.filter((c) => c.column === id).map((c) => c.id);
 
   it("puts a card at its place in a column, or the end", () => {

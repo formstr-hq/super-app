@@ -11,9 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from "node:path";
 
 import type { Account, Author } from "./authors.js";
-
-export const COLUMNS = ["todo", "doing", "review", "done"] as const;
-export type ColumnId = (typeof COLUMNS)[number];
+import { checkColumns, readColumns, type Column, type FixedColumn } from "./columns.js";
 
 export interface CardLink {
   id: string;
@@ -106,7 +104,8 @@ export interface Card {
    */
   titleBy?: Author[];
   descriptionBy?: Author[];
-  column: ColumnId;
+  /** The id of one of the board's columns. */
+  column: string;
   /** The people it's assigned to, by public key, on a shared board. Starts nothing on anyone's computer. */
   assignees?: string[];
   /** Its place in the column on a shared board (sharedCards.ts). Unset until it's worked out. */
@@ -133,9 +132,13 @@ export interface Card {
 export interface Board {
   /** In display order: a column is its cards, in this order. */
   cards: Card[];
+  /** From left to right. */
+  columns: Column[];
 }
 
-interface BoardFile extends Board {
+interface BoardFile extends Omit<Board, "columns"> {
+  /** Not there until someone changes them. */
+  columns?: Column[];
   /** Conversations that have this board's tools. */
   sessions: string[];
   /** Who each of them works for; null for nobody in particular. Not known for older ones. */
@@ -261,10 +264,6 @@ export const cleanMedia = (value: unknown): CardMedia => {
   };
 };
 
-export function isColumn(value: unknown): value is ColumnId {
-  return COLUMNS.includes(value as ColumnId);
-}
-
 const sameAuthor = (a: Author | undefined, b: Author) =>
   a?.agent === b.agent && a?.account?.pubkey === b.account?.pubkey;
 
@@ -292,13 +291,48 @@ export class BoardStore {
   }
 
   get(projectId: string): Board {
-    return { cards: this.load(projectId).cards };
+    return { cards: this.load(projectId).cards, columns: this.columns(projectId) };
   }
 
-  counts(projectId: string): Record<ColumnId, number> {
+  columns(projectId: string): Column[] {
+    return readColumns(this.load(projectId).columns);
+  }
+
+  /** Change the columns. One that goes has to be empty. */
+  setColumns(projectId: string, wanted: unknown): void {
+    const columns = checkColumns(wanted);
+    const board = this.load(projectId);
+    const gone = this.columns(projectId).find(
+      (c) => !columns.some((n) => n.id === c.id) && board.cards.some((x) => x.column === c.id),
+    );
+    if (gone) throw new Error(`Move the cards out of ${gone.name} first.`);
+    this.write(projectId, { ...board, columns });
+  }
+
+  /**
+   * Take over the columns of the shared board. Cards in one that's gone go to
+   * To do, as everyone else on the board reads them. True if anything changed.
+   */
+  replaceColumns(projectId: string, columns: Column[]): boolean {
+    if (JSON.stringify(columns) === JSON.stringify(this.columns(projectId))) return false;
+    const board = this.load(projectId);
+    const cards = board.cards.map((c) =>
+      columns.some((x) => x.id === c.column) ? c : { ...c, column: "todo" },
+    );
+    this.save(projectId, { ...board, columns, cards });
+    return true;
+  }
+
+  private hasColumn(projectId: string, id: unknown): id is string {
+    return this.columns(projectId).some((c) => c.id === id);
+  }
+
+  /** How many cards wait in the columns every board has. */
+  counts(projectId: string): Record<FixedColumn, number> {
     const out = { todo: 0, doing: 0, review: 0, done: 0 };
     try {
-      for (const c of this.load(projectId).cards) out[c.column]++;
+      for (const c of this.load(projectId).cards)
+        if (Object.hasOwn(out, c.column)) out[c.column as FixedColumn]++;
     } catch {
       /* a damaged board says so when it's opened; the project list still works */
     }
@@ -320,7 +354,8 @@ export class BoardStore {
     if (board.cards.length >= MAX_CARDS) throw new Error("This board is full. Delete some cards.");
     const title = text(input.title, "title");
     if (!title) throw new Error("Give the card a title.");
-    if (input.column !== undefined && !isColumn(input.column)) throw new Error("No such column.");
+    const column = input.column ?? "todo";
+    if (!this.hasColumn(projectId, column)) throw new Error("No such column.");
     const description = text(input.description, "description");
     const card: Card = {
       id,
@@ -328,7 +363,7 @@ export class BoardStore {
       description,
       ...(known(author) ? { author, titleBy: [author] } : {}),
       ...(known(author) && description ? { descriptionBy: [author] } : {}),
-      column: (input.column as ColumnId | undefined) ?? "todo",
+      column,
       links: [],
       comments: [],
       createdAt: now(),
@@ -370,7 +405,7 @@ export class BoardStore {
 
   /** Move a card. `index` is its place in the column, not counting itself; the end if not given. */
   move(projectId: string, cardId: unknown, column: unknown, index?: unknown): Card {
-    if (!isColumn(column)) throw new Error("No such column.");
+    if (!this.hasColumn(projectId, column)) throw new Error("No such column.");
     const board = this.load(projectId);
     const card = this.card(projectId, cardId);
     const moved: Card = { ...card, column, updatedAt: now() };
@@ -534,6 +569,7 @@ export class BoardStore {
     if (!board.sessions.includes(sessionId) && !board.cards.some(uses)) return false;
     const { [sessionId]: _gone, ...workFor } = board.workFor ?? {};
     this.write(projectId, {
+      ...board,
       workFor,
       sessions: board.sessions.filter((s) => s !== sessionId),
       cards: board.cards.map((c) => {
