@@ -16,8 +16,26 @@ import {
 } from "@formstr/kanban-sdk";
 
 import { cleanName, type Account, type Author } from "./authors.js";
-import { cleanAssignees, MAX, type Card, type CardComment, type CardLink } from "./boards.js";
+import {
+  cleanAssignees,
+  cleanDriveRef,
+  MAX,
+  type Card,
+  type CardComment,
+  type CardLink,
+  type DriveFileRef,
+} from "./boards.js";
 import { readColumns, type Column } from "./columns.js";
+
+export interface SharedRecording {
+  commentId: string;
+  name: string;
+  path?: string;
+  kind: "video" | "image" | "audio";
+  mime: string;
+  size?: number;
+  drive: DriveFileRef;
+}
 
 /** What of a card is shared, one entry per thing that changes on its own. */
 export interface SharedFields {
@@ -26,6 +44,7 @@ export interface SharedFields {
   place: { column: Card["column"]; rank: number };
   links: CardLink[];
   assignees: string[];
+  media: SharedRecording[];
   agent: { id: string; for?: Account; name?: string; model?: string } | null;
   review: { agent: string; account?: Account } | null;
 }
@@ -36,9 +55,12 @@ export const FIELDS: Field[] = [
   "place",
   "links",
   "assignees",
+  "media",
   "agent",
   "review",
 ];
+
+const MAX_SHARED_MEDIA = 50;
 
 /** A card as it was when both sides last agreed. */
 export interface Synced {
@@ -105,6 +127,22 @@ export function fieldsOf(card: Card): SharedFields {
       ...(l.account ? { account: plain(l.account) } : {}),
     })),
     assignees: cleanAssignees(card.assignees),
+    media: (card.recordings ?? [])
+      .slice()
+      .sort((a, b) =>
+        `${a.commentId}:${a.name}:${a.drive.blobHash ?? a.drive.hash ?? ""}`.localeCompare(
+          `${b.commentId}:${b.name}:${b.drive.blobHash ?? b.drive.hash ?? ""}`,
+        ),
+      )
+      .map((r) => ({
+        commentId: r.commentId,
+        name: r.name,
+        ...(r.path ? { path: r.path } : {}),
+        kind: r.kind,
+        mime: r.mime,
+        ...(r.size !== undefined ? { size: r.size } : {}),
+        drive: r.drive,
+      })),
     agent: card.agent
       ? {
           id: card.agent,
@@ -128,8 +166,9 @@ export const changedFields = (
   agreed: SharedFields,
   there: SharedFields,
 ): Field[] => {
-  // Saved before cards could be assigned: nobody was, so what others did since comes in.
-  const before = { ...agreed, assignees: agreed.assignees ?? [] };
+  // Saved before cards could be assigned or hold Drive recordings: nobody/none were,
+  // so what others did since comes in.
+  const before = { ...agreed, assignees: agreed.assignees ?? [], media: agreed.media ?? [] };
   return FIELDS.filter((f) => !same(here[f], before[f]) && !same(here[f], there[f]));
 };
 
@@ -163,6 +202,19 @@ export function draftOf(fields: SharedFields, only: Field[], card: Card, me: Acc
         ]);
     } else if (field === "assignees") {
       draft.assignees = fields.assignees;
+    } else if (field === "media") {
+      extraTags.push(["karm-media"]);
+      for (const m of fields.media)
+        extraTags.push([
+          "karm-media",
+          m.commentId,
+          m.kind,
+          m.mime,
+          m.name,
+          m.path ?? "",
+          m.size !== undefined ? String(m.size) : "",
+          JSON.stringify(m.drive),
+        ]);
     } else if (field === "agent") {
       extraTags.push(
         fields.agent
@@ -276,6 +328,33 @@ export function readRemote(
         },
       ];
     });
+    const media = card.rawTags
+      .flatMap((t): SharedRecording[] => {
+        const [name, commentId, kind, mime, mediaName, mediaPath, sizeText, driveJson] = t;
+        if (name !== "karm-media" || !commentId || !mediaName) return [];
+        if (kind !== "video" && kind !== "image" && kind !== "audio") return [];
+        let raw: unknown;
+        try {
+          raw = JSON.parse(driveJson ?? "");
+        } catch {
+          return [];
+        }
+        const drive = cleanDriveRef(raw);
+        if (!drive) return [];
+        const size = Number(sizeText);
+        return [
+          {
+            commentId: cut(commentId, 100),
+            name: cut(mediaName, MAX.title),
+            ...(mediaPath ? { path: cut(mediaPath, MAX.target) } : {}),
+            kind,
+            mime: cut(mime || "application/octet-stream", 120),
+            ...(Number.isFinite(size) && size >= 0 && sizeText ? { size } : {}),
+            drive,
+          },
+        ];
+      })
+      .slice(-MAX_SHARED_MEDIA);
     const agent = tag("karm-agent");
     const review = tag("karm-review");
     const agentName = cleanName(tag("karm-author")?.[1]);
@@ -290,6 +369,7 @@ export function readRemote(
         place: { column: columns.has(card.status) ? card.status! : "todo", rank: card.rank },
         links,
         assignees: cleanAssignees(card.assignees),
+        media,
         agent: agent?.[1]
           ? {
               id: cut(agent[1], 100),
@@ -378,6 +458,10 @@ function merge(card: Card, started: Card, r: RemoteCard, me: Account): Card {
   if (take("assignees") && mark()) {
     if (r.fields.assignees.length) next.assignees = r.fields.assignees;
     else delete next.assignees;
+  }
+  if (take("media") && mark()) {
+    if (r.fields.media.length) next.recordings = r.fields.media.map((m) => ({ ...m }));
+    else delete next.recordings;
   }
   if (take("agent") && mark()) {
     // Somebody else's agent has it now: our conversation about it isn't the card's any more.

@@ -97,10 +97,10 @@ describe("agent notifications", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(titles).not.toContain("While on conversations");
 
-    window.history.replaceState({}, "", "/calendar");
-    computer.hub!.notify({ title: "While on calendar", sessionId, kind: "turn_done" });
-    await until(() => titles.includes("While on calendar"), 5000);
-    expect(titles).toEqual(["While on calendar"]);
+    window.history.replaceState({}, "", "/projects");
+    computer.hub!.notify({ title: "While on projects", sessionId, kind: "turn_done" });
+    await until(() => titles.includes("While on projects"), 5000);
+    expect(titles).toEqual(["While on projects"]);
     stop();
   }, 20_000);
 });

@@ -22,20 +22,20 @@ export function entityFromTool(name: string, args: Dict, data: unknown): EntityR
     case "update_form": {
       const ref = str(d.naddr);
       if (!ref) return null;
-      return { module: "forms", ref, label: str(a.name) ?? ref, route: "/forms" };
+      return { module: "forms", ref, label: str(a.name) ?? ref };
     }
     case "create_calendar_event":
     case "update_calendar_event":
     case "attach_form_to_event": {
       const ref = str(d.eventId) ?? str(d.coordinate) ?? str(d.id);
       if (!ref) return null;
-      return { module: "calendar", ref, label: str(a.title) ?? ref, route: "/calendar" };
+      return { module: "calendar", ref, label: str(a.title) ?? ref };
     }
     case "create_calendar":
     case "update_calendar": {
       const ref = str(d.id);
       if (!ref) return null;
-      return { module: "calendar", ref, label: str(a.title) ?? ref, route: "/calendar" };
+      return { module: "calendar", ref, label: str(a.title) ?? ref };
     }
     default:
       return null;

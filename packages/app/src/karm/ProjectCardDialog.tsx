@@ -35,6 +35,7 @@ import {
   type DocInfo,
   type ProjectCard,
 } from "./boards";
+import { CardMediaList } from "./CardMedia";
 import { ColumnsContext, isFinished } from "./columns";
 import { ago } from "./ConversationList";
 import { Markdown } from "./Markdown";
@@ -461,6 +462,13 @@ export function ProjectCardDialog({
             {card.comments.map((c) => (
               <Box key={c.id} sx={{ py: 1, borderTop: 1, borderColor: "divider" }}>
                 <Markdown text={c.text} />
+                <CardMediaList
+                  projectId={project.id}
+                  cardId={card.id}
+                  commentId={c.id}
+                  media={c.media}
+                  away={away}
+                />
                 <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 0.25 }}>
                   {c.account ? (
                     <AuthorName

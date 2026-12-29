@@ -14,8 +14,9 @@
  * The hub runs the conversations; this decides what they mean for the cards.
  */
 import { accountName, authorName, isOther, quote, type Account } from "./authors.js";
-import type { BoardStore, Card, CardComment } from "./boards.js";
+import { type BoardStore, type Card, type CardComment, type DriveFileRef } from "./boards.js";
 import type { AgentBoard } from "./boardTools.js";
+import { readLocalMedia, withBoardMedia, withCardMedia } from "./cardMedia.js";
 import { byOf, cardText, othersNote, titleOf } from "./cardText.js";
 import { columnLabel, findColumn, isFinished, type Column, type FixedColumn } from "./columns.js";
 import {
@@ -51,6 +52,12 @@ export interface Conversations {
   busy(sessionId: string): boolean;
   /** Is this person on the shared project? Throws if that can't be found out. */
   isMember(projectId: string, pubkey: string): Promise<boolean>;
+  /** Upload a recording to Formstr Drive, using the login of the connected device. */
+  uploadMedia?(
+    peer: string,
+    grant: string,
+    file: { bytes: Uint8Array; name: string; type: string; folder: string; server?: string },
+  ): Promise<DriveFileRef>;
   agentName(agentId: string | undefined): string;
   /** Something changed on a project's board. */
   boardChanged(projectId: string): void;
@@ -110,19 +117,23 @@ export class CardWork {
   }
 
   /** `_karm/board/*` and `_karm/docs/*`, from a device. */
-  async request(method: string, params: Params): Promise<unknown> {
+  async request(method: string, params: Params, from?: { peer?: string }): Promise<unknown> {
     const project = this.projects.find(params.projectId);
     const id = project.id;
     const cardId = params.cardId;
     // Always the project's own account, whoever the device is signed in as.
     const account = this.projects.accountOf(id);
+    const view = (card: Card) => withCardMedia(card, project.folder);
     const changed = (card?: Card) => {
       this.talk.boardChanged(id);
-      return card ? { card } : {};
+      return card ? { card: view(card) } : {};
     };
     switch (method) {
       case "_karm/board/get":
-        return this.boards.get(id);
+        return {
+          ...this.boards.get(id),
+          cards: withBoardMedia(this.boards.get(id).cards, project.folder),
+        };
       case "_karm/board/add":
         return changed(this.boards.add(id, params, { account }));
       case "_karm/board/update":
@@ -136,6 +147,37 @@ export class CardWork {
         return changed();
       case "_karm/board/comment":
         return changed(this.comment(id, cardId, params.text));
+      case "_karm/board/media/upload": {
+        const peer = from?.peer;
+        const grant = typeof params.grant === "string" ? params.grant : "";
+        const commentId = typeof params.commentId === "string" ? params.commentId : "";
+        const server = typeof params.server === "string" ? params.server : "";
+        if (!peer || !grant)
+          throw new Error("Open Karm on a connected device to save this recording.");
+        if (!commentId) throw new Error("Which comment?");
+        const card = this.boards.card(id, cardId);
+        if (!card.comments.some((c) => c.id === commentId))
+          throw new Error("That comment no longer exists.");
+        const upload = this.talk.uploadMedia;
+        if (!upload) throw new Error("This computer can't use Formstr Drive. Update it there.");
+        const file = await readLocalMedia(project.folder, params.path);
+        const asked = typeof params.name === "string" ? params.name.trim() : "";
+        const name = asked || file.name;
+        if (name.length > 200 || /[\\/]/.test(name))
+          throw new Error("That file name isn't allowed. Use a short name without slashes.");
+        return {
+          drive: await upload(peer, grant, {
+            bytes: file.bytes,
+            name,
+            type: file.mime,
+            // One recognisable folder per card so two recordings don't collide.
+            folder: driveFolder(project, card),
+            ...(server.trim() ? { server: server.trim() } : {}),
+          }),
+        };
+      }
+      case "_karm/board/media/attach":
+        return changed(this.boards.attachMedia(id, cardId, params.commentId, params.media));
       case "_karm/board/link":
         return changed(this.link(project, cardId, params.target, params.title, account));
       case "_karm/board/unlink":
@@ -158,22 +200,26 @@ export class CardWork {
         return changed();
       case "_karm/board/give":
         return {
-          card: await this.give(
-            project,
-            cardId,
-            params.agent as string | undefined,
-            typeof params.model === "string" && params.model ? params.model : undefined,
+          card: view(
+            await this.give(
+              project,
+              cardId,
+              params.agent as string | undefined,
+              typeof params.model === "string" && params.model ? params.model : undefined,
+            ),
           ),
         };
       case "_karm/board/reply":
-        return { card: await this.reply(project, cardId, params.text) };
+        return { card: view(await this.reply(project, cardId, params.text)) };
       case "_karm/board/review":
         return {
-          card: await this.review(
-            project,
-            cardId,
-            params.agent as string | undefined,
-            params.instructions,
+          card: view(
+            await this.review(
+              project,
+              cardId,
+              params.agent as string | undefined,
+              params.instructions,
+            ),
           ),
         };
       case "_karm/docs/list":
@@ -647,6 +693,21 @@ function cardMessage(card: Card, me?: Account): string {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** A recognisable Drive folder segment for a project or card, kept unique by a short id. */
+function folderPart(name: string, id: string): string {
+  const clean = name
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\\/]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60)
+    .trim();
+  return `${clean || "untitled"} [${id.slice(0, 8)}]`;
+}
+
+function driveFolder(project: Project, card: Card): string {
+  return `/Karm/${folderPart(project.name, project.id)}/${folderPart(card.title, card.id)}`;
 }
 
 /** Where an agent's notes belong: in a repository, the folder git ignores. */

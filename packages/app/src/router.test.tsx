@@ -13,8 +13,6 @@ vi.mock("./layout", () => ({
   ),
 }));
 
-vi.mock("./pages/FillPage", () => ({ FillPage: () => <div>fill</div> }));
-
 import { routes } from "./router";
 
 function PathMarker() {
@@ -41,33 +39,21 @@ async function expectPath(from: string, to: string): Promise<void> {
   await waitFor(() => expect(screen.getByTestId("path")).toHaveTextContent(to));
 }
 
-describe("removed module routes", () => {
-  // Both routes shipped, so links to them exist in the wild. A 404 would be a
-  // dead end; the redirect lands the user somewhere real.
-  it("redirects /pages to /forms", async () => {
-    await expectPath("/pages", "/forms");
-  });
-
-  it("redirects a deep /pages link to /forms", async () => {
-    await expectPath("/pages/naddr1abc", "/forms");
-  });
-
-  it("redirects /polls to /forms", async () => {
-    await expectPath("/polls", "/forms");
-  });
-
-  it("redirects a deep /polls link to /forms", async () => {
-    await expectPath("/polls/nevent1abc", "/forms");
-  });
-});
-
-describe("kanban route", () => {
-  it("keeps /kanban itself", async () => {
-    await expectPath("/kanban", "/kanban");
-  });
-
-  it("keeps an encoded board coordinate in the path", async () => {
-    const coordinate = encodeURIComponent("30301:pk:board-1");
-    await expectPath(`/kanban/${coordinate}`, `/kanban/${coordinate}`);
+describe("removed standalone app routes", () => {
+  it.each([
+    "/forms",
+    "/forms/fill/naddr1abc",
+    "/calendar",
+    "/calendar/anything",
+    "/kanban",
+    "/kanban/30301%3Apk%3Aboard-1",
+    "/drive",
+    "/drive/work",
+    "/pages",
+    "/pages/naddr1abc",
+    "/polls",
+    "/polls/nevent1abc",
+  ])("redirects %s to /projects", async (from) => {
+    await expectPath(from, "/projects");
   });
 });

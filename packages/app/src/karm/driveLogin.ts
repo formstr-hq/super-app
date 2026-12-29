@@ -36,6 +36,11 @@ export function allowDrive(sessionId: string, always: boolean): void {
   allowed.set(sessionId, Math.max(until, allowed.get(sessionId) ?? 0));
 }
 
+/** One recording is saved: the computer may not use this device's login any more. */
+export function revokeDrive(sessionId: string): void {
+  allowed.delete(sessionId);
+}
+
 /** Answer the computer's `_karm/drive/<what>`. */
 export async function driveLogin(
   what: string,

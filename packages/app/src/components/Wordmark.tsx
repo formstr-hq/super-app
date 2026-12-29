@@ -1,26 +1,22 @@
 import { useTheme } from "@mui/material/styles";
-import { useLocation } from "react-router-dom";
 
-import { accentInk, moduleForPath } from "../lib/moduleAccent";
+import { accentInk } from "../lib/moduleAccent";
 
 /**
- * The Formstr wordmark, with the asterisk split out so it can carry the active
- * module's ink — the brand mark says which room you are in.
+ * The Formstr wordmark.
  *
  * Vector rather than the old PNG: the raster could only be inverted wholesale
  * for dark mode, and no part of it could be tinted.
  *
- * The asterisk sits on the lozenge, not on the page, so it takes the ink tuned
- * for the *opposite* ground: a light page paints a dark lozenge, which needs
- * the dark-mode ink to stay legible.
+ * The asterisk sits on the lozenge, not on the page, so it takes the neutral
+ * ink tuned for the *opposite* ground.
  */
 export function Wordmark({ height = 32 }: { height?: number }) {
   const theme = useTheme();
-  const module = moduleForPath(useLocation().pathname);
 
   const lozenge = theme.palette.text.primary;
   const letters = theme.palette.background.default;
-  const star = accentInk(module, theme.palette.mode === "light" ? "dark" : "light");
+  const star = accentInk(null, theme.palette.mode === "light" ? "dark" : "light");
 
   return (
     <svg

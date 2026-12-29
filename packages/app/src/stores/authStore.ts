@@ -14,9 +14,8 @@ import {
 import { mapMethod } from "../auth/methodMap";
 import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { toNostrSigner } from "../auth/toNostrSigner";
-import { resetCalendarSdk } from "../lib/calendar/sdk";
-import { retargetLiveSync } from "../lib/live/controller";
 import { notifySignedOut } from "../karm/signOut";
+import { retargetLiveSync } from "../lib/live/controller";
 import { isLocalRelayEnabled } from "../lib/localRelay/install";
 import { purgeAccountCache } from "../lib/localRelay/purge";
 import { startLocalRelaySession, type LocalRelaySession } from "../lib/localRelay/session";
@@ -168,7 +167,6 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       retargetSession(null);
       retargetLiveSync(null);
       signerManager.logout();
-      resetCalendarSdk();
       profileLoadedFor = null;
       set({
         accounts,

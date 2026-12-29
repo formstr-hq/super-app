@@ -84,6 +84,7 @@ describe("a board with columns of its own", () => {
     const card = t.boards.add(t.projectId, { title: "x", column: "a1" });
     t.boards.grant(t.projectId, "s1");
     t.boards.forgetConversation(t.projectId, "s1");
+    expect(await t.ask("get")).toMatchObject({ columns: ALL, cards: [{ column: "a1" }] });
     const again = new BoardStore(join(t.dir, "boards"));
     expect(again.get(t.projectId)).toMatchObject({ columns: ALL, cards: [{ column: "a1" }] });
     expect(again.counts(t.projectId)).toEqual({ todo: 0, doing: 0, review: 0, done: 0 });

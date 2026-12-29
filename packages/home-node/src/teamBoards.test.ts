@@ -119,6 +119,50 @@ describe("a shared project", () => {
     expect(titled(b, "Second")!.column).toBe("review");
   });
 
+  it("shares a recording's Drive copy (with its key) with everyone on the board", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const account = { pubkey: a.pubkey, name: "Asha" };
+    const card = a.boards.add(a.id, { title: "Plan" }, { account });
+    a.boards.comment(a.id, card.id, "agent", "Claude", "Video: .karm/demo.mp4", account);
+    await shared(a, b);
+    await until(() => titled(b, "Plan")?.comments.length === 1);
+    const comment = titled(a, "Plan")!.comments[0];
+    const drive = {
+      id: "d1",
+      name: "demo.mp4",
+      size: 6,
+      type: "video/mp4",
+      folder: "/Karm/p/c",
+      uploadedAt: 1,
+      server: "https://blossom.example",
+      servers: ["https://blossom.example"],
+      encryptionKey: "b".repeat(64),
+      encryptionAlgorithm: "aes-gcm",
+      blobHash: "c".repeat(64),
+      chunkSize: 65536,
+      unencryptedFileHash: "d".repeat(64),
+    };
+    a.boards.attachMedia(a.id, card.id, comment.id, {
+      name: "demo.mp4",
+      kind: "video",
+      mime: "video/mp4",
+      path: ".karm/demo.mp4",
+      size: 6,
+      drive,
+    });
+    await until(() => titled(b, "Plan")?.recordings?.length === 1);
+    expect(titled(b, "Plan")!.recordings).toEqual([
+      expect.objectContaining({
+        commentId: comment.id,
+        name: "demo.mp4",
+        path: ".karm/demo.mp4",
+        drive,
+      }),
+    ]);
+    // A later comment/other member reading the card gets the Drive copy too.
+    expect(titled(a, "Plan")!.recordings).toHaveLength(1);
+  });
+
   it("shows each other's changes by itself, both ways", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     const card = a.boards.add(a.id, { title: "Plan" });

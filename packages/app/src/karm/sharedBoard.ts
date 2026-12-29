@@ -19,7 +19,14 @@ import { formatNpub } from "../lib/npub";
 import { profileName } from "../lib/profileCache";
 
 import type { Account, Author } from "./accounts";
-import { type CardComment, type CardLink, type CardWrites, type ProjectCard } from "./boards";
+import {
+  cleanDriveRef,
+  type CardComment,
+  type CardLink,
+  type CardMedia,
+  type CardWrites,
+  type ProjectCard,
+} from "./boards";
 import { columnsOn } from "./columns";
 import { peopleOn, teamSdk } from "./sharing";
 
@@ -74,6 +81,39 @@ export function readCards(
     said.set(c.cardId, [...(said.get(c.cardId) ?? []), comment]);
   }
 
+  // Drive copies saved on comments travel as card tags (with their keys, for
+  // everyone on the shared board) so they still play without the computer.
+  const commentMedia = new Map<string, CardMedia[]>();
+  for (const c of cards) {
+    for (const t of c.rawTags) {
+      if (t[0] !== "karm-media" || t.length < 8) continue;
+      const [, commentId, kind, mime, name, mediaPath, sizeText, driveJson] = t;
+      if (!commentId || !name) continue;
+      if (kind !== "video" && kind !== "image" && kind !== "audio") continue;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(driveJson ?? "");
+      } catch {
+        continue;
+      }
+      const drive = cleanDriveRef(raw);
+      if (!drive) continue;
+      const size = Number(sizeText);
+      const key = `${c.id}:${commentId}`;
+      commentMedia.set(key, [
+        ...(commentMedia.get(key) ?? []),
+        {
+          name: name.slice(0, 200),
+          ...(mediaPath ? { path: mediaPath.slice(0, 2000) } : {}),
+          kind,
+          mime: (mime || "application/octet-stream").slice(0, 120),
+          ...(sizeText && Number.isFinite(size) && size >= 0 ? { size } : {}),
+          drive,
+        },
+      ]);
+    }
+  }
+
   return cards
     .filter((c) => !c.binned)
     .sort((a, b) => a.rank - b.rank || (a.id < b.id ? -1 : 1))
@@ -101,7 +141,12 @@ export function readCards(
           ? { pubkey: worker![2], name: names.get(worker![2]) ?? nameOf(worker![3]) }
           : undefined,
         links,
-        comments: (said.get(c.id) ?? []).sort((a, b) => a.at.localeCompare(b.at)),
+        comments: (said.get(c.id) ?? [])
+          .sort((a, b) => a.at.localeCompare(b.at))
+          .map((comment) => {
+            const media = commentMedia.get(`${c.id}:${comment.id}`);
+            return media?.length ? { ...comment, media } : comment;
+          }),
         createdAt: claimed(tagOf(c.rawTags, "karm-created")?.[1], c.firstCreatedAt ?? c.createdAt),
         updatedAt: isoOf(c.createdAt),
       };

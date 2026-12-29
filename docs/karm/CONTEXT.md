@@ -354,8 +354,8 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   (any agent on the computer) with the card, its comments and your instructions, such as "test it
   yourself" or "record a video". The card stays in Review ("being reviewed"); nothing else can start on
   it meanwhile, and the reviewer can't move or edit it. Its comments go along with the next "Ask for changes",
-  or by themselves with "Send review to …". Recordings stay on the computer, named in the comment:
-  Karm can't play them yet.
+  or by themselves with "Send review to …". Recordings are saved on the computer, named in the comment,
+  found by the home node, uploaded to Formstr Drive and streamed inline on every connected device (see "Review recordings" below).
 - **Columns of your own** (`columns.ts` in the home node and the app, branch `feat/karm-columns`, 29 Dec):
   the four above are fixed ids the work depends on (give, review, accept), always there and in that
   order. People add others among them; only a column's place has a meaning: after Done = finished
@@ -669,3 +669,49 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Left out:** renaming, moving and deleting. Pages still use the agents' own key and can't reach the person's pages.
 - **Limits:** 100 MB a file. What keeps an agent out is that Karm holds the login; a program the person signed in
   themselves (`npx @formstr/mcp login`) doesn't go through this.
+
+### Review recordings (branch `feat/karm-review-videos`, 29 Dec)
+
+- **Review videos, screenshots and sounds play inline from Formstr Drive.** The home node finds media files named in
+  card comments that are inside the project's folder (absolute, `~/…`, `.karm/…`, relative, markdown links,
+  backticked paths, spaces allowed) and labels them as media on `_karm/board/get`. Each recording has a **Save to
+  Drive** button; once saved, it streams inline in the card dialog on every connected device.
+- **No recording bytes cross the relays.** Saving asks the connected app for its Drive login (`_karm/drive/*`,
+  one-time grant) and the home node uploads the encrypted recording straight from the computer to the chosen
+  Blossom server over HTTPS using `@formstr/drive-sdk` (`home-node/src/driveFiles.ts`). Only the small Drive file
+  metadata (`id`, `blobHash`, `chunkSize`, `servers`, key) is kept on the comment (`_karm/board/media/attach`).
+- **Streaming is copied from formstr-drive.** `app/public/sw.js` plus `app/src/karm/mediaStream.ts` answer the
+  media element's Range requests by decrypting just the requested slices with `@formstr/drive-sdk`; seeking a
+  large video never downloads the whole file. Browsers without a service worker fall back to decrypting the file
+  into a blob URL. The recording also appears on drive.formstr.app in a `/Karm/<project> [id]/<card> [id]`
+  folder.
+- **Blossom server choice** uses the Blossom picker (defaults, relay-discovered, custom server), remembered
+  across uploads. Files go in a recognisable per-card folder (`/Karm/<project> [id]/<card> [id]`), and the
+  dialog lets you rename the file in Drive if the name is already taken.
+- **Works with the computer off and for everyone on a shared board.** Drive copies live on
+  `card.recordings` (not on the comment) and travel as `karm-media` card tags with the file's key, path, kind,
+  mime and size. Both the app's shared-board reader (`sharedBoard.ts`) and other members' home nodes
+  (`sharedCards.ts`) read them back, so the player appears even without the computer. Local files match saved
+  copies by path and mtime/size, so same-named files and re-recorded files don't show the wrong copy, and a
+  Drive copy stays when its local file is deleted.
+- **Idle service workers recover.** If Chrome stops the idle media service worker, a player error re-registers
+  the same session id on the page after a short pause and reloads it at the same time/play state. The retry
+  count resets only once playback has moved past the failed position, so a later failure falls back to a
+  whole-file blob (briefly retrying a short network drop) instead of looping; if that still fails, the player
+  shows **Try again** and resumes at the same position. A failed Range probe isn't cached, so a transient
+  failure retries on the next open.
+- **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
+  are capped at 100 MB. Older home nodes still show the comment text as before.
+
+### Standalone app screens removed (29 Dec)
+
+- **Forms, Calendar, Kanban and Drive stand-ins are gone from Karm.** Their pages, components, stores,
+  fill page and app-only helpers were deleted; people use the standalone Formstr apps for deep editing.
+  Karm keeps Conversations, Projects, Scheduled, Devices and Settings. Old `/forms`, `/calendar`,
+  `/kanban`, `/drive`, `/pages` and `/polls` links redirect to `/projects`.
+- **Karm keeps only what it uses**: the shared board pieces (`BoardView`, assignees), the Drive/Blossom
+  playback streaming for card recordings, and the agent/MCP services behind the old AI panel (which can
+  still act on data that then lives in the standalone apps). The Blossom server preference moved to
+  `app/src/karm/blossomServers.ts`.
+- **Local relay warm-up** now keeps only the profile and deletion scopes; module routes, palette entries,
+  full-bleed layout entries, header/sidebar tabs and the Forms layout/busy-time settings were removed.

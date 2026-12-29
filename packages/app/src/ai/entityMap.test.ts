@@ -9,7 +9,7 @@ describe("entityFromTool", () => {
       { name: "Survey" },
       { naddr: "naddr1abc", formId: "f1" },
     );
-    expect(e).toEqual({ module: "forms", ref: "naddr1abc", label: "Survey", route: "/forms" });
+    expect(e).toEqual({ module: "forms", ref: "naddr1abc", label: "Survey" });
   });
 
   it("maps create_calendar_event using eventId, then coordinate fallback", () => {
@@ -19,12 +19,11 @@ describe("entityFromTool", () => {
         { title: "Lunch" },
         { eventId: "e1", coordinate: "31923:pk:e1" },
       ),
-    ).toEqual({ module: "calendar", ref: "e1", label: "Lunch", route: "/calendar" });
+    ).toEqual({ module: "calendar", ref: "e1", label: "Lunch" });
     expect(entityFromTool("update_calendar_event", {}, { coordinate: "31923:pk:e9" })).toEqual({
       module: "calendar",
       ref: "31923:pk:e9",
       label: "31923:pk:e9",
-      route: "/calendar",
     });
   });
 

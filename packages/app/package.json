@@ -27,6 +27,7 @@
     "@formstr/agent": "workspace:*",
     "@formstr/calendar-sdk": "^0.1.0",
     "@formstr/core": "workspace:*",
+    "@formstr/drive-sdk": "file:../home-node/vendor/formstr-drive-sdk-0.2.2.tgz",
     "@formstr/kanban-team": "file:../home-node/vendor/formstr-kanban-sdk-0.3.0.tgz",
     "@formstr/kanban-sdk": "^0.1.1",
     "@formstr/local-relay": "^0.6.1",
@@ -44,9 +45,7 @@
     "react-dom": "^19.0.0",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.1.0",
-    "recharts": "^3.8.1",
     "remark-gfm": "^4.0.1",
-    "rrule": "^2.8.1",
     "zustand": "^5.0.0"
   },
   "devDependencies": {
