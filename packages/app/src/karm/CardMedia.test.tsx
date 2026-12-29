@@ -5,13 +5,17 @@ const mocks = vi.hoisted(() => ({
   karmRequest: vi.fn(),
   driveDownload: vi.fn(),
   readFileRange: vi.fn(),
+  downloadRange: vi.fn(),
   fetchBlossomServers: vi.fn(),
   legacyDownload: vi.fn(),
 }));
 
 vi.mock("./agentStore", () => ({ karmRequest: mocks.karmRequest }));
 vi.mock("@formstr/drive-sdk", () => ({
-  createFetchBlossomTransport: vi.fn(() => ({ downloadRange: vi.fn(), download: vi.fn() })),
+  createFetchBlossomTransport: vi.fn(() => ({
+    downloadRange: mocks.downloadRange,
+    download: vi.fn(),
+  })),
   downloadFile: mocks.driveDownload,
   readFileRange: mocks.readFileRange,
 }));
@@ -86,6 +90,7 @@ beforeEach(() => {
   mocks.driveDownload.mockResolvedValue(
     new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" }),
   );
+  mocks.downloadRange.mockResolvedValue({ bytes: new Uint8Array([0]), satisfied: true });
   mocks.legacyDownload.mockResolvedValue(new Uint8Array([1, 2, 3]));
   mocks.karmRequest.mockImplementation(async (method: string) => {
     if (method === "board/media/upload") return { drive };
@@ -119,6 +124,58 @@ describe("recordings on a card", () => {
       expect.objectContaining({ transport: expect.any(Object) }),
     );
     expect(screen.getByText("Saved to Formstr Drive")).toBeTruthy();
+  });
+
+  it("re-registers a stopped service-worker session, then falls back to a blob if that fails", async () => {
+    const originalSW = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
+    const originalSecure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+    const originalLoad = HTMLMediaElement.prototype.load;
+    const load = vi.fn();
+    HTMLMediaElement.prototype.load = load;
+    const starts: string[] = [];
+    try {
+      Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+      const controller = {
+        postMessage(msg: { type: string; id?: string }, transfer: MessagePort[] = []) {
+          if (msg.type !== "media-start" || !msg.id) return;
+          starts.push(msg.id);
+          const port = transfer[0];
+          port.postMessage({ type: "media-ready" });
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      };
+      Object.defineProperty(navigator, "serviceWorker", {
+        value: { ready: Promise.resolve({}), controller },
+        configurable: true,
+      });
+      const { container } = render(
+        <CardMediaList projectId="p" cardId="c" commentId="m" media={[{ ...local, drive }]} />,
+      );
+      await waitFor(() =>
+        expect(container.querySelector("video")?.getAttribute("src")).toMatch(
+          /^\/__stream_media__\//,
+        ),
+      );
+      const video = container.querySelector("video")!;
+      expect(starts).toHaveLength(1);
+
+      // The idle worker dropped the session: the page registers it again.
+      fireEvent.error(video);
+      await waitFor(() => expect(starts).toHaveLength(2));
+      expect(starts[1]).toBe(starts[0]);
+      expect(load).toHaveBeenCalled();
+
+      // Still failing: fall back to decrypting the whole file.
+      fireEvent.error(video);
+      await waitFor(() => expect(video.getAttribute("src")).toMatch(/^blob:/));
+    } finally {
+      HTMLMediaElement.prototype.load = originalLoad;
+      if (originalSW) Object.defineProperty(navigator, "serviceWorker", originalSW);
+      else Reflect.deleteProperty(navigator, "serviceWorker");
+      if (originalSecure) Object.defineProperty(window, "isSecureContext", originalSecure);
+      else Reflect.deleteProperty(window, "isSecureContext");
+    }
   });
 
   it("offers to save a local recording to Drive instead of sending it over the relays", async () => {
@@ -165,9 +222,10 @@ describe("recordings on a card", () => {
     expect(await screen.findByText("Saved to Formstr Drive")).toBeTruthy();
   });
 
-  it("lets you add a custom Blossom server while uploading", async () => {
+  it("lets you add a custom Blossom server and rename the file while uploading", async () => {
     const custom = {
       ...drive,
+      name: "renamed.webm",
       server: "https://custom.example",
       servers: ["https://custom.example"],
     };
@@ -177,6 +235,9 @@ describe("recordings on a card", () => {
     });
     render(<CardMediaList projectId="p" cardId="c" commentId="m" media={[local]} />);
     fireEvent.click(await screen.findByRole("button", { name: "Save demo.mp4 to Formstr Drive" }));
+    fireEvent.change(screen.getByLabelText("Name in Drive"), {
+      target: { value: "renamed.webm" },
+    });
     fireEvent.mouseDown(screen.getByRole("combobox", { name: /blossom server/i }));
     fireEvent.click(await screen.findByText(/Add custom server/));
     fireEvent.change(screen.getByLabelText("Custom Blossom server"), {
@@ -188,7 +249,10 @@ describe("recordings on a card", () => {
     await waitFor(() =>
       expect(mocks.karmRequest).toHaveBeenCalledWith(
         "board/media/upload",
-        expect.objectContaining({ server: "https://custom.example" }),
+        expect.objectContaining({
+          server: "https://custom.example",
+          name: "renamed.webm",
+        }),
       ),
     );
   });

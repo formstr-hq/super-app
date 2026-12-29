@@ -54,7 +54,70 @@ export interface CardMedia {
   /** Relative to the project's folder, while the file is on the computer. */
   path?: string;
   size?: number;
+  /** Local file mtime (ms), so a re-recorded file isn't mistaken for its old Drive copy. */
+  modifiedAt?: number;
   drive?: DriveFileRef;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/i;
+const URL_RE = /^https?:\/\/\S+$/i;
+
+/** Validate a Drive reference from another board member before using it. */
+export function cleanDriveRef(value: unknown): DriveFileRef | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const v = value as Record<string, unknown>;
+  const hash = typeof v.hash === "string" && HEX64.test(v.hash) ? v.hash.toLowerCase() : undefined;
+  const blobHash =
+    typeof v.blobHash === "string" && HEX64.test(v.blobHash) ? v.blobHash.toLowerCase() : undefined;
+  const encryptionKey = typeof v.encryptionKey === "string" ? v.encryptionKey.toLowerCase() : "";
+  const server = typeof v.server === "string" ? v.server.trim() : "";
+  const name = typeof v.name === "string" ? v.name.trim().slice(0, 200) : "";
+  if ((!hash && !blobHash) || !HEX64.test(encryptionKey) || !name) return undefined;
+  if (!URL_RE.test(server) || server.length > 500) return undefined;
+  const size = typeof v.size === "number" && Number.isFinite(v.size) && v.size >= 0 ? v.size : 0;
+  const uploadedAt =
+    typeof v.uploadedAt === "number" && Number.isFinite(v.uploadedAt) ? v.uploadedAt : Date.now();
+  const type =
+    typeof v.type === "string" && v.type.trim()
+      ? v.type.trim().slice(0, 120)
+      : "application/octet-stream";
+  const folder =
+    typeof v.folder === "string" && v.folder.startsWith("/") ? v.folder.slice(0, 500) : "/";
+  const unencryptedFileHash =
+    typeof v.unencryptedFileHash === "string" && HEX64.test(v.unencryptedFileHash)
+      ? v.unencryptedFileHash.toLowerCase()
+      : undefined;
+  const previewHash =
+    typeof v.previewHash === "string" && HEX64.test(v.previewHash)
+      ? v.previewHash.toLowerCase()
+      : undefined;
+  const chunkSize =
+    typeof v.chunkSize === "number" && Number.isInteger(v.chunkSize) && v.chunkSize > 0
+      ? v.chunkSize
+      : undefined;
+  const servers = Array.isArray(v.servers)
+    ? v.servers.filter((s): s is string => typeof s === "string" && URL_RE.test(s))
+    : undefined;
+  const id = typeof v.id === "string" && /^[\w-]{1,100}$/.test(v.id) ? v.id : undefined;
+  const algorithm =
+    typeof v.encryptionAlgorithm === "string" ? v.encryptionAlgorithm.slice(0, 40) : undefined;
+  return {
+    ...(id ? { id } : {}),
+    name,
+    ...(hash ? { hash } : {}),
+    size,
+    type,
+    folder,
+    uploadedAt,
+    server,
+    ...(servers?.length ? { servers } : {}),
+    encryptionKey,
+    ...(algorithm ? { encryptionAlgorithm: algorithm } : {}),
+    ...(blobHash ? { blobHash } : {}),
+    ...(chunkSize !== undefined ? { chunkSize } : {}),
+    ...(unencryptedFileHash ? { unencryptedFileHash } : {}),
+    ...(previewHash ? { previewHash } : {}),
+  };
 }
 
 export interface CardComment {

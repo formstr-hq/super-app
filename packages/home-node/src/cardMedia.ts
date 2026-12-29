@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 
-import type { Card, CardComment, CardMedia } from "./boards.js";
+import type { Card, CardComment, CardMedia, CardRecording } from "./boards.js";
 
 const MIME: Record<string, { kind: CardMedia["kind"]; mime: string }> = {
   ".mp4": { kind: "video", mime: "video/mp4" },
@@ -89,7 +89,7 @@ export function extractMediaPaths(text: string): string[] {
 function localMedia(
   folder: string,
   path: string,
-): { real: string; size: number; info: (typeof MIME)[string] } | null {
+): { real: string; size: number; modifiedAt: number; info: (typeof MIME)[string] } | null {
   let wanted = path;
   if (wanted === "~" || wanted.startsWith("~/")) wanted = resolve(homedir(), `.${wanted.slice(1)}`);
   let root: string;
@@ -108,16 +108,18 @@ function localMedia(
   }
   if (!inside(root, real)) return null;
   let size: number;
+  let modifiedAt: number;
   try {
     const stat = statSync(real);
     if (!stat.isFile()) return null;
     size = stat.size;
+    modifiedAt = stat.mtimeMs;
   } catch {
     return null;
   }
   const info = MIME[extname(real).toLowerCase()];
   if (!info) return null;
-  return { real, size, info };
+  return { real, size, modifiedAt, info };
 }
 
 /** The media files a comment names that are really in the project's folder. */
@@ -136,32 +138,55 @@ export function mediaFromText(text: string, folder: string): CardMedia[] {
       mime: found.info.mime,
       path,
       size: found.size,
+      modifiedAt: found.modifiedAt,
     });
   }
   return out;
 }
 
+const sameFile = (saved: CardMedia, local: CardMedia): boolean => {
+  if (saved.modifiedAt !== undefined && local.modifiedAt !== undefined)
+    return (
+      saved.modifiedAt === local.modifiedAt &&
+      (saved.size === undefined || local.size === undefined || saved.size === local.size)
+    );
+  return saved.size === undefined || local.size === undefined || saved.size === local.size;
+};
+
 /** A comment with its local media found, plus Drive copies saved on it. */
-export function withCommentMedia(comment: CardComment, folder: string | undefined): CardComment {
+export function withCommentMedia(
+  comment: CardComment,
+  folder: string | undefined,
+  recordings: CardRecording[] = [],
+): CardComment {
   const local = folder ? mediaFromText(comment.text, folder) : [];
-  const saved = comment.media ?? [];
+  const saved = recordings.filter((r) => r.commentId === comment.id);
   if (!local.length && !saved.length) return comment;
+  const used = new Set<CardRecording>();
   const merged: CardMedia[] = local.map((m) => {
-    const match = saved.find((s) => (!!s.path && s.path === m.path) || s.name === m.name);
-    return match?.drive ? { ...m, drive: match.drive } : m;
+    // Match by the file's path, never just its name (a comment can name two clip.webm files).
+    const match = saved.find((s) => s.path !== undefined && s.path === m.path && sameFile(s, m));
+    if (match) {
+      used.add(match);
+      return { ...m, drive: match.drive };
+    }
+    return m;
   });
   for (const s of saved) {
-    if (s.drive && !merged.some((m) => m.drive?.hash === s.drive?.hash || m.name === s.name))
-      merged.push(s);
+    if (used.has(s)) continue;
+    // Still on disk at the same path but changed: it needs a fresh Save to Drive.
+    if (s.path && local.some((m) => m.path === s.path)) continue;
+    const { commentId: _commentId, ...media } = s;
+    merged.push(media);
   }
   return { ...comment, media: merged };
 }
 
 export function withCardMedia(card: Card, folder: string | undefined): Card {
-  if (!folder) return card;
   let changed = false;
+  const recordings = card.recordings ?? [];
   const comments = card.comments.map((c) => {
-    const next = withCommentMedia(c, folder);
+    const next = withCommentMedia(c, folder, recordings);
     if (next !== c) changed = true;
     return next;
   });
@@ -169,14 +194,20 @@ export function withCardMedia(card: Card, folder: string | undefined): Card {
 }
 
 export function withBoardMedia(cards: Card[], folder: string | undefined): Card[] {
-  return folder ? cards.map((c) => withCardMedia(c, folder)) : cards;
+  return cards.map((c) => withCardMedia(c, folder));
 }
 
 /** A recording from the project's folder, read for uploading to Formstr Drive. */
 export async function readLocalMedia(
   folder: string | undefined,
   path: unknown,
-): Promise<{ bytes: Uint8Array; name: string; mime: string; size: number }> {
+): Promise<{
+  bytes: Uint8Array;
+  name: string;
+  mime: string;
+  size: number;
+  modifiedAt: number;
+}> {
   if (!folder) throw new Error("This project has no folder.");
   if (typeof path !== "string" || !path.trim()) throw new Error("Which recording?");
   const found = localMedia(folder, path);
@@ -184,5 +215,11 @@ export async function readLocalMedia(
   if (found.size > MAX_MEDIA_BYTES)
     throw new Error("That recording is too big to upload from here (100 MB at most).");
   const bytes = new Uint8Array(await readFile(found.real));
-  return { bytes, name: basename(found.real), mime: found.info.mime, size: found.size };
+  return {
+    bytes,
+    name: basename(found.real),
+    mime: found.info.mime,
+    size: found.size,
+    modifiedAt: found.modifiedAt,
+  };
 }

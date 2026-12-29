@@ -153,17 +153,23 @@ export class CardWork {
         if (!peer || !grant)
           throw new Error("Open Karm on a connected device to save this recording.");
         if (!commentId) throw new Error("Which comment?");
-        if (!this.boards.card(id, cardId).comments.some((c) => c.id === commentId))
+        const card = this.boards.card(id, cardId);
+        if (!card.comments.some((c) => c.id === commentId))
           throw new Error("That comment no longer exists.");
         const upload = this.talk.uploadMedia;
         if (!upload) throw new Error("This computer can't use Formstr Drive. Update it there.");
         const file = await readLocalMedia(project.folder, params.path);
+        const asked = typeof params.name === "string" ? params.name.trim() : "";
+        const name = asked || file.name;
+        if (name.length > 200 || /[\\/]/.test(name))
+          throw new Error("That file name isn't allowed. Use a short name without slashes.");
         return {
           drive: await upload(peer, grant, {
             bytes: file.bytes,
-            name: file.name,
+            name,
             type: file.mime,
-            folder: "/",
+            // One folder per card so two recordings with the same name don't collide.
+            folder: `/Karm/${id}/${card.id}`,
             ...(server.trim() ? { server: server.trim() } : {}),
           }),
         };

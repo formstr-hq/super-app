@@ -102,6 +102,38 @@ describe("streaming a Drive recording", () => {
     expect(ended).toBe(true);
   });
 
+  it("retries a failed range probe on the next open, instead of disabling streaming", async () => {
+    Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
+    const controller = {
+      postMessage(msg: { type: string }, transfer: MessagePort[] = []) {
+        if (msg.type !== "media-start") return;
+        const port = transfer[0];
+        port.postMessage({ type: "media-ready" });
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: { ready: Promise.resolve({}), controller },
+      configurable: true,
+    });
+    mocks.downloadRange
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ bytes: new Uint8Array([0]), satisfied: true });
+    mocks.downloadFile.mockResolvedValue(new Blob([new Uint8Array([1])]));
+    const originalCreate = URL.createObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:fallback");
+    try {
+      const first = await openDriveMedia(drive, "video");
+      expect(first.url).toBe("blob:fallback");
+      const second = await openDriveMedia(drive, "video");
+      expect(second.url).toMatch(/^\/__stream_media__\//);
+      second.release();
+    } finally {
+      URL.createObjectURL = originalCreate;
+    }
+  });
+
   it("falls back to decrypting the whole file when Range isn't supported", async () => {
     Object.defineProperty(window, "isSecureContext", { value: true, configurable: true });
     Object.defineProperty(navigator, "serviceWorker", {

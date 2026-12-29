@@ -54,8 +54,16 @@ export interface CardMedia {
   /** Relative to the project's folder, while the file is on this computer. */
   path?: string;
   size?: number;
+  /** Local file mtime (ms), so a re-recorded file isn't mistaken for its old Drive copy. */
+  modifiedAt?: number;
   /** Set once the recording has been uploaded to Formstr Drive. */
   drive?: DriveFileRef;
+}
+
+/** A Drive copy saved for one comment on a card; shared with the board (key included). */
+export interface CardRecording extends CardMedia {
+  commentId: string;
+  drive: DriveFileRef;
 }
 
 export interface CardComment {
@@ -71,7 +79,7 @@ export interface CardComment {
   review?: string;
   /** A review comment that the agent doing the work has been given. */
   sent?: boolean;
-  /** Media named in the comment, with Drive copies saved here. */
+  /** Media named in the comment, derived for display (local files + saved Drive copies). */
   media?: CardMedia[];
 }
 
@@ -116,6 +124,8 @@ export interface Card {
   reviewedIn?: string[];
   links: CardLink[];
   comments: CardComment[];
+  /** Drive copies of recordings on this card's comments; synced with shared boards. */
+  recordings?: CardRecording[];
   createdAt: string;
   updatedAt: string;
 }
@@ -158,7 +168,7 @@ function text(value: unknown, field: keyof typeof MAX): string {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/i;
-const cleanDrive = (value: unknown): DriveFileRef | undefined => {
+export const cleanDriveRef = (value: unknown): DriveFileRef | undefined => {
   if (!value || typeof value !== "object") return undefined;
   const v = value as Record<string, unknown>;
   const hash = typeof v.hash === "string" && HEX64.test(v.hash) ? v.hash.toLowerCase() : undefined;
@@ -217,7 +227,7 @@ const cleanDrive = (value: unknown): DriveFileRef | undefined => {
   };
 };
 
-const cleanMedia = (value: unknown): CardMedia => {
+export const cleanMedia = (value: unknown): CardMedia => {
   if (!value || typeof value !== "object") throw new Error("Which recording?");
   const v = value as Record<string, unknown>;
   const name = typeof v.name === "string" ? v.name.trim().slice(0, MAX.title) : "";
@@ -235,13 +245,18 @@ const cleanMedia = (value: unknown): CardMedia => {
     typeof v.path === "string" && v.path.trim() ? v.path.trim().slice(0, MAX.target) : undefined;
   const size =
     typeof v.size === "number" && Number.isFinite(v.size) && v.size >= 0 ? v.size : undefined;
-  const drive = cleanDrive(v.drive);
+  const modifiedAt =
+    typeof v.modifiedAt === "number" && Number.isFinite(v.modifiedAt) && v.modifiedAt >= 0
+      ? v.modifiedAt
+      : undefined;
+  const drive = cleanDriveRef(v.drive);
   return {
     name,
     kind,
     mime,
     ...(path ? { path } : {}),
     ...(size !== undefined ? { size } : {}),
+    ...(modifiedAt !== undefined ? { modifiedAt } : {}),
     ...(drive ? { drive } : {}),
   };
 };
@@ -394,21 +409,20 @@ export class BoardStore {
     const card = this.card(projectId, cardId);
     const comment = card.comments.find((c) => c.id === commentId);
     if (!comment) throw new Error("That comment no longer exists.");
+    if (typeof commentId !== "string") throw new Error("Which comment?");
     const media = cleanMedia(raw);
     if (!media.drive) throw new Error("That recording wasn't saved to Formstr Drive.");
-    const existing = comment.media ?? [];
-    const same = (m: CardMedia) =>
-      (!!media.path && m.path === media.path) || (m.name === media.name && !media.path);
+    const recording: CardRecording = { ...media, commentId, drive: media.drive };
+    const existing = card.recordings ?? [];
+    const same = (r: CardRecording) =>
+      r.commentId === commentId &&
+      (media.path ? r.path === media.path : r.name === media.name && !r.path);
     const at = existing.findIndex(same);
     const next =
       at >= 0
-        ? existing.map((m, i) =>
-            i === at ? { ...m, ...media, path: m.path ?? media.path, drive: media.drive } : m,
-          )
-        : [...existing, media].slice(-MAX_MEDIA);
-    return this.patch(projectId, cardId, {
-      comments: card.comments.map((c) => (c.id === commentId ? { ...c, media: next } : c)),
-    });
+        ? existing.map((r, i) => (i === at ? { ...r, ...recording, drive: recording.drive } : r))
+        : [...existing, recording].slice(-MAX_MEDIA);
+    return this.patch(projectId, cardId, { recordings: next });
   }
 
   link(projectId: string, cardId: unknown, link: Omit<CardLink, "id">): Card {

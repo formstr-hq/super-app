@@ -36,8 +36,7 @@ const rangeSupport = new Map<string, boolean>();
 /** Whether a Blossom server honors Range requests (206 rather than 200). */
 async function probeRangeSupport(drive: DriveFileRef): Promise<boolean> {
   const server = drive.servers?.[0] ?? drive.server;
-  const cached = rangeSupport.get(server);
-  if (cached !== undefined) return cached;
+  if (rangeSupport.get(server) === true) return true;
   try {
     if (!drive.blobHash || !transport.downloadRange) throw new Error("No range support");
     const { satisfied } = await transport.downloadRange({
@@ -46,10 +45,10 @@ async function probeRangeSupport(drive: DriveFileRef): Promise<boolean> {
       start: 0,
       end: 0,
     });
-    rangeSupport.set(server, satisfied);
+    // A transient failure mustn't disable streaming for this server until restart.
+    if (satisfied) rangeSupport.set(server, true);
     return satisfied;
   } catch {
-    rangeSupport.set(server, false);
     return false;
   }
 }
@@ -100,6 +99,8 @@ async function waitForServiceWorkerController(): Promise<ServiceWorker> {
 export interface MediaPlayback {
   /** Feed straight into a <video>/<audio> src. */
   url: string;
+  /** The service-worker session id, when this is a streamed URL. */
+  streamId?: string;
   release(): void;
 }
 
@@ -108,9 +109,12 @@ async function readRange(drive: DriveFileRef, start: number, end: number): Promi
 }
 
 /** Stream a Drive recording with Range requests, decrypting only what is played. */
-export async function openMediaSession(drive: DriveFileRef): Promise<MediaPlayback> {
+export async function openMediaSession(
+  drive: DriveFileRef,
+  sessionId?: string,
+): Promise<MediaPlayback> {
   const controller = await waitForServiceWorkerController();
-  const id = crypto.randomUUID();
+  const id = sessionId ?? crypto.randomUUID();
   const channel = new MessageChannel();
   const port = channel.port1;
   let released = false;
@@ -202,7 +206,7 @@ export async function openMediaSession(drive: DriveFileRef): Promise<MediaPlayba
     );
   });
 
-  return { url: `/__stream_media__/${encodeURIComponent(id)}`, release };
+  return { url: `/__stream_media__/${encodeURIComponent(id)}`, streamId: id, release };
 }
 
 const blobUrls = new Map<string, Promise<string>>();

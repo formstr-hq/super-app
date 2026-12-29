@@ -33,6 +33,7 @@ export async function uploadCardMedia(
   commentId: string,
   media: CardMedia,
   server: string,
+  name?: string,
 ): Promise<DriveFileRef> {
   if (!media.path) throw new Error("This recording isn't on the computer any more.");
   const grant = crypto.randomUUID();
@@ -44,6 +45,7 @@ export async function uploadCardMedia(
       commentId,
       path: media.path,
       server,
+      ...(name?.trim() ? { name: name.trim() } : {}),
       grant,
     });
     if (!res?.drive) throw new Error("The computer didn't return the saved recording.");

@@ -679,7 +679,17 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
   large video never downloads the whole file. Browsers without a service worker fall back to decrypting the file
   into a blob URL. The recording also appears on drive.formstr.app in the Drive root folder.
 - **Blossom server choice** uses the Blossom picker (defaults, relay-discovered, custom server), remembered
-  across uploads.
+  across uploads. Files go in a per-card folder (`/Karm/<project>/<card>`), and the dialog lets you rename the
+  file in Drive if the name is already taken.
+- **Works with the computer off and for everyone on a shared board.** Drive copies live on
+  `card.recordings` (not on the comment) and travel as `karm-media` card tags with the file's key, path, kind,
+  mime and size. Both the app's shared-board reader (`sharedBoard.ts`) and other members' home nodes
+  (`sharedCards.ts`) read them back, so the player appears even without the computer. Local files match saved
+  copies by path and mtime/size, so same-named files and re-recorded files don't show the wrong copy, and a
+  Drive copy stays when its local file is deleted.
+- **Idle service workers recover.** If Chrome stops the idle media service worker, a player error re-registers
+  the same session id on the page and reloads it at the same time/play state, falling back to a whole-file blob
+  if streaming still fails. A failed Range probe isn't cached, so a transient failure retries on the next open.
 - **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
   are capped at 100 MB. Older home nodes still show the comment text as before.
 

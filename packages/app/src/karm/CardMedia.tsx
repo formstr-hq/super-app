@@ -19,7 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { useBlossomServers } from "./blossomServers";
 import type { CardMedia, DriveFileRef } from "./boards";
 import { openCardMedia, uploadCardMedia } from "./cardMedia";
-import type { MediaPlayback } from "./mediaStream";
+import { downloadDriveBlobUrl, openMediaSession, type MediaPlayback } from "./mediaStream";
 import { message, Problem } from "./projectParts";
 
 const ADD_CUSTOM = "__add_custom__";
@@ -147,14 +147,22 @@ function UploadMediaDialog({
 }) {
   const selectedServer = useBlossomServers((s) => s.selectedServer);
   const setSelectedServer = useBlossomServers((s) => s.setSelectedServer);
+  const [fileName, setFileName] = useState(media.name);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const upload = async () => {
-    if (!media.path) return;
+    if (!media.path || !fileName.trim()) return;
     setBusy(true);
     setProblem(null);
     try {
-      const drive = await uploadCardMedia(projectId, cardId, commentId, media, selectedServer);
+      const drive = await uploadCardMedia(
+        projectId,
+        cardId,
+        commentId,
+        media,
+        selectedServer,
+        fileName.trim(),
+      );
       onUploaded(drive);
       onClose();
     } catch (e) {
@@ -171,6 +179,15 @@ function UploadMediaDialog({
           It’s encrypted and uploaded straight from the computer to your Blossom server. Then it
           plays on all your devices, even when the computer is offline.
         </Typography>
+        <TextField
+          label="Name in Drive"
+          size="small"
+          value={fileName}
+          disabled={busy}
+          onChange={(e) => setFileName(e.target.value)}
+          helperText="Change it if this card already has a recording with this name."
+          slotProps={{ htmlInput: { maxLength: 200 } }}
+        />
         <BlossomServerField value={selectedServer} onChange={setSelectedServer} disabled={busy} />
         <Problem text={problem} />
       </DialogContent>
@@ -181,7 +198,7 @@ function UploadMediaDialog({
         <Button
           variant="contained"
           onClick={() => void upload()}
-          disabled={busy || !media.path}
+          disabled={busy || !media.path || !fileName.trim()}
           startIcon={
             busy ? <CircularProgress size={14} color="inherit" /> : <CloudUpload size={16} />
           }
@@ -218,11 +235,17 @@ function CardMediaItem({
     : "";
   const latestDrive = useRef(drive);
   latestDrive.current = drive;
+  const playbackRef = useRef<MediaPlayback | null>(null);
+  const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const recoveringRef = useRef(false);
+  const retriesRef = useRef(0);
+  const pendingRestore = useRef<{ at: number; playing: boolean } | null>(null);
 
   useEffect(() => {
     let live = true;
-    let playback: MediaPlayback | null = null;
     setProblem(null);
+    retriesRef.current = 0;
+    pendingRestore.current = null;
     if (!latestDrive.current) {
       setUrl(null);
       setLoading(false);
@@ -242,7 +265,7 @@ function CardMediaItem({
           opened.release();
           return;
         }
-        playback = opened;
+        playbackRef.current = opened;
         setUrl(opened.url);
         setLoading(false);
       },
@@ -255,19 +278,78 @@ function CardMediaItem({
     );
     return () => {
       live = false;
-      playback?.release();
+      if (playbackRef.current) {
+        playbackRef.current.release();
+        playbackRef.current = null;
+      }
     };
   }, [driveKey, name, kind, mime, path, size]);
+
+  const onLoadedMetadata = (el: HTMLVideoElement | HTMLAudioElement) => {
+    retriesRef.current = 0;
+    const pending = pendingRestore.current;
+    if (!pending) return;
+    pendingRestore.current = null;
+    if (pending.at > 0 && Number.isFinite(pending.at)) {
+      try {
+        el.currentTime = pending.at;
+      } catch {
+        /* not seekable yet; leave at the start */
+      }
+    }
+    if (pending.playing) void el.play().catch(() => {});
+  };
+
+  const recoverStream = async () => {
+    const driveNow = latestDrive.current;
+    const current = playbackRef.current;
+    if (recoveringRef.current) return;
+    if (!driveNow || !current?.streamId) {
+      setProblem("Couldn't play this recording.");
+      return;
+    }
+    recoveringRef.current = true;
+    const el = mediaRef.current;
+    const at = el?.currentTime ?? 0;
+    const playing = !!el && !el.paused;
+    pendingRestore.current = { at, playing };
+    try {
+      current.release();
+      if (retriesRef.current < 1) {
+        retriesRef.current += 1;
+        // The service worker may have been stopped while the card was idle:
+        // register the same session again, then reload the same stream URL.
+        const reopened = await openMediaSession(driveNow, current.streamId);
+        playbackRef.current = reopened;
+        el?.load();
+      } else {
+        // Streaming still fails: fall back to decrypting the whole file once.
+        const blobUrl = await downloadDriveBlobUrl(driveNow);
+        playbackRef.current = { url: blobUrl, release: () => {} };
+        setUrl(blobUrl);
+      }
+    } catch (e) {
+      pendingRestore.current = null;
+      setProblem(message(e));
+    } finally {
+      recoveringRef.current = false;
+    }
+  };
 
   const player = url ? (
     kind === "video" ? (
       <Box
         component="video"
+        ref={(el: HTMLVideoElement | null) => {
+          mediaRef.current = el;
+        }}
         controls
         playsInline
         preload="metadata"
         src={url}
         aria-label={name}
+        onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget)}
+        onError={() => void recoverStream()}
         sx={{
           width: "100%",
           maxHeight: 360,
@@ -284,7 +366,18 @@ function CardMediaItem({
         sx={{ maxWidth: "100%", maxHeight: 360, borderRadius: 1, display: "block" }}
       />
     ) : (
-      <Box component="audio" controls src={url} aria-label={name} sx={{ width: "100%" }} />
+      <Box
+        component="audio"
+        ref={(el: HTMLAudioElement | null) => {
+          mediaRef.current = el;
+        }}
+        controls
+        src={url}
+        aria-label={name}
+        onLoadedMetadata={(e) => onLoadedMetadata(e.currentTarget)}
+        onError={() => void recoverStream()}
+        sx={{ width: "100%" }}
+      />
     )
   ) : null;
 
@@ -362,7 +455,7 @@ export function CardMediaList({
     <>
       {media.map((m, i) => (
         <CardMediaItem
-          key={`${m.path ?? m.drive?.hash ?? m.name}-${i}`}
+          key={`${m.path ?? m.drive?.blobHash ?? m.drive?.hash ?? m.name}-${i}`}
           projectId={projectId}
           cardId={cardId}
           commentId={commentId}

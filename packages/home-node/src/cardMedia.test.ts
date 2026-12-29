@@ -5,20 +5,14 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { Card, CardComment, DriveFileRef } from "./boards";
-import {
-  extractMediaPaths,
-  mediaFromText,
-  readLocalMedia,
-  withBoardMedia,
-  withCommentMedia,
-} from "./cardMedia";
+import { extractMediaPaths, mediaFromText, readLocalMedia, withCardMedia } from "./cardMedia";
 
 const scratch = () => mkdtempSync(join(tmpdir(), "karm-media-"));
 
 const drive: DriveFileRef = {
   id: "d1",
   name: "demo.mp4",
-  size: 12,
+  size: 6,
   type: "video/mp4",
   folder: "/",
   uploadedAt: 1,
@@ -75,6 +69,7 @@ describe("recordings named in comments", () => {
         mime: "video/mp4",
         path: ".karm/demo.mp4",
         size: 6,
+        modifiedAt: expect.any(Number),
       },
     ]);
   });
@@ -83,42 +78,80 @@ describe("recordings named in comments", () => {
     const dir = scratch();
     mkdirSync(join(dir, ".karm"));
     writeFileSync(join(dir, ".karm", "demo.mp4"), "123456");
+    const local = mediaFromText("Video: .karm/demo.mp4", dir)[0];
     const comment: CardComment = {
       id: "c",
       by: "agent",
       name: "Claude (review)",
       text: "Video: .karm/demo.mp4",
       at: "",
-      media: [
-        { name: "demo.mp4", kind: "video", mime: "video/mp4", path: ".karm/demo.mp4", drive },
-      ],
     };
-    expect(withCommentMedia(comment, dir).media).toEqual([
-      expect.objectContaining({ name: "demo.mp4", path: ".karm/demo.mp4", drive }),
-    ]);
-
     const card: Card = {
       id: "card",
       title: "Card",
       description: "",
       column: "review",
       links: [],
-      comments: [
-        {
-          id: "c1",
-          by: "agent",
-          name: "Claude",
-          text: "No local file now",
-          at: "",
-          media: [{ name: "clip.mp4", kind: "video", mime: "video/mp4", drive }],
-        },
+      comments: [comment],
+      recordings: [
+        { commentId: "c", ...local, drive },
+        { commentId: "c1", name: "clip.mp4", kind: "video", mime: "video/mp4", drive },
       ],
       createdAt: "",
       updatedAt: "",
     };
-    expect(withBoardMedia([card], dir)[0].comments[0].media).toEqual([
-      { name: "clip.mp4", kind: "video", mime: "video/mp4", drive },
+    expect(withCardMedia(card, dir).comments[0].media).toEqual([
+      expect.objectContaining({ name: "demo.mp4", path: ".karm/demo.mp4", drive }),
     ]);
+
+    // The local file is gone, while the comment still names another one there.
+    const deleted: Card = {
+      ...card,
+      comments: [{ ...comment, text: "Video: .karm/demo.mp4\nAlso: .karm/other.mp4" }],
+      recordings: [{ commentId: "c", ...local, drive }],
+    };
+    writeFileSync(join(dir, ".karm", "other.mp4"), "abc");
+    const shown = withCardMedia(deleted, dir).comments[0].media ?? [];
+    expect(shown.map((m) => m.name).sort()).toEqual(["demo.mp4", "other.mp4"]);
+    expect(shown.find((m) => m.name === "demo.mp4")?.drive).toEqual(drive);
+    expect(shown.find((m) => m.name === "other.mp4")?.drive).toBeUndefined();
+  });
+
+  it("matches saved copies by path, not just name, and notices re-recorded files", () => {
+    const dir = scratch();
+    mkdirSync(join(dir, ".karm/a"), { recursive: true });
+    mkdirSync(join(dir, ".karm/b"), { recursive: true });
+    writeFileSync(join(dir, ".karm/a/clip.webm"), "aaa");
+    writeFileSync(join(dir, ".karm/b/clip.webm"), "bbb");
+    const local = mediaFromText("Video: .karm/a/clip.webm and .karm/b/clip.webm", dir);
+    const comment: CardComment = {
+      id: "c",
+      by: "agent",
+      name: "Claude",
+      text: "Video: .karm/a/clip.webm and .karm/b/clip.webm",
+      at: "",
+    };
+    const card: Card = {
+      id: "card",
+      title: "Card",
+      description: "",
+      column: "review",
+      links: [],
+      comments: [comment],
+      recordings: [
+        { commentId: "c", ...local.find((m) => m.path === ".karm/a/clip.webm")!, drive },
+      ],
+      createdAt: "",
+      updatedAt: "",
+    };
+    const shown = withCardMedia(card, dir).comments[0].media ?? [];
+    expect(shown.find((m) => m.path === ".karm/a/clip.webm")?.drive).toEqual(drive);
+    expect(shown.find((m) => m.path === ".karm/b/clip.webm")?.drive).toBeUndefined();
+
+    // Re-recording the same path invalidates the old Drive copy until saved again.
+    writeFileSync(join(dir, ".karm/a/clip.webm"), "changed!");
+    const again = withCardMedia(card, dir).comments[0].media ?? [];
+    expect(again.find((m) => m.path === ".karm/a/clip.webm")?.drive).toBeUndefined();
   });
 
   it("reads a local recording for Drive upload, and refuses paths outside", async () => {
