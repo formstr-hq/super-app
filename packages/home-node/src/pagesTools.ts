@@ -34,18 +34,25 @@ export interface StdioServer {
   env: Array<{ name: string; value: string }>;
 }
 
-/** The Pages tools for one conversation. Makes the agents' key the first time. */
-export function pagesServer(keyFile: string): StdioServer {
-  ensureAgentKey(keyFile);
+/** How to start this same program as something else than the home node. */
+export function selfCommand(...args: string[]): { command: string; args: string[] } {
   // Compiled, the program is all there is; otherwise Node needs the script too.
   const script = process.argv[1] ?? "";
   const compiled = /\$bunfs|~BUN/.test(script);
   return {
-    name: PAGES_MCP_NAME,
     command: process.execPath,
+    args: [...(compiled ? [] : [...process.execArgv, script]), ...args],
+  };
+}
+
+/** The Pages tools for one conversation. Makes the agents' key the first time. */
+export function pagesServer(keyFile: string): StdioServer {
+  ensureAgentKey(keyFile);
+  return {
+    name: PAGES_MCP_NAME,
     // The key's file, not the key: Claude Code puts all this on a command line,
     // which other people on this computer can see.
-    args: [...(compiled ? [] : [...process.execArgv, script]), PAGES_COMMAND, keyFile],
+    ...selfCommand(PAGES_COMMAND, keyFile),
     // The included Claude Code runs with BUN_BE_BUN=1 and passes it on; with it,
     // this program would be plain Bun.
     env: [{ name: "BUN_BE_BUN", value: "0" }],

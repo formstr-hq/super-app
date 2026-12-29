@@ -2,7 +2,7 @@
  * Routes that should render edge-to-edge, filling the main content area instead
  * of sitting inside the centered `maxWidth` container.
  */
-const FULL_BLEED_PREFIXES = ["/agent", "/projects", "/scheduled"];
+const FULL_BLEED_PREFIXES = ["/agent", "/projects", "/scheduled", "/connections"];
 
 export function isFullBleedRoute(pathname: string): boolean {
   return FULL_BLEED_PREFIXES.some(

@@ -83,6 +83,13 @@ export function CommandPalette({
       action: () => run(() => navigate("/scheduled")),
     },
     {
+      id: "nav-connections",
+      group: "Navigate",
+      label: "Connections",
+      icon: Sparkles,
+      action: () => run(() => navigate("/connections")),
+    },
+    {
       id: "nav-devices",
       group: "Navigate",
       label: "Devices",
