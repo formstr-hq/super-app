@@ -22,7 +22,9 @@ export const COLUMNS = [
 ] as const satisfies Column[];
 export type FixedColumn = (typeof COLUMNS)[number]["id"];
 
-export const MAX_COLUMNS = 24;
+/** Besides the four. */
+const MAX_OWN = 20;
+export const MAX_COLUMNS = COLUMNS.length + MAX_OWN;
 export const MAX_COLUMN_NAME = 40;
 const ID = /^[a-z0-9][\w-]{0,63}$/i;
 
@@ -34,6 +36,7 @@ export const isFixed = (id: string) => COLUMNS.some((c) => c.id === id);
 /** Columns as they were kept or shared, made usable: the four are always there, and in order. */
 export function readColumns(raw: Column[] | undefined): Column[] {
   const out = new Map<string, Column>();
+  let own = 0;
   for (const { id, name } of raw ?? []) {
     if (!ID.test(id) || out.has(id)) continue;
     const called = name
@@ -41,7 +44,7 @@ export function readColumns(raw: Column[] | undefined): Column[] {
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, MAX_COLUMN_NAME);
-    if (isFixed(id) || (called && out.size < MAX_COLUMNS)) out.set(id, { id, name: called });
+    if (isFixed(id) || (called && own++ < MAX_OWN)) out.set(id, { id, name: called });
   }
   const all = [...out.values()];
   COLUMNS.forEach((c, i) => {
@@ -65,7 +68,7 @@ export const isFinished = (columns: Column[], id: string): boolean =>
   columns.findIndex((c) => c.id === id) >= columns.findIndex((c) => c.id === "done");
 
 export const columnName = (columns: Column[], id: string): string | undefined =>
-  columns.find((c) => c.id === id)?.name;
+  find(columns, id)?.name;
 
 /** "todo" is "To do". */
 const plain = (name: string) => name.toLowerCase().replace(/\s/g, "");
@@ -73,20 +76,58 @@ const plain = (name: string) => name.toLowerCase().replace(/\s/g, "");
 /** What's wrong with these columns, if anything. */
 export function columnsProblem(columns: Column[]): string | null {
   if (columns.some((c) => !c.name.trim())) return "Give every column a name.";
+  if (columns.length > MAX_COLUMNS) return "That’s too many columns.";
   const twice = columns.find(
     (c, i) => columns.findIndex((x) => plain(x.name) === plain(c.name)) !== i,
   );
   return twice ? `There are two columns called ${twice.name.trim()}.` : null;
 }
 
+const find = (list: Column[], id: string) => list.find((c) => c.id === id);
+const has = (list: Column[], id: string) => !!find(list, id);
+
+/** `base` with some of the columns of `from` put where they are there, on the same side of Done. */
+function withPlaced(base: Column[], from: Column[], placed: (c: Column) => boolean): Column[] {
+  const out = [...base];
+  from.forEach((c, i) => {
+    if (!placed(c)) return;
+    const previous = from
+      .slice(0, i)
+      .reverse()
+      .find((x) => has(out, x.id));
+    const at = previous ? out.findIndex((x) => x.id === previous.id) + 1 : 0;
+    const done = out.findIndex((x) => x.id === "done");
+    out.splice(isFinished(from, c.id) ? Math.max(at, done + 1) : Math.min(at, done), 0, c);
+  });
+  return out;
+}
+
 /**
- * The person's changes to columns, put on a board that may have changed since
- * they opened it: a column someone else added meanwhile stays.
+ * What the person changed since they opened the columns (`before`, now
+ * `wanted`), put on the board as it is `now`. What others changed meanwhile
+ * stays, above all which side of Done a column is on.
  */
 export function withColumnChanges(now: Column[], before: Column[], wanted: Column[]): Column[] {
-  const has = (list: Column[], id: string) => list.some((c) => c.id === id);
-  const added = now.filter((c) => !has(before, c.id) && !has(wanted, c.id));
-  const next = wanted.filter((c) => has(now, c.id) || !has(before, c.id));
-  const done = next.findIndex((c) => c.id === "done");
-  return [...next.slice(0, done), ...added, ...next.slice(done)];
+  const order = (list: Column[]) =>
+    list.flatMap((c) => (has(before, c.id) && has(wanted, c.id) ? [c.id] : [])).join(" ");
+  const mine = (c: Column) => !has(before, c.id);
+  let next: Column[];
+  if (order(before) === order(wanted)) {
+    const kept = now.filter((c) => !has(before, c.id) || has(wanted, c.id));
+    next = withPlaced(kept, wanted, mine);
+  } else {
+    // Moved some: their order, but not back over Done what someone else moved over it.
+    const theirs = (c: Column) =>
+      !has(before, c.id) ||
+      (has(wanted, c.id) &&
+        isFinished(before, c.id) === isFinished(wanted, c.id) &&
+        isFinished(before, c.id) !== isFinished(now, c.id));
+    const kept = wanted.filter((c) => mine(c) || (has(now, c.id) && !theirs(find(now, c.id)!)));
+    next = withPlaced(kept, now, theirs);
+  }
+  return next.map(({ id }) => {
+    const name = (list: Column[]) => columnName(list, id);
+    const renamed = name(wanted) !== name(before);
+    return { id, name: (renamed && name(wanted)) || name(now) || name(wanted)! };
+  });
 }

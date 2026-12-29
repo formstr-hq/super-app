@@ -45,7 +45,13 @@ import {
 } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
 import { RelayCopies } from "./RelayCopies";
-import { boardOf, changeProjectColumns, peopleIn, sendingText } from "./sharing";
+import {
+  boardOf,
+  changeProjectColumns,
+  mayChangeProjectColumns,
+  peopleIn,
+  sendingText,
+} from "./sharing";
 import { CHECKING, StatusLine, upToDate } from "./SyncLine";
 
 /** What agents read first in this project: the file itself, editable here. */
@@ -281,6 +287,29 @@ export function ProjectFolderPrompt({
   );
 }
 
+/** On a shared project only its owner and admins may; until that's known, nobody. */
+function useMayChangeColumns(project: Project | undefined, showing: boolean): boolean {
+  const [may, setMay] = useState(false);
+  const shared = !!project?.shared;
+  const ask = showing && shared && !project?.shared?.removed;
+  useEffect(() => {
+    setMay(false);
+    if (!ask) return;
+    let current = true;
+    mayChangeProjectColumns(project!).then(
+      (yes) => current && setMay(yes),
+      () => {
+        /* it can't be changed now either */
+      },
+    );
+    return () => {
+      current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the project changes with every card
+  }, [ask, project?.id, project?.account?.pubkey]);
+  return !!project && (!shared || may);
+}
+
 /** One project: an overview, its board and its docs. */
 export function ProjectPage() {
   const { id } = useParams();
@@ -302,6 +331,7 @@ export function ProjectPage() {
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
   const board = useBoard(id ?? "");
+  const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
@@ -405,7 +435,7 @@ export function ProjectPage() {
           cards={cards}
           onMove={(cardId, column, index) => void board.move(cardId, column, index).catch(() => {})}
           onOpen={(cardId) => go({ tab: "board", card: cardId })}
-          onColumns={board.canHaveColumns && !project.shared?.removed ? setColumns : undefined}
+          onColumns={board.canHaveColumns && mayChange ? setColumns : undefined}
         />
       )}
       {view === "docs" &&

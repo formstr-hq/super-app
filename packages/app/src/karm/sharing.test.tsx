@@ -1,5 +1,5 @@
 import type * as KanbanTeam from "@formstr/kanban-team";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Event, Filter } from "nostr-tools";
 import { nip19 } from "nostr-tools";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -77,7 +77,7 @@ import type { Project } from "./projects";
 import { ProjectsPage } from "./ProjectsPage";
 import { fetchShared, sharedWrites } from "./sharedBoard";
 import { SharedProjectPage } from "./SharedProjectPage";
-import { changeColumns, teamRelays, teamSdk } from "./sharing";
+import { changeColumns, mayChangeProjectColumns, teamRelays, teamSdk } from "./sharing";
 
 let signedIn = "someone";
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
@@ -354,6 +354,50 @@ describe("signed in on a device that isn't connected to a computer", () => {
     expect(changed).not.toHaveBeenCalled();
   });
 
+  it("offers Columns on a connected computer only to who may change them", async () => {
+    const real = request.getMockImplementation()!;
+    request.mockImplementation((async (what: string, params: Record<string, unknown>) => {
+      if (what === "board/get") return { cards: [], columns: [] };
+      if (what === "share/info") return { admins: ["boss"], people: ["boss", "member"] };
+      return real(what, params);
+    }) as unknown as typeof agent.karmRequest);
+    const open = (pubkey: string) => {
+      const cards = { todo: 0, doing: 0, review: 0, done: 0 };
+      const shared = { coordinate: "c", waiting: false };
+      agent.useAgentStore.setState({
+        status: "ready",
+        connect: async () => {},
+        projects: [project({ account: { pubkey }, shared, cards })],
+      });
+      return render(
+        <MemoryRouter initialEntries={["/projects/p1?tab=board"]}>
+          <Routes>
+            <Route path="/projects/:id" element={<ProjectPage />} />
+          </Routes>
+        </MemoryRouter>,
+      );
+    };
+    const page = open("member");
+    await screen.findByText("Doing");
+    await waitFor(() => expect(request).toHaveBeenCalledWith("share/info", { projectId: "p1" }));
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: "Columns" })).toBeNull();
+    page.unmount();
+    open("boss");
+    expect(await screen.findByRole("button", { name: "Columns" })).toBeTruthy();
+  });
+
+  it("lets only the owner and admins change columns on a connected computer", async () => {
+    (await share()).unmount();
+    const me = await owner.getPublicKey();
+    const on = (account: string) =>
+      project({ account: { pubkey: account }, shared: { ...shared!, waiting: false } });
+    expect(await mayChangeProjectColumns(on(me))).toBe(true);
+    expect(await mayChangeProjectColumns(on(await friend.getPublicKey()))).toBe(false);
+    request.mockResolvedValueOnce({ admins: ["x"] } as never);
+    expect(await mayChangeProjectColumns(on(me))).toBe(false);
+  });
+
   it("adds a column, and keeps one somebody else added meanwhile", async () => {
     (await share()).unmount();
     const open = async () => (await teamSdk.openTeam(shared!.coordinate, shared!.key))!;
@@ -369,7 +413,9 @@ describe("signed in on a device that isn't connected to a computer", () => {
     fireEvent.change(screen.getByLabelText("Column name"), { target: { value: "Analysis" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByLabelText("Column name")).toBeNull());
-    expect(await names()).toEqual(["To do", "Doing", "Review", "Analysis", "Wontfix", "Done"]);
+    expect(await names()).toEqual(["To do", "Doing", "Review", "Analysis", "Done", "Wontfix"]);
+    const again = [...before, { id: "a2", name: "analysis" }];
+    await expect(changeColumns(await open(), again, before)).rejects.toThrow(/two columns called/);
     expect(await screen.findByText("Analysis")).toBeTruthy();
 
     as(friend);

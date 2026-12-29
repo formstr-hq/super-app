@@ -36,6 +36,10 @@ describe("columns", () => {
     expect(() => checkColumns([...ALL, { id: "x", name: "Todo" }])).toThrow(/two columns/);
     expect(() => checkColumns([...ALL, analysis])).toThrow(/look right/);
     expect(checkColumns(ALL)).toEqual(ALL);
+    const own = Array.from({ length: 21 }, (_, i) => ({ id: `c${i}`, name: `C${i}` }));
+    expect(() => checkColumns(own)).toThrow(/too many/);
+    expect(checkColumns(own.slice(1))).toHaveLength(24);
+    expect(readColumns(own)).toHaveLength(24);
   });
 });
 

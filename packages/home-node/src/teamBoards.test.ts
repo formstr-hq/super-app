@@ -221,6 +221,7 @@ describe("a shared project", () => {
     await shared(a, b);
     await ask(a, "refresh");
     expect((await ask(a, "info")).people).toEqual([a.pubkey, b.pubkey]);
+    expect((await ask(b, "info")).admins).toEqual([a.pubkey]);
 
     a.boards.setAssigned(a.id, card.id, b.pubkey, true);
     await until(() => titled(b, "Plan")?.assignees?.includes(b.pubkey));

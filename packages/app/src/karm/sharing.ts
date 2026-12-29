@@ -30,7 +30,14 @@ import { formatNpub } from "../lib/npub";
 import { profileName } from "../lib/profileCache";
 
 import { karmRequest } from "./agentStore";
-import { columnsOn, inOrder, readColumns, withColumnChanges, type Column } from "./columns";
+import {
+  columnsOn,
+  columnsProblem,
+  inOrder,
+  readColumns,
+  withColumnChanges,
+  type Column,
+} from "./columns";
 import { saveProject, type Project } from "./projects";
 
 export const signer = {
@@ -411,11 +418,27 @@ export async function changeColumns(
   const board = await teamSdk.refreshTeam(known);
   if (!mayChangeColumns(board, await signer.getPublicKey()))
     throw new Error("Only the owner or an admin of this project can change its columns.");
-  const columns = inOrder(withColumnChanges(columnsOn(board), before, wanted));
-  return teamSdk.changeTeam(board, { columns });
+  const columns = withColumnChanges(columnsOn(board), before, wanted);
+  // Two people can add the same one at once.
+  const wrong = columnsProblem(columns);
+  if (wrong)
+    throw new Error(
+      `${wrong} Someone else changed the columns meanwhile. Close this and open it again to see them.`,
+    );
+  return teamSdk.changeTeam(board, { columns: inOrder(columns) });
 }
 
-/** The same, for a project on the computer, which then takes them over. */
+/** May the project's account change the columns of its shared board? */
+export async function mayChangeProjectColumns(project: Project): Promise<boolean> {
+  const { admins } = await karmRequest<{ admins?: string[] }>("share/info", {
+    projectId: project.id,
+  });
+  // It has only just started.
+  if (!admins) return mayChangeColumns(await boardOf(project), project.account?.pubkey);
+  return !!project.account && admins.includes(project.account.pubkey);
+}
+
+/** The same as `changeColumns`, for a project on the computer, which then takes them over. */
 export async function changeProjectColumns(
   project: Project,
   wanted: Column[],

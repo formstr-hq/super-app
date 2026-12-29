@@ -166,6 +166,7 @@ export class TeamBoards {
           ...this.status(project.id),
           key: project.shared.key,
           people: this.people(project.id),
+          admins: this.admins(project.id),
         };
       case "_karm/share/refresh":
         this.run(project.id).relays.wake();
@@ -182,6 +183,12 @@ export class TeamBoards {
       default:
         throw new Error("This computer's Karm doesn't know how to do that. Update it there.");
     }
+  }
+
+  /** Who may change the board itself, its owner included. Not known until it's been opened. */
+  private admins(projectId: string): string[] | undefined {
+    const board = this.running.get(projectId)?.board;
+    return board && [board.pubkey, ...board.admins];
   }
 
   /** Who is on it, as last seen on the relays; undefined before they first answered. */

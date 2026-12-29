@@ -24,7 +24,8 @@ export const COLUMNS = [
 ] as const satisfies Column[];
 export type FixedColumn = (typeof COLUMNS)[number]["id"];
 
-const MAX_COLUMNS = 24;
+/** Besides the four. */
+const MAX_OWN = 20;
 const MAX_NAME = 40;
 const ID = /^[a-z0-9][\w-]{0,63}$/i;
 
@@ -33,11 +34,12 @@ const fixed = (id: unknown) => COLUMNS.find((c) => c.id === id);
 /** Columns someone sent, made usable: the four are always there, and in order. */
 export function readColumns(raw: unknown): Column[] {
   const out = new Map<string, Column>();
+  let own = 0;
   for (const c of Array.isArray(raw) ? (raw as Partial<Column>[]) : []) {
     const id = c?.id;
     if (typeof id !== "string" || !ID.test(id) || out.has(id)) continue;
     const name = fixed(id)?.name ?? cleanName(c.name)?.slice(0, MAX_NAME);
-    if (name && (fixed(id) || out.size < MAX_COLUMNS)) out.set(id, { id, name });
+    if (name && (fixed(id) || own++ < MAX_OWN)) out.set(id, { id, name });
   }
   const all = [...out.values()];
   COLUMNS.forEach((c, i) => {
@@ -53,11 +55,11 @@ export function readColumns(raw: unknown): Column[] {
 /** Columns the person wants. Says what's wrong with them instead of leaving some out. */
 export function checkColumns(raw: unknown): Column[] {
   if (!Array.isArray(raw)) throw new Error("Which columns?");
-  if (raw.length > MAX_COLUMNS) throw new Error("That's too many columns.");
   for (const c of raw as Partial<Column>[]) {
     if (typeof c?.name !== "string" || !c.name.trim()) throw new Error("Give every column a name.");
     if (c.name.trim().length > MAX_NAME) throw new Error("That column name is too long.");
   }
+  if (raw.filter((c) => !fixed(c.id)).length > MAX_OWN) throw new Error("That's too many columns.");
   const columns = readColumns(raw);
   if (columns.length < raw.length) throw new Error("Those columns don't look right.");
   // "todo" is "To do".

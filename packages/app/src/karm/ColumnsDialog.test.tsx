@@ -69,15 +69,47 @@ describe("columns of your own", () => {
     expect(ids(readColumns([todo, analysis, done, wontfix]))).toBe("todo a1 doing review done w1");
   });
 
-  it("puts changes on a board that changed meanwhile", () => {
-    const b = { id: "b", name: "B" };
-    // Someone added b and removed Analysis; this person renamed Wontfix.
-    const now = [todo, doing, review, b, done, wontfix];
-    const renamed = { ...wontfix, name: "No" };
-    const wanted = [todo, analysis, doing, review, done, renamed];
-    const next = withColumnChanges(now, ALL, wanted);
-    expect(ids(next)).toBe("todo doing review b done w1");
-    expect(next.at(-1)!.name).toBe("No");
+  describe("put on a board that someone else changed meanwhile", () => {
+    const four = [...COLUMNS];
+    const merge = (...a: Parameters<typeof withColumnChanges>) => ids(withColumnChanges(...a));
+
+    it("keep what the other one added, on its side of Done", () => {
+      expect(merge([...four, wontfix], four, [todo, analysis, doing, review, done])).toBe(
+        "todo a1 doing review done w1",
+      );
+      expect(merge([...four, wontfix], four, [...four, analysis])).toBe(
+        "todo doing review done a1 w1",
+      );
+      expect(merge([todo, analysis, doing, review, done], four, [...four, wontfix])).toBe(
+        "todo a1 doing review done w1",
+      );
+    });
+
+    it("don't undo what the other one renamed, moved or removed", () => {
+      const now = [todo, doing, review, done, { ...wontfix, name: "Dropped" }, analysis];
+      const added = [todo, { id: "b", name: "B" }, analysis, doing, review, done, wontfix];
+      const next = withColumnChanges(now, ALL, added);
+      expect(ids(next)).toBe("todo b doing review done w1 a1");
+      expect(next.find((c) => c.id === "w1")!.name).toBe("Dropped");
+      expect(merge([todo, doing, review, done, wontfix], ALL, ALL)).toBe(
+        "todo doing review done w1",
+      );
+    });
+
+    it("keep this person's renames, moves and removals", () => {
+      const b = { id: "b", name: "B" };
+      const wanted = [todo, doing, analysis, review, done, { ...wontfix, name: "No" }];
+      const next = withColumnChanges([...ALL, b], ALL, wanted);
+      expect(ids(next)).toBe("todo doing a1 review done w1 b");
+      expect(next.find((c) => c.id === "w1")!.name).toBe("No");
+      expect(merge([...ALL, b], ALL, [todo, doing, review, done, wontfix])).toBe(
+        "todo doing review done w1 b",
+      );
+      // Moved a1 here, while someone else moved w1 before Done.
+      expect(merge([todo, analysis, doing, review, wontfix, done], ALL, wanted)).toBe(
+        "todo doing a1 review w1 done",
+      );
+    });
   });
 
   it("shows them, and what's after Done as finished", () => {
