@@ -24,6 +24,8 @@ import { message, Problem } from "./projectParts";
 
 const ADD_CUSTOM = "__add_custom__";
 const RETRY_DELAY_MS = 500;
+/** Waits between whole-file fallback attempts: enough for a short network drop. */
+const DOWNLOAD_RETRY_DELAYS_MS = [500, 1000];
 
 const sourceLabel = (source: "default" | "relay" | "custom") =>
   source === "relay" ? " (from relay)" : source === "custom" ? " (custom)" : "";
@@ -242,6 +244,7 @@ function CardMediaItem({
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const { name, kind, mime, path, size, modifiedAt } = media;
   const driveKey = drive
     ? `${drive.blobHash ?? drive.hash ?? ""}:${drive.server}:${drive.encryptionKey}`
@@ -254,6 +257,9 @@ function CardMediaItem({
   const retriesRef = useRef(0);
   const failedAtRef = useRef<number | null>(null);
   const pendingRestore = useRef<{ at: number; playing: boolean } | null>(null);
+  /** Where to resume after "Try again" reopens the media from scratch. */
+  const resumeRef = useRef<{ at: number; playing: boolean } | null>(null);
+  const prevDriveKey = useRef(driveKey);
 
   useEffect(() => {
     let live = true;
@@ -261,6 +267,10 @@ function CardMediaItem({
     retriesRef.current = 0;
     failedAtRef.current = null;
     pendingRestore.current = null;
+    if (prevDriveKey.current !== driveKey) {
+      prevDriveKey.current = driveKey;
+      resumeRef.current = null;
+    }
     if (!latestDrive.current) {
       setUrl(null);
       setLoading(false);
@@ -298,12 +308,13 @@ function CardMediaItem({
         playbackRef.current = null;
       }
     };
-  }, [driveKey, name, kind, mime, path, size, modifiedAt]);
+  }, [driveKey, name, kind, mime, path, size, modifiedAt, reloadKey]);
 
   const onLoadedMetadata = (el: HTMLVideoElement | HTMLAudioElement) => {
-    const pending = pendingRestore.current;
+    const pending = pendingRestore.current ?? resumeRef.current;
     if (!pending) return;
     pendingRestore.current = null;
+    resumeRef.current = null;
     if (pending.at > 0 && Number.isFinite(pending.at)) {
       try {
         el.currentTime = pending.at;
@@ -335,6 +346,7 @@ function CardMediaItem({
     const playing = !!el && !el.paused;
     failedAtRef.current = at;
     pendingRestore.current = { at, playing };
+    resumeRef.current = { at, playing };
     try {
       current.release();
       if (retriesRef.current < 1) {
@@ -351,18 +363,46 @@ function CardMediaItem({
         playbackRef.current = reopened;
         el?.load();
       } else {
-        // Streaming still fails after the retry: fall back to decrypting the whole file once.
-        const blobUrl = await downloadDriveBlobUrl(driveNow);
-        if (playbackRef.current !== current) return;
-        playbackRef.current = { url: blobUrl, release: () => {} };
-        setUrl(blobUrl);
+        // Streaming still fails after the retry: fall back to decrypting the whole file,
+        // retrying briefly so a short network drop doesn't leave the player dead.
+        let lastError: unknown;
+        const waits = [0, ...DOWNLOAD_RETRY_DELAYS_MS];
+        for (const wait of waits) {
+          if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+          if (playbackRef.current !== current) return;
+          try {
+            const blobUrl = await downloadDriveBlobUrl(driveNow);
+            if (playbackRef.current !== current) return;
+            playbackRef.current = { url: blobUrl, release: () => {} };
+            setUrl(blobUrl);
+            return;
+          } catch (e) {
+            lastError = e;
+          }
+        }
+        throw lastError;
       }
     } catch (e) {
       pendingRestore.current = null;
+      playbackRef.current = null;
       setProblem(message(e));
     } finally {
       recoveringRef.current = false;
     }
+  };
+
+  const tryAgain = () => {
+    if (!resumeRef.current) {
+      const el = mediaRef.current;
+      resumeRef.current = {
+        at: failedAtRef.current ?? (el && Number.isFinite(el.currentTime) ? el.currentTime : 0),
+        playing: !!el && !el.paused,
+      };
+    }
+    setProblem(null);
+    setUrl(null);
+    setLoading(true);
+    setReloadKey((n) => n + 1);
   };
 
   const player = url ? (
@@ -421,7 +461,18 @@ function CardMediaItem({
           <Typography sx={{ fontSize: 13, color: "text.secondary" }}>Opening {name}…</Typography>
         </Box>
       )}
-      {problem && <Problem text={problem} />}
+      {problem && (
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Problem text={problem} />
+          </Box>
+          {drive && (
+            <Button size="small" variant="outlined" color="inherit" onClick={tryAgain}>
+              Try again
+            </Button>
+          )}
+        </Box>
+      )}
       {!url && !loading && !problem && !drive && (!path || away) && (
         <Typography sx={{ fontSize: 13, color: "text.secondary", py: 0.5 }}>
           {name} is on the computer. Connect to it to save it to Drive.

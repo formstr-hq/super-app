@@ -691,8 +691,9 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Idle service workers recover.** If Chrome stops the idle media service worker, a player error re-registers
   the same session id on the page after a short pause and reloads it at the same time/play state. The retry
   count resets only once playback has moved past the failed position, so a later failure falls back to a
-  whole-file blob instead of looping. A failed Range probe isn't cached, so a transient failure retries on the
-  next open.
+  whole-file blob (briefly retrying a short network drop) instead of looping; if that still fails, the player
+  shows **Try again** and resumes at the same position. A failed Range probe isn't cached, so a transient
+  failure retries on the next open.
 - **Safe paths.** Symlinks leading outside the project folder and files outside it are ignored/rejected; uploads
   are capped at 100 MB. Older home nodes still show the comment text as before.
 

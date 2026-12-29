@@ -167,10 +167,16 @@ describe("recordings on a card", () => {
       expect(load).toHaveBeenCalled();
 
       // Metadata loading again must not reset the retry count: a later failure
-      // falls back to the whole file instead of reloading forever.
+      // falls back to the whole file (briefly retrying a short network drop)
+      // instead of reloading forever.
+      mocks.driveDownload
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" }));
       fireEvent.loadedMetadata(video);
       fireEvent.error(video);
-      await waitFor(() => expect(video.getAttribute("src")).toMatch(/^blob:/));
+      await waitFor(() => expect(video.getAttribute("src")).toMatch(/^blob:/), {
+        timeout: 2000,
+      });
       expect(starts).toHaveLength(2);
     } finally {
       HTMLMediaElement.prototype.load = originalLoad;
@@ -179,6 +185,21 @@ describe("recordings on a card", () => {
       if (originalSecure) Object.defineProperty(window, "isSecureContext", originalSecure);
       else Reflect.deleteProperty(window, "isSecureContext");
     }
+  });
+
+  it("offers Try again when loading fails, and recovers when the server is back", async () => {
+    mocks.driveDownload
+      .mockRejectedValueOnce(new Error("Unable to download a valid encrypted file"))
+      .mockResolvedValueOnce(new Blob([new Uint8Array([1, 2, 3])], { type: "video/mp4" }));
+    const { container } = render(
+      <CardMediaList projectId="p" cardId="c" commentId="m" media={[{ ...local, drive }]} />,
+    );
+    expect(await screen.findByText("Unable to download a valid encrypted file")).toBeTruthy();
+    expect(container.querySelector("video")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(container.querySelector("video")).toBeTruthy());
+    expect(container.querySelector("video")?.getAttribute("src")).toMatch(/^blob:/);
+    expect(screen.queryByText("Unable to download a valid encrypted file")).toBeNull();
   });
 
   it("forgets an uploaded copy when the local recording changes while the card is open", async () => {
