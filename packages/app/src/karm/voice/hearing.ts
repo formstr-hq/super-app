@@ -126,6 +126,14 @@ const LONGEST = 18;
  */
 const EARLY = 0.9;
 const LATER = 1.6;
+/**
+ * Waiting for "Hey partner": two early looks, about when it's been said. Not more,
+ * as every look costs battery and this goes on all day; what follows is read at the pause.
+ */
+const NAME_EARLY = 0.6;
+const NAME_UNTIL = 1.2;
+/** `true`: someone may be interrupting. "name": only waiting for "Hey partner". */
+export type Eager = boolean | "name";
 /** Kept from before speech was noticed, so the first sound isn't cut off. */
 const BEFORE = 0.35;
 
@@ -151,15 +159,21 @@ export class TurnListener {
   private voiced = 0;
   private quiet = 0;
   private inTurn = false;
-  private early = EARLY;
+  private early: number;
 
   constructor(
     private readonly detector: Pick<SpeechDetector, "hears" | "reset">,
     private readonly transcriber: Pick<Transcriber, "write">,
     private readonly events: TurnEvents,
     private readonly times: TurnTimes = TIMES,
-    private readonly eager = false,
-  ) {}
+    private readonly eager: Eager = false,
+  ) {
+    this.early = this.firstLook();
+  }
+
+  private firstLook(): number {
+    return this.eager === "name" ? NAME_EARLY : EARLY;
+  }
 
   reset(): void {
     this.detector.reset();
@@ -168,7 +182,7 @@ export class TurnListener {
     this.words = [];
     this.speaking = this.inTurn = false;
     this.voiced = this.quiet = 0;
-    this.early = EARLY;
+    this.early = this.firstLook();
   }
 
   async hear(frame: Float32Array): Promise<void> {
@@ -199,6 +213,7 @@ export class TurnListener {
 
     if (this.eager && this.speaking && seconds(this.voiced) >= this.early) {
       this.early *= LATER;
+      if (this.eager === "name" && this.early > NAME_UNTIL) this.early = Infinity;
       const soFar = await this.transcriber.write(joined(this.piece));
       if (/[\p{L}\p{N}]/u.test(soFar)) this.events.onWords([...this.words, soFar].join(" "));
     }
@@ -216,7 +231,7 @@ export class TurnListener {
     const sound = joined(this.piece);
     this.piece = [];
     this.voiced = 0;
-    this.early = EARLY;
+    this.early = this.firstLook();
     if (!worthIt) return;
     const text = await this.transcriber.write(sound);
     if (!/[\p{L}\p{N}]/u.test(text)) return;

@@ -1,12 +1,12 @@
 /// <reference lib="webworker" />
 /** The speech models, off the main thread: listening and speaking never hold up the screen. */
 import { loadModels, type Models, type VoiceSize } from "./files";
-import { Framer, TurnListener } from "./hearing";
+import { type Eager, Framer, TurnListener } from "./hearing";
 
 export type ToWorker =
   | { type: "load"; size: VoiceSize; voice: string }
   /** Start listening to sound of this rate; answers carry `turn`. */
-  | { type: "listen"; turn: number; rate: number; eager: boolean }
+  | { type: "listen"; turn: number; rate: number; eager: Eager }
   | { type: "deaf" }
   | { type: "sound"; chunk: Float32Array }
   | { type: "say"; id: number; text: string }

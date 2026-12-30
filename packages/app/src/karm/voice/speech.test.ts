@@ -200,6 +200,40 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
     ]);
   }, 30_000);
 
+  it("hears its own name while it's still being said", async () => {
+    const { speaker, detector, transcriber } = models.nano;
+    const wokeAt = async (text: string) => {
+      const parts: Float32Array[] = [];
+      for await (const p of speaker.say(text)) parts.push(p);
+      let at = 0;
+      let woke: number | null = null;
+      const l = new TurnListener(
+        detector,
+        transcriber,
+        {
+          onSpeech() {},
+          onWords: (t) => void (saidToKarm(t) !== null && (woke ??= at)),
+          onTurn() {},
+        },
+        undefined,
+        "name",
+      );
+      l.reset();
+      const said = joined(parts);
+      const sound = joined([said, new Float32Array(VOICE_RATE * 2)]).map(
+        (v) => v + (Math.random() - 0.5) * 0.004,
+      );
+      for (const f of new Framer(VOICE_RATE).add(sound)) {
+        at += f.length / 16_000;
+        await l.hear(f);
+      }
+      return woke === null ? null : woke - said.length / VOICE_RATE;
+    };
+    // Before the sentence is over, instead of half a second after it.
+    expect(await wokeAt("Hey partner, run the tests.")).toBeLessThan(-0.5);
+    expect(await wokeAt("The party starts at nine, hey, pass me the part number.")).toBeNull();
+  }, 30_000);
+
   it("says words that aren't in the dictionary", async () => {
     const { out } = await heard("nano", "Kevin renamed the zorbinator file, version 2.14.");
     console.log(JSON.stringify(out));

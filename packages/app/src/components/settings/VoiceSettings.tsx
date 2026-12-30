@@ -1,13 +1,14 @@
 import { Box, MenuItem, Select, Switch } from "@mui/material";
 
+import { isPhoneApp } from "../../karm/platform";
 import { canTalk, useVoiceStore, VOICES } from "../../karm/voice/voiceStore";
 
 import { Row } from "./Row";
 
 /** Conversation mode on this device: offered or not, and with which voice. */
 export function VoiceSettings() {
-  const { enabled, voice, wakeWord, sounds, setEnabled, setVoice, setWakeWord, setSounds } =
-    useVoiceStore();
+  const { enabled, voice, wakeWord, sounds, always } = useVoiceStore();
+  const { setEnabled, setVoice, setWakeWord, setSounds, setAlways } = useVoiceStore();
   const works = canTalk();
   return (
     <>
@@ -51,6 +52,22 @@ export function VoiceSettings() {
             checked={wakeWord}
             onChange={(e) => setWakeWord(e.target.checked)}
             inputProps={{ "aria-label": "Wait for “Hey partner”" }}
+          />
+        </Row>
+      )}
+      {works && enabled && wakeWord && (
+        <Row
+          title="Always listen for “Hey partner”"
+          hint={
+            isPhoneApp()
+              ? "No tap needed, also with the screen off, until you close Karm. The microphone stays on, with a notification, and it uses more battery."
+              : "No tap needed while Karm is open. The microphone stays on. It talks to the conversation you had open last."
+          }
+        >
+          <Switch
+            checked={always}
+            onChange={(e) => setAlways(e.target.checked)}
+            inputProps={{ "aria-label": "Always listen for “Hey partner”" }}
           />
         </Row>
       )}

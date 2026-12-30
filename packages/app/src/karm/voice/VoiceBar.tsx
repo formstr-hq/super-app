@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { useAgentStore } from "../agentStore";
 import { isDesktopApp, isPhoneApp } from "../platform";
 
-import { canTalk, useVoiceStore, type VoicePhase } from "./voiceStore";
+import { canTalk, onStandby, useVoiceStore, type VoicePhase } from "./voiceStore";
 
 /** Starts conversation mode; nothing where it can't work or is turned off. */
 export function TalkButton({ disabled }: { disabled?: boolean }) {
@@ -32,12 +32,13 @@ const LOOK: Record<Exclude<VoicePhase, "off">, { icon: ReactNode; tap: string; c
   problem: { icon: <RotateCcw size={24} />, tap: "Try again", color: "#e5484d" },
 };
 
-/** Takes the place of the message box while you're talking. */
+/** Above the message box while you're talking. */
 export function VoiceBar() {
   const { phase, words, hearing, awake, kept, wakeWord, problem, tap, stop } = useVoiceStore();
+  const standby = useVoiceStore(onStandby);
   const asking = useAgentStore((s) => s.items.some((it) => it.kind === "permission" && !it.answer));
   const offline = useAgentStore((s) => s.status === "offline" || s.status === "connecting");
-  if (phase === "off") return null;
+  if (phase === "off" || standby) return null;
   const look = LOOK[phase];
   const inBrowser = !isDesktopApp() && !isPhoneApp();
   const label = {

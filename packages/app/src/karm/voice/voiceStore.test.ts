@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentStore, type AgentItem } from "../agentStore";
 
 import type { Engine, EngineEvents } from "./engine";
-import { engineFor, useVoiceStore } from "./voiceStore";
+import type { Eager } from "./hearing";
+import { engineFor, onStandby, useVoiceStore } from "./voiceStore";
 
 /** Says things at once when told to, and hears what the test says. */
 class PretendEngine implements Engine {
   listening = false;
   said: string[] = [];
-  eager = false;
+  eager: Eager = false;
   /** What's still to be said, if only the first `n` sentences were. */
   rest = "";
   unsaid() {
@@ -20,7 +21,7 @@ class PretendEngine implements Engine {
   closed = false;
   constructor(readonly events: EngineEvents) {}
   async start() {}
-  listen(eager = false) {
+  listen(eager: Eager = false) {
     this.listening = true;
     this.eager = eager;
     this.released = false;
@@ -213,6 +214,24 @@ describe("conversation mode", () => {
     expect(voice().phase).toBe("working");
   });
 
+  it("takes what you type too, and reads the reply aloud", async () => {
+    voice().type("Look at src/a.ts");
+    expect(send).toHaveBeenLastCalledWith("Look at src/a.ts", { voice: true });
+    expect(voice().phase).toBe("working");
+    writes("<spoken>A long story.</spoken>");
+    expect(engine.said).toEqual(["A long story."]);
+    voice().type("Shorter"); // stops the reading, like talking does
+    expect(voice().phase).toBe("working");
+    writes("<spoken>Short.</spoken>");
+    done();
+    await engine.finishSaying();
+    expect(voice().phase).toBe("listening");
+    voice().tap();
+    voice().type("And this");
+    expect(send).toHaveBeenLastCalledWith("And this");
+    expect(voice().phase).toBe("paused"); // the microphone stays off
+  });
+
   it("lets go of the microphone when it's quiet for long", async () => {
     vi.useFakeTimers();
     voice().stop();
@@ -396,6 +415,17 @@ describe("away from the screen", () => {
     expect(engine.said).toEqual([]);
     voice().setSounds(true);
     expect(engine.typing).toBe(true);
+  });
+
+  it("hears “Hey partner” at once, also over its own few words", async () => {
+    expect(engine.eager).toBe("name");
+    vi.advanceTimersByTime(21_000);
+    expect(engine.said).toEqual(["Just a moment."]);
+    engine.events.onSpeech();
+    engine.events.onWords("Someone else is talking here.");
+    expect(voice().phase).toBe("speaking");
+    engine.hear("Hey partner, and the docs too.");
+    expect(send).toHaveBeenCalledExactlyOnceWith("and the docs too.", { voice: true });
   });
 
   it("hears “Hey partner” while it works, and nothing else", () => {
@@ -585,5 +615,86 @@ describe("interrupting a reply by voice", () => {
     await engine.finishSaying();
     asks("npm test");
     expect(engine.listening).toBe(false);
+  });
+});
+
+describe("always listening", () => {
+  beforeEach(async () => {
+    voice().setAlways(false);
+    voice().stop();
+    voice().setWakeWord(true);
+    voice().setSounds(true);
+    voice().setAlways(true);
+    vi.useFakeTimers();
+    await voice().start(true);
+    return () => {
+      voice().setAlways(false);
+      voice().stop();
+      vi.useRealTimers();
+    };
+  });
+  const standby = () => onStandby(voice());
+
+  it("waits for its name without a sound, however long, and then you just talk", () => {
+    expect(standby()).toBe(true);
+    expect(engine.cues).toEqual([]);
+    vi.advanceTimersByTime(3 * 3600_000);
+    engine.hear("Shall we have lunch?");
+    expect(standby()).toBe(true);
+    expect(engine.listening).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    engine.hear("Hey partner, run the tests.");
+    expect(send).toHaveBeenCalledExactlyOnceWith("run the tests.", { voice: true });
+    expect(standby()).toBe(false);
+  });
+
+  it("goes back to waiting after a goodbye, End, or a minute of quiet", async () => {
+    const first = engine;
+    engine.hear("Hey partner, goodbye.");
+    await engine.finishSaying();
+    expect(standby()).toBe(true);
+    await voice().start(); // the button
+    expect(voice()).toMatchObject({ phase: "listening", awake: true });
+    voice().stop();
+    expect(standby()).toBe(true);
+    await voice().start();
+    vi.advanceTimersByTime(60_000);
+    expect(standby()).toBe(true);
+    expect(engine).toBe(first); // the models stay loaded
+    expect(engine.closed).toBe(false);
+  });
+
+  it("keeps quiet about what happens on the screen", async () => {
+    writes("<spoken>Typed, not spoken.</spoken>");
+    asks("npm test");
+    useAgentStore.setState({ status: "offline" });
+    vi.advanceTimersByTime(60_000);
+    useAgentStore.setState({ status: "ready", activeTabKey: "other" });
+    expect(engine.said).toEqual([]);
+    expect(standby()).toBe(true);
+  });
+
+  it("keeps the microphone off when told to, also when you go elsewhere", () => {
+    engine.hear("Hey partner, stop listening.");
+    expect(voice().phase).toBe("paused");
+    voice().leave();
+    useAgentStore.setState({ activeTabKey: "other" });
+    expect(voice().phase).toBe("paused");
+    expect(engine.released).toBe(true);
+  });
+
+  it("lets go of the microphone when it's turned off in the middle of a conversation", () => {
+    engine.hear("Hey partner, run the tests.");
+    voice().setAlways(false);
+    expect(voice().phase).toBe("working"); // from Settings, the conversation goes on
+    voice().stop();
+    expect(voice().phase).toBe("off");
+    expect(engine.closed).toBe(true);
+  });
+
+  it("lets go of the microphone when it's turned off", () => {
+    voice().setAlways(false);
+    expect(voice().phase).toBe("off");
+    expect(engine.closed).toBe(true);
   });
 });

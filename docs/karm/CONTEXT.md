@@ -760,14 +760,24 @@ app, so nobody downloads anything**, even if that means only English.
 - **Away from the screen** (`meanwhile.ts`, "Sounds while it works" in Settings): quiet typing, made in code, and a few words
   after 20 seconds, then ever less often; a sound when your message is sent and when it's your turn. The agent is asked for a
   sentence of real news during long work. Typing stops when the computer can't be reached, and after 10 seconds Karm says so.
+- **Always listening** (`AlwaysListening.tsx`, off by default, Settings → General): no tap first, on any page. Between conversations
+  it's on standby (`onStandby`): the models stay loaded, the message box is back, nothing on the screen is read out, and an ear in
+  the header shows it. "Hey partner" talks to the conversation that was open last. After "stop listening" it stays off until a tap.
+  In a browser it starts at the first click. Every device with it on answers, so two in one room both do.
+- **With the screen off** (Android): `KarmListeningService`, a microphone foreground service with "Turn off" in its notification. It can
+  only start while Karm is on the screen, and ends when Karm is swiped away. Tried on an emulator (Android 15), locked and in
+  forced Doze. Battery use on a real phone isn't measured yet. iPhone: not built.
+- **Quicker to its name**: while it only waits for "Hey partner", it also looks after 0.6 and 1 s of speech instead of only at the pause
+  (`Eager` in `hearing.ts`), and its own few words while working don't make it deaf to its name anymore.
+- **Typing while you talk**: the message box stays under the voice bar; the reply to what you type is read out too. Not while paused.
 - **Permission by voice**: the question is read out and only a plain yes counts (within 15 seconds, or after "Hey partner"), for once. What can't be read out faithfully
   (long commands, pipes and other signs) has to be answered on the screen.
 - **The microphone is let go** on pause, on End, when another conversation or page opens, and after 5 quiet minutes
-  (30 while it waits for "Hey partner").
+  (30 while it waits for "Hey partner"; never with always listening on).
 - **Linux**: WebKitGTK needs `enable-media-stream` (`lib.rs`) and GStreamer's plugins (in the AppImage, required by deb and rpm).
 - **Phones** use the smaller voice (`pico`), which is twice as fast. The screen is kept on while talking.
 - **Test**: `speech.test.ts` has the real models say sentences and listens to them.
-- **Not built**: other languages, talking with the screen off.
+- **Not built**: other languages.
 
 ### Standalone app screens removed (29 Dec)
 

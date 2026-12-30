@@ -12,6 +12,18 @@ describe("Android conversation mode", () => {
     expect(manifest).toContain("android.permission.RECORD_AUDIO");
     expect(manifest).toContain("android.permission.MODIFY_AUDIO_SETTINGS");
   });
+
+  it("may listen with the screen off, with a notification to turn it off", () => {
+    const manifest = read("AndroidManifest.xml");
+    expect(manifest).toContain("android.permission.FOREGROUND_SERVICE_MICROPHONE");
+    expect(manifest).toMatch(
+      /android:name="\.KarmListeningService"[^>]*android:foregroundServiceType="microphone"/,
+    );
+    const plugin = read("java/com/formstr/karm/KarmNotificationsPlugin.java");
+    expect(plugin).toContain("void setListening(");
+    expect(plugin).toContain('"listeningTurnedOff"');
+    expect(read("java/com/formstr/karm/KarmListeningService.java")).toContain("TURN_OFF");
+  });
 });
 
 describe("Android notifications", () => {

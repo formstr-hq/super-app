@@ -56,6 +56,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the device connected to the user's computer so agent notifications arrive while Karm is in the background." />
         </service>
+
+        <!-- "Hey partner" with the screen off, if the person turned that on. -->
+        <service
+            android:name=".KarmListeningService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"
+            android:stopWithTask="true" />
     </application>
 
     <!-- Permissions -->
@@ -75,6 +82,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- Conversation mode. The sound is turned into text on the device. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 </manifest>
