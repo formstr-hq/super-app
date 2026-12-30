@@ -9,13 +9,20 @@ import { engineFor, useVoiceStore } from "./voiceStore";
 class PretendEngine implements Engine {
   listening = false;
   said: string[] = [];
+  eager = false;
+  /** What's still to be said, if only the first `n` sentences were. */
+  rest = "";
+  unsaid() {
+    return this.rest;
+  }
   private pending: (() => void)[] = [];
   released = false;
   closed = false;
   constructor(readonly events: EngineEvents) {}
   async start() {}
-  listen() {
+  listen(eager = false) {
     this.listening = true;
+    this.eager = eager;
     this.released = false;
   }
   async deaf(release = false) {
@@ -129,7 +136,7 @@ describe("conversation mode", () => {
     writes(" pass.</spoken>");
     done();
     expect(engine.said).toEqual(["It's fixed.", "The tests pass."]);
-    expect(engine.listening).toBe(false); // never while it speaks
+    expect(engine.eager).toBe(true); // only for someone who interrupts
     await engine.finishSaying();
     expect(voice().phase).toBe("listening");
     expect(engine.listening).toBe(true);
@@ -500,5 +507,80 @@ describe("interrupted in the middle of a sentence", () => {
     vi.advanceTimersByTime(60_000);
     expect(engine.cues).toHaveLength(3);
     vi.useRealTimers();
+  });
+});
+
+describe("interrupting a reply by voice", () => {
+  const interrupt = (text: string) => {
+    engine.events.onSpeech();
+    engine.events.onWords(text);
+  };
+  const reading = async (wakeWord: boolean) => {
+    voice().stop();
+    voice().setWakeWord(wakeWord);
+    await voice().start();
+    engine.hear("Tell me");
+    send.mockClear();
+    writes("<spoken>The login works. The tests pass. Shall I merge it?</spoken>");
+    done();
+    engine.rest = "The tests pass. Shall I merge it?";
+    expect(engine).toMatchObject({ listening: true, eager: true });
+    expect(voice().phase).toBe("speaking");
+  };
+
+  it("isn't stopped by a hum, a yes, or its own voice", async () => {
+    await reading(false);
+    for (const t of ["Hmmm.", "Yes.", "Yeah, okay.", "The login work the test pass"]) {
+      interrupt(t);
+      engine.events.onTurn(t);
+      expect(voice().phase, t).toBe("speaking");
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("stops for someone who's really talking, and sends that", async () => {
+    await reading(false);
+    interrupt("Wait, which branch");
+    expect(voice()).toMatchObject({ phase: "listening", words: "Wait, which branch" });
+    engine.events.onTurn("Wait, which branch is that?");
+    expect(send).toHaveBeenCalledExactlyOnceWith("Wait, which branch is that?", { voice: true });
+  });
+
+  it("goes on where it was when that wasn't for Karm, and then only listens to its name", async () => {
+    await reading(true);
+    interrupt("Dinner is ready, are you coming?");
+    expect(voice()).toMatchObject({ phase: "listening", awake: false, words: "" });
+    engine.events.onTurn("Dinner is ready, are you coming?");
+    expect(send).not.toHaveBeenCalled();
+    expect(engine.said.at(-1)).toBe("The tests pass. Shall I merge it?");
+    interrupt("In two minutes, I promise.");
+    expect(voice().phase).toBe("speaking");
+    interrupt("Hey Karm, merge it.");
+    engine.events.onTurn("Hey Karm, merge it.");
+    expect(send).toHaveBeenCalledExactlyOnceWith("merge it.", { voice: true });
+  });
+
+  it("pauses the reply and reads the rest when you're back, or drops it", async () => {
+    await reading(true);
+    interrupt("Hey Karm, pause.");
+    expect(engine.said.at(-1)).toBe("Paused.");
+    await engine.finishSaying();
+    engine.hear("Hello, who's there?");
+    expect(voice().phase).toBe("listening");
+    engine.hear("Hey Karm, go on.");
+    expect(engine.said.at(-1)).toBe("The tests pass. Shall I merge it?");
+    const n = engine.said.length;
+    interrupt("Hey Karm, stop.");
+    engine.events.onTurn("Hey Karm, stop.");
+    expect(voice().phase).toBe("listening");
+    expect(engine.said).toHaveLength(n);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("doesn't listen while it asks for permission", async () => {
+    await reading(false);
+    await engine.finishSaying();
+    asks("npm test");
+    expect(engine.listening).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import { isPhoneApp } from "../platform";
 
 import { restAfter, typing } from "./meanwhile";
 import { VOICE_RATE } from "./rate";
+import { sentences } from "./spokenReply";
 import type { FromWorker, ToWorker } from "./worker";
 
 export interface EngineEvents {
@@ -19,11 +20,14 @@ export interface EngineEvents {
 export interface Engine {
   /** Ready to talk: models loaded, microphone allowed. */
   start(voice: string): Promise<void>;
-  listen(): void;
+  /** `eager`: someone may interrupt, so tell what they say before they pause. */
+  listen(eager?: boolean): void;
   /** Stop listening. `release` also lets go of the microphone. */
   deaf(release?: boolean): Promise<void>;
   /** Resolves when it has been said, or was cut short. */
   say(text: string): Promise<void>;
+  /** What hasn't been said to the end yet, in whole sentences. */
+  unsaid(): string;
   hush(): void;
   /** Sounds of typing, until told to stop. `worked`: for how many seconds already. */
   type(on: boolean, worked?: number): void;
@@ -92,7 +96,12 @@ export class VoiceEngine implements Engine {
   /** When what's queued ends, in the audio clock. */
   private until = 0;
   private keys: { stop(): void } | null = null;
-  private saying = new Map<number, { done: () => void; left: number; made: boolean }>();
+  private saying = new Map<
+    number,
+    { text: string; done: () => void; left: number; made: boolean }
+  >();
+  /** Waiting for the worker. One at a time, so it can listen in between. */
+  private toMake: number[] = [];
 
   constructor(private readonly events: EngineEvents) {}
 
@@ -172,15 +181,19 @@ export class VoiceEngine implements Engine {
         const s = this.saying.get(m.id);
         if (s) s.made = true;
         this.finish(m.id);
+        if (this.toMake[0] === m.id) {
+          this.toMake.shift();
+          this.makeNext();
+        }
         break;
       }
     }
   }
 
-  listen(): void {
+  listen(eager = false): void {
     if (!this.audio) return;
     this.listening = true;
-    this.post({ type: "listen", turn: ++this.turn, rate: this.audio.sampleRate });
+    this.post({ type: "listen", turn: ++this.turn, rate: this.audio.sampleRate, eager });
     if (!this.stream)
       this.openMic().catch((e: Error) => {
         if (!this.closed) this.events.onProblem(e.message);
@@ -198,12 +211,28 @@ export class VoiceEngine implements Engine {
     stream?.getTracks().forEach((t) => t.stop());
   }
 
-  say(text: string): Promise<void> {
-    const id = ++this.ids;
-    return new Promise((done) => {
-      this.saying.set(id, { done, left: 0, made: false });
-      this.post({ type: "say", id, text });
-    });
+  async say(text: string): Promise<void> {
+    await Promise.all(
+      sentences(text, 0, true).map(
+        (s) =>
+          new Promise<void>((done) => {
+            const id = ++this.ids;
+            this.saying.set(id, { text: s.text, done, left: 0, made: false });
+            this.toMake.push(id);
+            if (this.toMake.length === 1) this.makeNext();
+          }),
+      ),
+    );
+  }
+
+  private makeNext(): void {
+    const id = this.toMake[0];
+    const text = this.saying.get(id)?.text;
+    if (text) this.post({ type: "say", id, text });
+  }
+
+  unsaid(): string {
+    return [...this.saying.values()].map((s) => s.text).join(" ");
   }
 
   private play(id: number, sound: Float32Array): void {
@@ -239,6 +268,7 @@ export class VoiceEngine implements Engine {
     this.post({ type: "hush" });
     const cut = [...this.saying.values()];
     this.saying.clear();
+    this.toMake = [];
     for (const node of this.playing) {
       node.onended = null;
       node.stop();

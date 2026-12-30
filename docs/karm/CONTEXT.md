@@ -737,16 +737,19 @@ app, so nobody downloads anything**, even if that means only English.
 - **The agent writes what's said** (`spokenReply.ts`): a hidden `<karm-voice>` block goes with each spoken message and asks for
   a summary between `<spoken>` tags, for hearing and not reading. Only that is read aloud, sentence by sentence as it
   arrives. Without it, the start of the answer is read.
-- **Turns** (`voiceStore.ts`): what you say is written down in every short pause; 1.6 s of quiet sends it. Karm doesn't
-  listen while it speaks, so it can't hear itself. Tap to interrupt or add something.
+- **Turns** (`voiceStore.ts`): what you say is written down in every short pause; 1.6 s of quiet sends it. Tap to interrupt or add something.
 - **"Hey Karm"** (`wakeWord.ts`, on by default, Settings → General): others may be talking nearby, so only what follows it is
   sent; the rest is dropped and not shown. A tap, or "Hey Karm" alone, gives 10 seconds to start without it. "Hey Karm,
   stop listening" pauses, "Hey Karm, goodbye" ends. It's matched in Moonshine's text, which writes the name as karm, calm or
   carb; there's no separate wake word model. While the agent works it's still listened for, so
-  you can add something; not while Karm speaks.
+  you can add something.
 - **Interrupted**: "Karm, pause" in the middle of a sentence keeps what you'd said (`kept`), says so, and waits; "Hey Karm, go
   on" adds the rest, "send it" sends it as it is, "forget it" drops it. With "Hey Karm" on, only "stop listening" turns the
   microphone off. While you're being recorded it beeps: twice at the start, then softly every 6 seconds.
+- **Interrupting by voice** (`interruption.ts`): while a reply is read out, words are written down early and it stops only for
+  someone who's clearly talking: "Hey Karm", "wait", or two real words it isn't saying itself. "Hmm", "yes" and its own echo
+  don't count. If it wasn't for Karm, it reads on from the sentence it was at, and then only its name stops it. Permission
+  questions and Karm's own short announcements can't be interrupted by voice.
 - **Ending it in your own words**: the hidden block lets the agent end or pause the talking with `<conversation-end/>` or
   `<conversation-pause/>` at the very end of its reply. A tag and not a Karm tool, so it works with every agent, in conversations
   already open, and only on the device you're talking to. A few fixed phrases ("goodbye", "stop", "how's it going", "say that
@@ -761,7 +764,7 @@ app, so nobody downloads anything**, even if that means only English.
 - **Linux**: WebKitGTK needs `enable-media-stream` (`lib.rs`) and GStreamer's plugins (in the AppImage, required by deb and rpm).
 - **Phones** use the smaller voice (`pico`), which is twice as fast. The screen is kept on while talking.
 - **Test**: `speech.test.ts` has the real models say sentences and listens to them.
-- **Not built**: other languages, interrupting by speaking, talking with the screen off.
+- **Not built**: other languages, talking with the screen off.
 
 ### Standalone app screens removed (29 Dec)
 

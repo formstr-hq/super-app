@@ -6,7 +6,7 @@ import { Framer, TurnListener } from "./hearing";
 export type ToWorker =
   | { type: "load"; size: VoiceSize; voice: string }
   /** Start listening to sound of this rate; answers carry `turn`. */
-  | { type: "listen"; turn: number; rate: number }
+  | { type: "listen"; turn: number; rate: number; eager: boolean }
   | { type: "deaf" }
   | { type: "sound"; chunk: Float32Array }
   | { type: "say"; id: number; text: string }
@@ -67,13 +67,19 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
       });
       break;
     case "listen": {
-      const { turn, rate } = data;
+      const { turn, rate, eager } = data;
       if (!models) return;
-      const mine: TurnListener = new TurnListener(models.detector, models.transcriber, {
-        onSpeech: () => listener === mine && post({ type: "speech", turn }),
-        onWords: (text) => listener === mine && post({ type: "words", turn, text }),
-        onTurn: (text) => listener === mine && post({ type: "turn", turn, text }),
-      });
+      const mine: TurnListener = new TurnListener(
+        models.detector,
+        models.transcriber,
+        {
+          onSpeech: () => listener === mine && post({ type: "speech", turn }),
+          onWords: (text) => listener === mine && post({ type: "words", turn, text }),
+          onTurn: (text) => listener === mine && post({ type: "turn", turn, text }),
+        },
+        undefined,
+        eager,
+      );
       listener = mine;
       framer = new Framer(rate);
       next(async () => mine.reset());

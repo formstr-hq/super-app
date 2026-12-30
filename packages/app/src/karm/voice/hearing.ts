@@ -120,6 +120,12 @@ const ENDS_BELOW = 0.35;
 const SHORTEST = 0.2;
 /** Written down without waiting for a pause: Moonshine is made for short pieces. */
 const LONGEST = 18;
+/**
+ * When someone may be interrupting, what they say is also written down before
+ * they pause: after this much speech, and then ever less often.
+ */
+const EARLY = 0.9;
+const LATER = 1.6;
 /** Kept from before speech was noticed, so the first sound isn't cut off. */
 const BEFORE = 0.35;
 
@@ -145,12 +151,14 @@ export class TurnListener {
   private voiced = 0;
   private quiet = 0;
   private inTurn = false;
+  private early = EARLY;
 
   constructor(
     private readonly detector: Pick<SpeechDetector, "hears" | "reset">,
     private readonly transcriber: Pick<Transcriber, "write">,
     private readonly events: TurnEvents,
     private readonly times: TurnTimes = TIMES,
+    private readonly eager = false,
   ) {}
 
   reset(): void {
@@ -160,6 +168,7 @@ export class TurnListener {
     this.words = [];
     this.speaking = this.inTurn = false;
     this.voiced = this.quiet = 0;
+    this.early = EARLY;
   }
 
   async hear(frame: Float32Array): Promise<void> {
@@ -188,6 +197,11 @@ export class TurnListener {
       if (seconds(this.before.length) > BEFORE) this.before.shift();
     }
 
+    if (this.eager && this.speaking && seconds(this.voiced) >= this.early) {
+      this.early *= LATER;
+      const soFar = await this.transcriber.write(joined(this.piece));
+      if (/[\p{L}\p{N}]/u.test(soFar)) this.events.onWords([...this.words, soFar].join(" "));
+    }
     const paused = !this.speaking && seconds(this.quiet) >= this.times.pause;
     if (this.piece.length && (paused || seconds(this.piece.length) >= LONGEST))
       await this.writeDown(seconds(this.voiced) >= SHORTEST);
@@ -202,6 +216,7 @@ export class TurnListener {
     const sound = joined(this.piece);
     this.piece = [];
     this.voiced = 0;
+    this.early = EARLY;
     if (!worthIt) return;
     const text = await this.transcriber.write(sound);
     if (!/[\p{L}\p{N}]/u.test(text)) return;

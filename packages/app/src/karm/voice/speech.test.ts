@@ -10,6 +10,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { loadModels, type Models } from "./files";
 import { Framer, joined, TurnListener } from "./hearing";
+import { interrupts } from "./interruption";
 import { typing } from "./meanwhile";
 import { VOICE_RATE } from "./rate";
 import { saidBeforePause, saidToKarm } from "./wakeWord";
@@ -110,6 +111,53 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
     console.log(JSON.stringify(out));
     expect(saidBeforePause(out[0])).toMatch(/^can you open the settings page/i);
   }, 30_000);
+
+  it("is interrupted by someone talking, not by itself, a hum or a yes", async () => {
+    const { speaker, detector, transcriber } = models.nano;
+    const say = async (text: string) => {
+      const parts: Float32Array[] = [];
+      for await (const p of speaker.say(text)) parts.push(p);
+      return joined(parts);
+    };
+    const reply =
+      "I fixed the login problem, and all the tests pass now. The settings page is next.";
+    const own = await say(reply);
+    /** The loudspeaker as the microphone gets it, and someone a second later. */
+    const heardOver = async (someone: Float32Array | null, echo: number) => {
+      const heard: string[] = [];
+      const l = new TurnListener(
+        detector,
+        transcriber,
+        { onSpeech() {}, onWords: (t) => void heard.push(t), onTurn() {} },
+        undefined,
+        true,
+      );
+      l.reset();
+      const sound = new Float32Array(own.length + VOICE_RATE).map(
+        (_, i) =>
+          (own[i] ?? 0) * echo + (someone?.[i - VOICE_RATE] ?? 0) + (Math.random() - 0.5) * 0.004,
+      );
+      for (const f of new Framer(VOICE_RATE).add(sound)) await l.hear(f);
+      return { heard, stops: heard.some((t) => interrupts(t, reply)) };
+    };
+    const results = {
+      itself: await heardOver(null, 0.5),
+      yes: await heardOver(await say("Yes, okay."), 0.02),
+      hum: await heardOver(await say("Hmm."), 0.02),
+      question: await heardOver(await say("Which branch did you change?"), 0.02),
+      name: await heardOver(await say("Hey Karm, what about Android?"), 0.02),
+      wait: await heardOver(await say("Wait, stop."), 0.02),
+    };
+    console.log(JSON.stringify(results));
+    expect(Object.values(results).map((x) => x.stops)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+    ]);
+  }, 60_000);
 
   it("isn't bothered by its own typing", async () => {
     const { speaker, detector, transcriber } = models.nano;
