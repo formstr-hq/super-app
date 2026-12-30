@@ -30,6 +30,8 @@ export interface PermissionRequest {
   sessionId?: string;
   /** Karm's own question about Formstr Drive: a yes uses this device's login. */
   drive?: boolean;
+  /** Karm's own question about a Formstr app: a yes lets this one call use it. */
+  app?: { tool: string; arguments: Record<string, unknown> };
 }
 
 /** How full the agent's context is, from ACP `usage_update`. */
@@ -166,6 +168,8 @@ export interface AcpEvents {
   onUsage?(usage: ContextUsage): void;
   /** The computer needs this device's login for Drive (`_karm/drive/<what>`). */
   onDrive?(what: string, params: RpcParams): Promise<Record<string, unknown>>;
+  /** …or for another Formstr app (`_karm/apps/<what>`). */
+  onApps?(what: string, params: RpcParams): Promise<Record<string, unknown>>;
 }
 
 interface Duplexish {
@@ -264,6 +268,13 @@ export class AcpClient {
             ["account", "key", "authorize"].map((what) => [
               `_karm/drive/${what}`,
               (params: RpcParams) => events.onDrive!(what, params),
+            ]),
+          )),
+        ...(events.onApps &&
+          Object.fromEntries(
+            ["tools", "describe", "run"].map((what) => [
+              `_karm/apps/${what}`,
+              (params: RpcParams) => events.onApps!(what, params),
             ]),
           )),
       },
@@ -544,6 +555,9 @@ export class AcpClient {
     const toolCall = params.toolCall as
       | { toolCallId?: string; title?: string; kind?: string; rawInput?: Record<string, unknown> }
       | undefined;
+    const karm = (
+      params._meta as { karm?: { drive?: boolean; app?: PermissionRequest["app"] } } | undefined
+    )?.karm;
     const chosen = this.events.onPermissionRequest
       ? await this.events.onPermissionRequest({
           toolCallId: toolCall?.toolCallId,
@@ -552,7 +566,8 @@ export class AcpClient {
           rawInput: toolCall?.rawInput,
           options,
           sessionId: params.sessionId as string | undefined,
-          drive: (params._meta as { karm?: { drive?: boolean } } | undefined)?.karm?.drive === true,
+          drive: karm?.drive === true,
+          app: karm?.app,
         })
       : (options.find((o) => o.kind === "allow_once")?.optionId ?? null);
 

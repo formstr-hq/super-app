@@ -185,7 +185,10 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
             borderRadius: 1.5,
             bgcolor: "action.hover",
             fontSize: 12.5,
-            wordBreak: "break-all",
+            wordBreak: "break-word",
+            whiteSpace: "pre-wrap",
+            maxHeight: 260,
+            overflowY: "auto",
           }}
         >
           {item.detail}

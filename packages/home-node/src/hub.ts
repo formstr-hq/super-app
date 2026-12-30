@@ -47,11 +47,13 @@ import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./bo
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import type { ConnectionStore } from "./connections.js";
 import type { Drive, DriveLogin } from "./driveFiles.js";
-import { DriveTools, NotAllowedHere, type Answer, type Question } from "./driveTools.js";
+import { DriveTools } from "./driveTools.js";
+import { FormstrTools, turnedOff, type FormstrAppChoices } from "./formstrApps.js";
 import type { HomeFiles } from "./homeFiles.js";
 import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import { listFolders, type Project, type ProjectStore } from "./projects.js";
+import { NotAllowedHere, type Answer, type Asking, type Question } from "./questions.js";
 import { ScheduledTasks, type TaskNews } from "./scheduled.js";
 import { searchCards, wordsOf, type ClaudeMessages } from "./search.js";
 import { allowedUnasked } from "./taskAccess.js";
@@ -232,6 +234,8 @@ export interface HubOptions {
   connections?: ConnectionStore;
   /** The person's Formstr Drive, for agents they allow. */
   drive?: Drive;
+  /** Which Formstr apps agents may ask to use (`_karm/apps/*`). */
+  apps?: FormstrAppChoices;
   /** This computer's files, for the person's other devices (`_karm/files/*`). */
   files?: HomeFiles;
   /** The models agents offer. Default: remembered until Karm stops. */
@@ -259,6 +263,9 @@ const REST_MS = 5 * 60_000;
 /** Signing in or unlocking on a device can take a while; so can approving in a signer app. */
 const SIGN_IN_MS = 5 * 60_000;
 const SIGN_MS = 2 * 60_000;
+/** A question an app can answer by itself. */
+const ANSWER_MS = 15_000;
+const NO_ANSWER = /didn't answer in time|disconnected/;
 /** An agent told to stop gets this long before it's closed. */
 const STOP_MS = 5000;
 
@@ -275,10 +282,11 @@ export class AgentHub {
   private readonly tokens = new Map<string, string>();
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
-  /** What the hub asked a device (`_karm/drive/*`), waiting for its answer. */
+  /** What the hub asked a device (`_karm/drive/*`, `_karm/apps/*`), waiting for its answer. */
   private readonly asked = new Map<string, { client: Client; done(msg: RpcMessage): void }>();
   private readonly drive?: DriveTools;
-  /** Drive calls that agents are waiting on, by token and request id. */
+  private readonly apps?: FormstrTools;
+  /** Drive and Formstr calls that agents are waiting on, by token and request id. */
   private readonly calls = new Map<string, AbortController>();
   readonly cards: CardWork | null;
   readonly team?: TeamBoards;
@@ -298,6 +306,15 @@ export class AgentHub {
         folder: (sessionId) => this.sessions.get(sessionId)?.cwd ?? opts.workFolder(),
         ask: (sessionId, question) => this.askOwn(sessionId, question),
         login: (sessionId, peer) => this.loginOf(sessionId, peer),
+      });
+    if (opts.apps)
+      this.apps = new FormstrTools(opts.apps, {
+        ask: (sessionId, question, call) => this.askOwn(sessionId, question, { app: call }),
+        anyDevice: (sessionId, what, params) =>
+          this.askAny(sessionId, `_karm/apps/${what}`, params),
+        // Signing in or unlocking may come first.
+        run: (sessionId, peer, call) =>
+          this.askAllowed(sessionId, peer, "_karm/apps/run", call, SIGN_IN_MS),
       });
     this.cards =
       opts.projects && opts.boards
@@ -370,6 +387,17 @@ export class AgentHub {
       projectId && this.cards
         ? this.cards.agentBoard(projectId, grant.agent, sessionId)
         : undefined;
+    /** A call that waits for the person, until the agent gives up on it. */
+    const patiently = (run: (sessionId: string, stop: AbortSignal) => Promise<string>) => {
+      if (!sessionId) throw new Error("This conversation isn't open in Karm.");
+      const call = new AbortController();
+      const key = callKey(token, (msg as RpcMessage).id);
+      this.calls.set(key, call);
+      signal?.addEventListener("abort", () => call.abort(), { once: true });
+      return run(sessionId, call.signal).finally(
+        () => this.calls.get(key) === call && this.calls.delete(key),
+      );
+    };
     const tools: AgentTools = {
       ...(board ? { board } : {}),
       notify: (input) => {
@@ -382,16 +410,14 @@ export class AgentHub {
         return { devices: this.clients.size };
       },
       ...(this.drive && {
-        drive: (name: string, args: Record<string, unknown>) => {
-          if (!sessionId) throw new Error("This conversation isn't open in Karm.");
-          const call = new AbortController();
-          const key = callKey(token, (msg as RpcMessage).id);
-          this.calls.set(key, call);
-          signal?.addEventListener("abort", () => call.abort(), { once: true });
-          return this.drive!.call(sessionId, name, args, call.signal).finally(
-            () => this.calls.get(key) === call && this.calls.delete(key),
-          );
+        drive: async (name, args) => {
+          if (this.opts.apps && !this.opts.apps.isOn("drive")) throw new Error(turnedOff("drive"));
+          return patiently((session, stop) => this.drive!.call(session, name, args, stop));
         },
+      }),
+      ...(this.apps && {
+        apps: (name, args) =>
+          patiently((session, stop) => this.apps!.call(session, name, args, stop)),
       }),
     };
     return answerMcp(tools, msg);
@@ -659,6 +685,15 @@ export class AgentHub {
             error: { code: -32000, message: e.message },
           }),
       );
+    if (method.startsWith("_karm/apps/")) {
+      const answer = (body: object) => client.device.send({ jsonrpc: "2.0", id: msg.id, ...body });
+      try {
+        if (!this.opts.apps) throw new Error("The Formstr apps on this computer can't be read.");
+        return answer({ result: this.opts.apps.request(method, msg.params ?? {}) });
+      } catch (e) {
+        return answer({ error: { code: -32000, message: (e as Error).message } });
+      }
+    }
     if (method.startsWith("_karm/files/"))
       return void (
         this.opts.files?.request(method, msg.params ?? {}) ??
@@ -1195,6 +1230,7 @@ export class AgentHub {
     }
     this.notifications.removePermissions(sessionId);
     this.drive?.forget(sessionId);
+    this.apps?.forget(sessionId);
     const run = this.ensure(agentId);
     const init = run ? await run.ready : null;
     const caps = init?.result?.agentCapabilities?.sessionCapabilities ?? {};
@@ -1683,10 +1719,10 @@ export class AgentHub {
     return this.spec(agentId)?.name.replace(/ \([^)]*\)$/, "") ?? "Your agent";
   }
 
-  // ── the person's Drive ─────────────────────────────────────────────────
+  // ── the person's Drive and Formstr apps ────────────────────────────────
 
   /** A question of Karm's own about what an agent wants. Never answered for the person. */
-  private askOwn(sessionId: string, q: Question): { answer: Promise<Answer | null>; drop(): void } {
+  private askOwn(sessionId: string, q: Question, allows: object = { drive: true }): Asking {
     const agent = this.sessions.get(sessionId)?.agent;
     if (!agent) throw new Error("This conversation isn't open in Karm.");
     const key = this.nextId("perm");
@@ -1713,8 +1749,8 @@ export class AgentHub {
             : []),
           { optionId: "no", name: "Deny", kind: "reject_once" },
         ],
-        // Tells the app that a yes also lets this conversation use its login for Drive.
-        _meta: { karm: { drive: true } },
+        // Tells the app what a yes also lets this conversation use its login for: Drive, or one call.
+        _meta: { karm: allows },
       },
       sentTo: new Map(),
       own,
@@ -1725,29 +1761,50 @@ export class AgentHub {
 
   /** The login of the Karm app on the device that said yes. */
   private loginOf(sessionId: string, peer: string): DriveLogin {
-    const ask = async (what: string, params: object, ms: number) => {
-      const client = [...this.clients.values()].reverse().find((c) => peerOf(c) === peer);
-      if (!client) throw new NotAllowedHere("The device that allowed this isn't connected now.");
-      const answer = await this.askDevice(
-        client,
-        `_karm/drive/${what}`,
-        { sessionId, ...params },
-        ms,
-      );
-      if (!answer.error) return answer.result;
-      const { code, message } = answer.error;
-      if (code === -32601)
-        throw new Error(
-          "Karm on the device that allowed this is too old. Update it and try again.",
-        );
-      const text = message.replace(/^(Error: )+/, "");
-      throw /not allowed here/i.test(text) ? new NotAllowedHere(text) : new Error(text);
-    };
+    const ask = (what: string, params: object, ms: number) =>
+      this.askAllowed(sessionId, peer, `_karm/drive/${what}`, params, ms);
     return {
       account: async () => String((await ask("account", {}, SIGN_IN_MS)).pubkey),
       openKey: async (event) => String((await ask("key", { event }, SIGN_MS)).key),
       authorize: async (verb, hash) => (await ask("authorize", { verb, hash }, SIGN_MS)).event,
     };
+  }
+
+  /** Ask the device that said yes to do something with its login. */
+  private async askAllowed(
+    sessionId: string,
+    peer: string,
+    method: string,
+    params: object,
+    ms: number,
+  ) {
+    const client = [...this.clients.values()].reverse().find((c) => peerOf(c) === peer);
+    if (!client) throw new NotAllowedHere("The device that allowed this isn't connected now.");
+    const answer = await this.askDevice(client, method, { sessionId, ...params }, ms);
+    if (!answer.error) return answer.result;
+    const { code, message } = answer.error;
+    if (code === -32601)
+      throw new Error("Karm on the device that allowed this is too old. Update it and try again.");
+    const text = message.replace(/^(Error: )+/, "");
+    throw /not allowed here/i.test(text) ? new NotAllowedHere(text) : new Error(text);
+  }
+
+  /** Ask whichever device can answer, those with this conversation open first. */
+  private async askAny(sessionId: string, method: string, params: object) {
+    const devices = [...this.clients.values()].reverse();
+    devices.sort((a, b) => Number(b.session === sessionId) - Number(a.session === sessionId));
+    for (const client of devices) {
+      const { error, result } = await this.askDevice(client, method, params, ANSWER_MS);
+      if (!error) return result;
+      // Too old, gone or asleep: another may know. Anything else is the answer.
+      if (error.code !== -32601 && !NO_ANSWER.test(error.message))
+        throw new Error(error.message.replace(/^(Error: )+/, ""));
+    }
+    throw new Error(
+      devices.length
+        ? "The Karm app that's open now can't do this. Ask the person to update it."
+        : "This needs the Karm app. Ask the person to open it, then try again.",
+    );
   }
 
   /** Ask one device something and wait for its answer. */

@@ -24,6 +24,7 @@ import {
   saveConnection,
   type Connection,
 } from "./connections";
+import { FormstrApps } from "./FormstrApps";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { line } from "./pastedConnection";
 import { message, Problem } from "./projectParts";
@@ -229,8 +230,11 @@ export function ConnectionsPage() {
         {!!connections?.length && addButton}
       </Box>
       <Typography sx={{ color: "text.secondary", fontSize: 14, mb: 2.5 }}>
-        Tools and services for every agent on {name}. These are MCP servers.
+        Apps, tools and services for every agent on {name}.
       </Typography>
+      <Box sx={{ mb: 4, "&:empty": { display: "none" } }}>
+        <FormstrApps key={npub} />
+      </Box>
       <Problem text={problem} />
       {!connections && !problem && (
         <Typography role="status" sx={{ fontSize: 14, color: "text.secondary" }}>
@@ -241,7 +245,7 @@ export function ConnectionsPage() {
         <Box sx={{ textAlign: "center", py: 6 }}>
           <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No connections yet</Typography>
           <Typography color="text.secondary" sx={{ mb: 2.5, maxWidth: 400, mx: "auto" }}>
-            Add one here and all your agents can use it, without setting up each of them.
+            Add an MCP server here and all your agents can use it, without setting up each of them.
           </Typography>
           {addButton}
         </Box>

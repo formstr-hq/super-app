@@ -1,4 +1,4 @@
-import { Box, Button, ButtonBase, Link, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Typography } from "@mui/material";
 import { CalendarClock, Folder, FolderKanban, Inbox, MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -8,8 +8,6 @@ import { useAuthStore } from "../stores";
 import { KarmAccount } from "./KarmAccount";
 import { KarmMark } from "./KarmMark";
 import { isDesktopApp } from "./platform";
-
-const DOWNLOAD_URL = "https://github.com/formstr-hq/super-app/releases";
 
 const TABS = [
   { label: "Overview", path: "/overview", icon: Inbox },
@@ -76,6 +74,20 @@ export function KarmScreen({ children, wide }: { children: ReactNode; wide?: boo
   );
 }
 
+/** For people who don't have it on their computer yet. */
+export function GetKarm() {
+  const navigate = useNavigate();
+  if (isDesktopApp()) return null;
+  return (
+    <Typography component="div" sx={{ fontSize: 14, color: "text.secondary" }}>
+      Karm isn’t on your computer yet?{" "}
+      <Button size="small" onClick={() => navigate("/download")}>
+        Get Karm
+      </Button>
+    </Typography>
+  );
+}
+
 /** Shown until this device is connected to a computer. */
 export function ConnectPrompt() {
   const navigate = useNavigate();
@@ -127,13 +139,9 @@ export function ConnectPrompt() {
         </Typography>
       )}
       {!isDesktopApp() && (
-        <Typography sx={{ mt: 3, fontSize: 14, color: "text.secondary" }}>
-          Karm isn’t on your computer yet?{" "}
-          <Link href={DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">
-            Download it
-          </Link>
-          , then connect this device.
-        </Typography>
+        <Box sx={{ mt: 3 }}>
+          <GetKarm />
+        </Box>
       )}
     </Box>
   );
