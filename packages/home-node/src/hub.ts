@@ -720,6 +720,10 @@ export class AgentHub {
       this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, tools });
       run.link.send({ jsonrpc: "2.0", id, method, params });
     };
+    // Only opening one hands out tools: for anything else there's no project to
+    // look up, and the conversation would lose its board.
+    if (method !== "session/new" && method !== "session/load" && method !== "session/resume")
+      return forward(params);
     const projectId = this.projectFor(method, params);
     // Every conversation gets the Karm tools (at least notify_user); a project
     // conversation also gets its board.
