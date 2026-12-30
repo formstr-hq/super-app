@@ -44,6 +44,7 @@ import {
   type Project,
 } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
+import { PublishingContext, type Publishing } from "./PublishStatus";
 import { RelayCopies } from "./RelayCopies";
 import {
   boardOf,
@@ -378,6 +379,16 @@ export function ProjectPage() {
   const cards = board.cards ?? [];
   const card = cards.find((c) => c.id === params.get("card"));
   const doc = params.get("doc");
+  const { unpublished } = board;
+  const publishing: Publishing | null =
+    project.shared && !project.shared.removed && unpublished
+      ? {
+          stateOf: (cardId) => unpublished[cardId] ?? { state: "sent" },
+          openBoard: () => boardOf(project),
+          onAgain: () =>
+            void karmRequest("share/refresh", { projectId: project.id }).catch(() => {}),
+        }
+      : null;
 
   const page = (
     <KarmScreen wide={view === "board"}>
@@ -585,7 +596,11 @@ export function ProjectPage() {
       </Dialog>
     </KarmScreen>
   );
-  return <ColumnsContext.Provider value={board.columns}>{page}</ColumnsContext.Provider>;
+  return (
+    <ColumnsContext.Provider value={board.columns}>
+      <PublishingContext.Provider value={publishing}>{page}</PublishingContext.Provider>
+    </ColumnsContext.Provider>
+  );
 }
 
 /** Whether others see the board as it is here, and why not. */

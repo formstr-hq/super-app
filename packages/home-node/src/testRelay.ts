@@ -7,6 +7,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 export async function testRelay(port = 0) {
   const events = new Map<string, Event>();
   const subs = new Map<WebSocket, Map<string, Filter[]>>();
+  const rules = { refuses: (_: Event) => false };
   const addressOf = (e: Event) =>
     e.kind >= 30000 && e.kind < 40000
       ? `${e.kind}:${e.pubkey}:${e.tags.find((t) => t[0] === "d")?.[1]}`
@@ -36,7 +37,7 @@ export async function testRelay(port = 0) {
       const old = events.get(addressOf(e));
       const newer =
         !old || e.created_at > old.created_at || (e.created_at === old.created_at && e.id < old.id);
-      const ok = verifyEvent(e) && newer;
+      const ok = verifyEvent(e) && newer && !rules.refuses(e);
       if (ok) events.set(addressOf(e), e);
       ws.send(JSON.stringify(["OK", e.id, ok, ok ? "" : "invalid: not newer"]));
       if (!ok) return;
@@ -46,7 +47,7 @@ export async function testRelay(port = 0) {
     });
   });
   const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-  return {
+  return Object.assign(rules, {
     url,
     port: (server.address() as AddressInfo).port,
     events,
@@ -54,5 +55,5 @@ export async function testRelay(port = 0) {
       for (const ws of server.clients) ws.terminate();
       return new Promise((r) => server.close(r));
     },
-  };
+  });
 }

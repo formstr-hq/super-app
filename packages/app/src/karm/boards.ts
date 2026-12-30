@@ -286,8 +286,16 @@ export function useReviewerAsking(card: ProjectCard): boolean {
 
 /** Boards seen since the app started, to show while they're fetched again. */
 const seen = new Map<string, Seen>();
+/** Something on a card that no relay has yet, as the computer last saw it. */
+export interface Unpublished {
+  state: "waiting" | "failed";
+  problem?: string;
+}
+
 interface Seen {
   cards: ProjectCard[];
+  /** By card. Missing if the board isn't shared, or its Karm is too old to say. */
+  unpublished?: Record<string, Unpublished>;
   /** Missing if its Karm is too old for columns of your own. */
   columns?: Column[];
 }
@@ -343,5 +351,13 @@ export function useBoard(projectId: string) {
     [cards, projectId, setCards],
   );
 
-  return { cards, columns, canHaveColumns: !!board?.columns, problem, move, reload };
+  return {
+    cards,
+    unpublished: board?.unpublished,
+    columns,
+    canHaveColumns: !!board?.columns,
+    problem,
+    move,
+    reload,
+  };
 }

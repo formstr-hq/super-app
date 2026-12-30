@@ -12,6 +12,7 @@ import { KarmScreen } from "./KarmScreen";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
+import { PublishingContext, type Publishing } from "./PublishStatus";
 import { attachSharedProject, findSharedProject, peopleOn, mayChangeColumns } from "./sharing";
 import { SyncLine } from "./SyncLine";
 import { useSharedProject } from "./useSharedProject";
@@ -22,8 +23,19 @@ export function SharedProjectPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const shared = useSharedProject(id);
-  const { opened, writes, move, problem, failedMove, current, saving, again, pubkey, locked } =
-    shared;
+  const {
+    opened,
+    writes,
+    move,
+    problem,
+    failedMove,
+    moving,
+    current,
+    saving,
+    again,
+    pubkey,
+    locked,
+  } = shared;
   const columns = useMemo(() => (opened ? columnsOn(opened.board) : [...COLUMNS]), [opened]);
   const card = opened?.cards.find((c) => c.id === params.get("card"));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
@@ -68,6 +80,15 @@ export function SharedProjectPage() {
     else await requestReview(projectId, card.id, agent ?? "", instructions ?? "");
     navigate(`/projects/${projectId}?tab=board&card=${card.id}`);
   };
+
+  const publishing: Publishing | null =
+    opened && current
+      ? {
+          // Read from the relays, except a move that's still being saved.
+          stateOf: (cardId) => ({ state: cardId === moving ? "waiting" : "sent" }),
+          openBoard: () => Promise.resolve(opened.board),
+        }
+      : null;
 
   const page = (
     <KarmScreen wide>
@@ -161,5 +182,9 @@ export function SharedProjectPage() {
       )}
     </KarmScreen>
   );
-  return <ColumnsContext.Provider value={columns}>{page}</ColumnsContext.Provider>;
+  return (
+    <ColumnsContext.Provider value={columns}>
+      <PublishingContext.Provider value={publishing}>{page}</PublishingContext.Provider>
+    </ColumnsContext.Provider>
+  );
 }

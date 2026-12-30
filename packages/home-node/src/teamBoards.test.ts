@@ -259,6 +259,34 @@ describe("a shared project", () => {
     expect(cards(b).map((c) => c.comments.length)).toEqual([1, 1, 1, 1]);
   });
 
+  it("says which cards aren't on a relay yet, and why one can't be sent", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const card = a.boards.add(a.id, { title: "Plan" });
+    expect(a.team.unpublished(a.id)).toBeUndefined(); // not shared: nothing to say
+    await shared(a, b);
+    expect(a.team.unpublished(a.id)).toEqual({});
+
+    const { port, events } = relay;
+    await relay.stop();
+    a.boards.comment(a.id, card.id, "person", "Asha", "Offline", { pubkey: a.pubkey });
+    const added = a.boards.add(a.id, { title: "New" });
+    const waiting = { state: "waiting" };
+    expect(a.team.unpublished(a.id)).toEqual({ [card.id]: waiting, [added.id]: waiting });
+
+    // Back, but it won't take new cards. What it does take no longer waits.
+    relay = await testRelay(port);
+    for (const [k, v] of events) relay.events.set(k, v);
+    relay.refuses = (e) => e.kind === 32302;
+    await ask(a, "refresh");
+    await until(() => !a.team.unpublished(a.id)![card.id]);
+    expect(a.team.unpublished(a.id)).toEqual({
+      [added.id]: { state: "failed", problem: '"New" couldn\'t be sent.' },
+    });
+    relay.refuses = () => false;
+    await ask(a, "refresh");
+    await until(() => !Object.keys(a.team.unpublished(a.id)!).length);
+  }, 20_000);
+
   it("shares who a card is assigned to, and keeps both when two people assign someone", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     const card = a.boards.add(a.id, { title: "Plan" });

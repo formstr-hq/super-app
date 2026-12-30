@@ -303,6 +303,7 @@ export class AgentHub {
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
+            unpublished: (projectId) => this.team?.unpublished?.(projectId),
             uploadMedia: async (peer, grant, file) => {
               if (!opts.drive)
                 throw new Error("Formstr Drive isn't available on this computer. Update it there.");

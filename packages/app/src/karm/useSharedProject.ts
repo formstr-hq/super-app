@@ -39,6 +39,8 @@ export function useSharedProject(id: string) {
   const [current, setCurrent] = useState(false);
   const [saving, setSaving] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
+  /** The card whose move is being saved. */
+  const [moving, setMoving] = useState<string | null>(null);
   const [failedMove, setFailedMove] = useState<string | null>(null);
   const [tries, setTries] = useState(0);
   const again = useCallback(() => {
@@ -210,6 +212,7 @@ export function useSharedProject(id: string) {
   const move = async (cardId: string, column: string, index?: number) => {
     if (!writes || !opened) return;
     setFailedMove(null);
+    setMoving(cardId);
     setOpened({ ...opened, cards: withCardMoved(opened.cards, cardId, column, index) });
     try {
       await writes.move(cardId, column, index);
@@ -217,6 +220,8 @@ export function useSharedProject(id: string) {
       setOpened(live.current ?? opened);
       setFailedMove(notSaved(e));
       throw e;
+    } finally {
+      setMoving((now) => (now === cardId ? null : now));
     }
   };
 
@@ -226,6 +231,7 @@ export function useSharedProject(id: string) {
     move,
     problem,
     failedMove,
+    moving,
     current,
     saving: saving > 0,
     again,

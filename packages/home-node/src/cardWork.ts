@@ -29,6 +29,7 @@ import {
   writeDoc,
 } from "./docs.js";
 import type { Project, ProjectStore } from "./projects.js";
+import type { Unpublished } from "./teamBoards.js";
 
 export interface Said {
   type: "text";
@@ -61,6 +62,8 @@ export interface Conversations {
     file: { bytes: Uint8Array; name: string; type: string; folder: string; server?: string },
   ): Promise<DriveFileRef>;
   agentName(agentId: string | undefined): string;
+  /** Cards of a shared project that aren't on a relay yet; undefined if it isn't shared. */
+  unpublished?(projectId: string): Record<string, Unpublished> | undefined;
   /** Something changed on a project's board. */
   boardChanged(projectId: string): void;
   /** A project itself changed. */
@@ -135,6 +138,7 @@ export class CardWork {
         return {
           ...this.boards.get(id),
           cards: withBoardMedia(this.boards.get(id).cards, project.folder),
+          unpublished: this.talk.unpublished?.(id),
         };
       case "_karm/board/add":
         return changed(this.boards.add(id, params, { account }));

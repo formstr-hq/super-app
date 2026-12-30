@@ -24,6 +24,7 @@ import { CardWritesContext, useCardActivity, type CardActivity, type ProjectCard
 import { ColumnsContext, inOrder, type Column } from "./columns";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { notSaved, Problem } from "./projectParts";
+import { PublishingContext, PublishStatus } from "./PublishStatus";
 
 /** The project's board in the shape Karm's Kanban screens draw. */
 const boardWith = (columns: Column[]): KanbanBoard => ({
@@ -80,7 +81,9 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
   const agent = useAgentName(card.agent);
   const said = card.comments.length;
   const assignees = card.assignees ?? [];
-  if (!activity && !agent && !said && !card.links.length && !assignees.length) return null;
+  const publishing = !!useContext(PublishingContext)?.stateOf(card.id);
+  if (!publishing && !activity && !agent && !said && !card.links.length && !assignees.length)
+    return null;
   return (
     <Box
       sx={{
@@ -95,6 +98,7 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
       <ActivityLabel activity={activity} />
       {!activity && agent && <span>{agent}</span>}
       <Box sx={{ flex: 1 }} />
+      <PublishStatus card={card} />
       {card.links.length > 0 && (
         <span title="Links">
           <Paperclip size={12} aria-label="Links" /> {card.links.length}

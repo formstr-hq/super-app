@@ -287,8 +287,14 @@ export const sendingText = ({ progress }: NonNullable<Project["shared"]>) =>
     ? `Sending cards and comments to the shared board: ${progress.done} of ${progress.total}`
     : "Sending changes to the shared board…";
 
-/** What each relay has of a board: the board itself, who's on it, its cards and comments. */
-export function compareBoard(board: KanbanBoard): Promise<Copies> {
+/**
+ * What each relay has of a board: the board itself, who's on it, its cards and
+ * comments. Or only of one card and its comments.
+ */
+export function compareBoard(
+  board: KanbanBoard,
+  card?: { id: string; comments: { id: string }[] },
+): Promise<Copies> {
   const pointers = [...new Set(board.team!.keys.map((key) => boardPointer(board, key)))];
   // Only what counts on the board, so nobody else's events are passed on.
   const authors = [
@@ -297,6 +303,20 @@ export function compareBoard(board: KanbanBoard): Promise<Copies> {
     ...board.participants,
     ...board.team!.computers.map((c) => c.pubkey),
   ];
+  if (card)
+    return teamRelays.compare([
+      { kinds: [KANBAN_KINDS.privateCard], authors, "#b": pointers, "#d": [card.id] },
+      ...(card.comments.length
+        ? [
+            {
+              kinds: [KANBAN_KINDS.privateComment],
+              authors,
+              "#b": pointers,
+              "#d": card.comments.map((c) => c.id),
+            },
+          ]
+        : []),
+    ]);
   return teamRelays.compare([
     { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
     { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
