@@ -12,7 +12,7 @@ import { loadModels, type Models } from "./files";
 import { Framer, joined, TurnListener } from "./hearing";
 import { typing } from "./meanwhile";
 import { VOICE_RATE } from "./rate";
-import { saidToKarm } from "./wakeWord";
+import { saidBeforePause, saidToKarm } from "./wakeWord";
 
 const dir = resolve(process.cwd(), "public/voice");
 const bare = (s: string) =>
@@ -103,6 +103,12 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
     for (let i = 0; i < 200; i++)
       await l.hear(new Float32Array(512).map(() => (Math.random() - 0.5) * 0.1));
     expect(events).toEqual([]);
+  }, 30_000);
+
+  it("hears that you were interrupted", async () => {
+    const { out } = await heard("nano", "Can you open the settings page and then. Karm, pause.");
+    console.log(JSON.stringify(out));
+    expect(saidBeforePause(out[0])).toMatch(/^can you open the settings page/i);
   }, 30_000);
 
   it("isn't bothered by its own typing", async () => {

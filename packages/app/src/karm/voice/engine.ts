@@ -31,9 +31,14 @@ export interface Engine {
   close(): void;
 }
 
-/** Your message is on its way; it's your turn; something's wrong. */
-export type Cue = "sent" | "yours" | "problem";
+/**
+ * What you say is being taken down, and still is; your message is on its way;
+ * it's your turn, after "Hey Karm"; something's wrong.
+ */
+export type Cue = "recording" | "still" | "sent" | "yours" | "problem";
 const NOTES: Record<Cue, number[]> = {
+  recording: [1000, 1000],
+  still: [1000],
   sent: [523, 784],
   yours: [659],
   problem: [392, 262],
@@ -46,8 +51,9 @@ function ring(audio: AudioContext, kind: Cue): void {
     const volume = audio.createGain();
     tone.frequency.value = pitch;
     volume.gain.setValueAtTime(0, at);
-    volume.gain.linearRampToValueAtTime(0.08, at + 0.012);
-    volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+    const beep = pitch === 1000;
+    volume.gain.linearRampToValueAtTime(kind === "still" ? 0.03 : beep ? 0.06 : 0.08, at + 0.012);
+    volume.gain.exponentialRampToValueAtTime(0.0001, at + (beep ? 0.09 : 0.22));
     tone.connect(volume).connect(audio.destination);
     tone.start(at);
     tone.stop(at + 0.24);

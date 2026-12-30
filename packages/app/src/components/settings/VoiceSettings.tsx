@@ -45,7 +45,7 @@ export function VoiceSettings() {
       {works && enabled && (
         <Row
           title="Wait for “Hey Karm”"
-          hint="Say “Hey Karm” before what you want, so talking to others isn't sent to your agent. “Hey Karm, stop listening” pauses and “Hey Karm, goodbye” ends the conversation."
+          hint="Say “Hey Karm” before what you want, so talking to others isn't sent to your agent. Interrupted? Say “Karm, pause”, then “Hey Karm, go on”. “Hey Karm, goodbye” ends the conversation."
         >
           <Switch
             checked={wakeWord}
@@ -57,7 +57,7 @@ export function VoiceSettings() {
       {works && enabled && (
         <Row
           title="Sounds while it works"
-          hint="Typing and a few words now and then, so you know it's still going, and a sound when it's your turn."
+          hint="Beeps while you're being recorded, typing and a few words while it works, and a sound when it's your turn."
         >
           <Switch
             checked={sounds}

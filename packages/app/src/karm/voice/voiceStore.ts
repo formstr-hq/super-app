@@ -21,7 +21,7 @@ import {
   spokenSoFar,
   yesOrNo,
 } from "./spokenReply";
-import { commandIn, saidToKarm } from "./wakeWord";
+import { commandIn, goesOn, saidBeforePause, saidToKarm } from "./wakeWord";
 
 export type VoicePhase =
   | "off"
@@ -46,6 +46,8 @@ const WAKE_WORD = "karm:voice-wake-word";
 const SOUNDS = "karm:voice-sounds";
 /** Shorter breaks in the connection aren't worth mentioning. */
 const GONE_MS = 10_000;
+/** While you talk, a beep this often, like a recorder. */
+const BEEP_MS = 6000;
 /** Nobody has said anything for this long: let go of the microphone. */
 const IDLE_MS = 5 * 60_000;
 /** The same, when "Hey Karm" should still work after a while. */
@@ -83,6 +85,8 @@ interface VoiceState {
   hearing: boolean;
   /** What you say now goes to the agent, without "Hey Karm" first. */
   awake: boolean;
+  /** What you'd said when you were interrupted ("Karm, pause"). Goes first when you go on. */
+  kept: string;
   problem: string | null;
   setEnabled(on: boolean): void;
   setVoice(voice: string): void;
@@ -112,6 +116,9 @@ let lastWords = 0;
 let wordsSaid = 0;
 let someoneSpoke = 0;
 let ticking: ReturnType<typeof setInterval> | undefined;
+let lastBeep = 0;
+/** The agent ended or paused the talking in the reply being read. */
+let ending: "end" | "pause" | null = null;
 /** The last reply, for "say that again". */
 let lastReply = "";
 /** Since when the computer can't be reached, and whether you've been told. */
@@ -207,17 +214,23 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   const goOn = () => {
     if (question) return question.byVoice ? listen() : set({ phase: "working", words: "" });
     if (awaiting) return working();
-    const ends = endsTalking(useAgentStore.getState().items);
+    const ends = ending;
+    ending = null;
     if (ends === "end") return get().stop();
     if (ends === "pause") return pause();
-    if (get().sounds) engine?.cue("yours");
+    // Without "Hey Karm" you're recorded straight away, which has its own sound.
+    if (get().sounds && get().wakeWord) engine?.cue("yours");
     listen();
   };
 
   /** Every second: is it time to let you know something? */
   const tick = () => {
-    const { phase, hearing, sounds } = get();
+    const { phase, hearing, awake, sounds } = get();
     const now = Date.now();
+    if (sounds && phase === "listening" && hearing && awake && now - lastBeep >= BEEP_MS) {
+      lastBeep = now;
+      engine?.cue("still");
+    }
     const free = phase === "working" || (phase === "listening" && !hearing);
     if (gone && !gone.told && free && now - gone.since >= GONE_MS) {
       gone.told = true;
@@ -286,7 +299,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const text = spokenSoFar(s.items);
     const fresh = sentences(text, Math.min(saidUpTo, text.length), over);
     if (fresh.length) saidUpTo = fresh[fresh.length - 1].end;
-    if (over) awaiting = false;
+    if (over) {
+      awaiting = false;
+      ending = endsTalking(s.items);
+    }
     let toSay = fresh.map((f) => f.text).join(" ");
     if (over && !text) toSay = insteadOfSpoken(s.items);
     if (toSay) {
@@ -295,14 +311,33 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     } else if (over && phase !== "speaking") goOn();
   };
 
+  const waitForYou = () => (awaiting ? working() : listen());
+
+  /** You were interrupted: keep what you'd said, and take nothing more down until you're back. */
+  const hold = (said: string) => {
+    const kept = [get().kept, said].filter(Boolean).join(" ");
+    set({ kept });
+    const how = get().wakeWord ? "Say, hey Karm, go on." : "Tap to go on.";
+    if (!get().wakeWord) {
+      pause();
+      return void engine?.say(kept ? `Paused. I kept what you said. ${how}` : `Paused. ${how}`);
+    }
+    say(kept ? `Paused. I kept what you said. ${how}` : "Paused.", waitForYou);
+  };
+
   const onTurn = (heard: string) => {
-    const { phase, wakeWord, awake } = get();
+    const { phase, wakeWord, awake, kept } = get();
+    if (kept && !awake && !question && goesOn(heard)) return say("Go on.", () => listen(true));
     if (phase !== "listening" && phase !== "working") return;
     const called = wakeWord ? saidToKarm(heard) : null;
     if (phase === "working" && called === null) return;
     if (called === null && !awake) return notForKarm();
     const text = called ?? heard;
     const command = commandIn(text);
+    if (!question) {
+      const before = command === "hold" ? "" : saidBeforePause(text);
+      if (before !== null) return hold(before);
+    }
     if (command === "pause") {
       pause();
       return void engine?.say("Paused. Tap to go on.");
@@ -313,6 +348,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       return say("Goodbye.", () => get().stop());
     }
     if (!question) {
+      if (kept && command === "goOn") return say("Go on.", () => listen(true));
+      if (kept && command === "stop") {
+        set({ kept: "" });
+        return say("All right, forgotten.", waitForYou);
+      }
       if (command === "repeat" && lastReply) return say(lastReply, goOn);
       if (command === "stop" && awaiting) {
         awaiting = false;
@@ -324,7 +364,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return say(`I've been working on it for ${minutes(worked())}. ${news}`.trim(), goOn);
       }
     }
-    if (called === "") return question ? listen(true) : say("Yes?", () => listen(true));
+    if (called === "")
+      return question ? listen(true) : say(kept ? "Go on." : "Yes?", () => listen(true));
     if (question?.byVoice) {
       const item = useAgentStore.getState().items.find((it) => it.id === question!.id);
       const answer = yesOrNo(text);
@@ -349,6 +390,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       );
     }
     if (!text.trim()) return listen(true);
+    const message = kept && command === "send" ? kept : [kept, text].filter(Boolean).join(" ");
+    set({ kept: "" });
     if (!awaiting) {
       since = Date.now();
       wordsSaid = 0;
@@ -356,7 +399,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     awaiting = true;
     saidUpTo = 0;
     if (get().sounds) engine?.cue("sent");
-    useAgentStore.getState().send(text, { voice: true });
+    useAgentStore.getState().send(message, { voice: true });
     working();
   };
 
@@ -410,6 +453,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     words: "",
     hearing: false,
     awake: false,
+    kept: "",
     problem: null,
 
     setEnabled(on) {
@@ -440,6 +484,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       saidUpTo = 0;
       asked = new Set();
       lastReply = "";
+      ending = null;
+      set({ kept: "" });
       lastWords = Date.now();
       const mine = engineFor.make({
         onSpeech: () => {
@@ -456,6 +502,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
             set({ phase: "listening", hearing: true, words: called, awake: true });
           } else if (get().phase === "working") someoneSpoke = Date.now();
           else if (awake) set({ words: heard });
+          // At once: whoever interrupted you is already talking.
+          const before = get().awake && !question ? saidBeforePause(called ?? heard) : null;
+          if (before !== null) hold(before);
         },
         onTurn,
         onProblem: (message) => {
@@ -480,6 +529,20 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         follow();
       });
       ticking = setInterval(tick, 1000);
+      let recording = false;
+      const unbeep = useVoiceStore.subscribe(({ phase, awake, sounds }) => {
+        const now = phase === "listening" && awake;
+        if (now && !recording && sounds) {
+          lastBeep = Date.now();
+          mine.cue("recording");
+        }
+        recording = now;
+      });
+      const unfollow = unsubscribe;
+      unsubscribe = () => {
+        unbeep();
+        unfollow();
+      };
       connection(useAgentStore.getState().status);
       listen(true);
       follow();

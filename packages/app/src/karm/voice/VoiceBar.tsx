@@ -34,7 +34,7 @@ const LOOK: Record<Exclude<VoicePhase, "off">, { icon: ReactNode; tap: string; c
 
 /** Takes the place of the message box while you're talking. */
 export function VoiceBar() {
-  const { phase, words, hearing, awake, wakeWord, problem, tap, stop } = useVoiceStore();
+  const { phase, words, hearing, awake, kept, wakeWord, problem, tap, stop } = useVoiceStore();
   const asking = useAgentStore((s) => s.items.some((it) => it.kind === "permission" && !it.answer));
   const offline = useAgentStore((s) => s.status === "offline" || s.status === "connecting");
   if (phase === "off") return null;
@@ -98,6 +98,11 @@ export function VoiceBar() {
         <Typography role="status" sx={{ fontSize: 13, color: "text.secondary" }}>
           {label}
         </Typography>
+        {kept && phase !== "speaking" && (
+          <Typography sx={{ fontSize: 14, color: "text.secondary", overflowWrap: "anywhere" }}>
+            Kept: {kept}
+          </Typography>
+        )}
         {words && (
           <Typography
             sx={{ fontSize: 15, maxHeight: 92, overflowY: "auto", overflowWrap: "anywhere" }}

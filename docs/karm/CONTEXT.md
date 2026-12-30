@@ -744,6 +744,9 @@ app, so nobody downloads anything**, even if that means only English.
   stop listening" pauses, "Hey Karm, goodbye" ends. It's matched in Moonshine's text, which writes the name as karm, calm or
   carb; there's no separate wake word model. While the agent works it's still listened for, so
   you can add something; not while Karm speaks.
+- **Interrupted**: "Karm, pause" in the middle of a sentence keeps what you'd said (`kept`), says so, and waits; "Hey Karm, go
+  on" adds the rest, "send it" sends it as it is, "forget it" drops it. With "Hey Karm" on, only "stop listening" turns the
+  microphone off. While you're being recorded it beeps: twice at the start, then softly every 6 seconds.
 - **Ending it in your own words**: the hidden block lets the agent end or pause the talking with `<conversation-end/>` or
   `<conversation-pause/>` at the very end of its reply. A tag and not a Karm tool, so it works with every agent, in conversations
   already open, and only on the device you're talking to. A few fixed phrases ("goodbye", "stop", "how's it going", "say that

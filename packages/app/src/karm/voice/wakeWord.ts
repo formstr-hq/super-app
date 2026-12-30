@@ -21,14 +21,42 @@ export function saidToKarm(text: string): string | null {
   return rest !== null && LEFT_OVER.test(rest.trim()) ? "" : (rest?.trim() ?? null);
 }
 
+/** Right before one of these words even the odder spellings can only be the name. */
+const LOOSELY = String.raw`(?:(?:hey|hay|ha|a)[\s,]*)?["“]?(?:[kc]arma?|kh?earm|kahrm|caram|[ck]arn|corn|calm|carb|car(?: and)?)`;
+const followedBy = (words: string) =>
+  new RegExp(
+    String.raw`(?:^|[^\p{L}\p{N}])${LOOSELY}["”]?[\s,.!-]+(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
+    "iu",
+  );
+const HOLD = followedBy("pause|paws|hold on");
+const GO_ON = followedBy("go on|continue|resume|carry on");
+
+/** "Karm, pause" in the middle of something: what was said before it. Null if it wasn't said. */
+export function saidBeforePause(text: string): string | null {
+  const m = HOLD.exec(text);
+  return (
+    m &&
+    text
+      .slice(0, m.index)
+      .replace(/[\s,.;:"“-]+$/, "")
+      .trim()
+  );
+}
+/** "Karm, go on", after that. */
+export const goesOn = (text: string): boolean => GO_ON.test(text);
+
 const MODE = "(the |this )?(conversation|companion|voice)( mode)?";
 const COMMANDS = {
-  pause: new RegExp(`^(pause|pause listening|stop listening|pause ${MODE})$`),
+  /** The microphone goes off. */
+  pause: new RegExp(`^(stop listening|pause listening|pause ${MODE})$`),
+  hold: /^(pause|paws|hold on|wait|one moment|just a moment)$/,
+  goOn: /^(go on|continue|resume|carry on)$/,
+  send: /^(send|send it|send that|thats it|thats all)$/,
   end: new RegExp(
     `^((good ?)?bye|bye bye|exit|(end|exit|close|stop|quit|leave|turn off) ${MODE})$`,
   ),
-  /** Only while the agent works. */
-  stop: /^(stop|cancel|stop it|cancel that|stop working|never ?mind|forget it)$/,
+  /** The agent's work, or what you were saying. */
+  stop: /^(stop|cancel|stop it|cancel that|stop working|never ?mind|forget it|start over)$/,
   repeat:
     /^(repeat|repeat that|say that again|say it again|come again|what did you say|what was that|pardon)$/,
   status:

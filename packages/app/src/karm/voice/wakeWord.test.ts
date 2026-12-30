@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { commandIn, saidToKarm } from "./wakeWord";
+import { commandIn, goesOn, saidBeforePause, saidToKarm } from "./wakeWord";
 
 describe("Hey Karm", () => {
   // As the real model wrote them.
@@ -27,9 +27,33 @@ describe("Hey Karm", () => {
     "",
   ])("not to Karm: %s", (text) => expect(saidToKarm(text)).toBeNull());
 
+  // Also as the real model wrote them.
+  it.each([
+    [
+      'Can you open the settings page and then "Carm Pause"?',
+      "Can you open the settings page and then",
+    ],
+    ['I want you to look at the "Karm Paws".', "I want you to look at the"],
+    ["Fix the login and Hakearm pause.", "Fix the login and"],
+    ["Look at the tests and caram hold on.", "Look at the tests and"],
+    ["Fix the login, Karm, pause. Yes, mum?", "Fix the login"],
+    ["A corn paws", ""],
+    ["Car and pause", ""],
+  ])("%s", (text, before) => expect(saidBeforePause(text)).toBe(before));
+  it.each([
+    "Give Karm a pause button.",
+    "Add a Karm pause button.",
+    "Pause the video.",
+    "Hold on.",
+  ])("not a pause: %s", (text) => expect(saidBeforePause(text)).toBeNull());
+  it("hears when to go on", () => {
+    expect(goesOn("Car go on.")).toBe(true);
+    expect(goesOn("Please go on.")).toBe(false);
+  });
+
   it("knows the words for pausing and ending, on their own only", () => {
     expect(commandIn("Stop listening, please.")).toBe("pause");
-    expect(commandIn("Pause.")).toBe("pause");
+    expect(commandIn("Pause.")).toBe("hold");
     expect(commandIn("Goodbye!")).toBe("end");
     expect(commandIn("Exit the conversation.")).toBe("end");
     expect(commandIn("Pause the video when it opens.")).toBeNull();

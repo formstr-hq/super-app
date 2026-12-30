@@ -351,7 +351,7 @@ describe("away from the screen", () => {
   });
 
   it("types and says a few words while it works, and nothing once it's done", async () => {
-    expect(engine.cues).toEqual(["sent"]);
+    expect(engine.cues).toEqual(["recording", "sent"]);
     expect(engine.typing).toBe(true);
     expect(engine.said).toEqual([]);
     vi.advanceTimersByTime(21_000);
@@ -443,5 +443,62 @@ describe("away from the screen", () => {
     expect(engine.said.at(-1)).toMatch(/connected again/);
     await engine.finishSaying();
     expect(engine.typing).toBe(true);
+  });
+});
+
+describe("interrupted in the middle of a sentence", () => {
+  beforeEach(async () => {
+    voice().stop();
+    voice().setWakeWord(true);
+    voice().setSounds(true);
+    await voice().start();
+  });
+
+  it("keeps what you said, confirms, and adds the rest when you're back", async () => {
+    engine.events.onSpeech();
+    engine.events.onWords("Fix the login and, Karm, pause.");
+    // Without waiting for the end of the turn.
+    expect(engine.said.at(-1)).toMatch(/^Paused\. I kept what you said/);
+    await engine.finishSaying();
+    expect(voice()).toMatchObject({ phase: "listening", awake: false, kept: "Fix the login and" });
+    engine.hear("Yes mum, I'm coming.");
+    expect(send).not.toHaveBeenCalled();
+    engine.hear("Car go on.");
+    expect(engine.said.at(-1)).toBe("Go on.");
+    await engine.finishSaying();
+    engine.hear("run the tests.");
+    expect(send).toHaveBeenCalledExactlyOnceWith("Fix the login and run the tests.", {
+      voice: true,
+    });
+    expect(voice().kept).toBe("");
+  });
+
+  it("goes on in one breath, sends it as it is, or forgets it", async () => {
+    const keep = async () => {
+      engine.events.onWords("Hey Karm, fix the login, Karm, pause.");
+      await engine.finishSaying();
+    };
+    await keep();
+    engine.hear("Hey Karm, forget it.");
+    expect(voice().kept).toBe("");
+    await engine.finishSaying();
+    await keep();
+    engine.hear("Hey Karm, send it.");
+    expect(send).toHaveBeenLastCalledWith("fix the login", { voice: true });
+  });
+
+  it("beeps while you're recorded, and not otherwise", async () => {
+    vi.useFakeTimers();
+    voice().stop();
+    await voice().start();
+    expect(engine.cues).toEqual(["recording"]);
+    engine.events.onSpeech();
+    vi.advanceTimersByTime(13_000);
+    expect(engine.cues).toEqual(["recording", "still", "still"]);
+    engine.events.onWords("Hello, Karm, pause.");
+    await engine.finishSaying();
+    vi.advanceTimersByTime(60_000);
+    expect(engine.cues).toHaveLength(3);
+    vi.useRealTimers();
   });
 });
