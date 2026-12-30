@@ -1854,7 +1854,12 @@ function messageIdOf(params: any): string | undefined {
 
 /** The start of an answer, on one line, for a notification. */
 function preview(text: string): string {
-  const oneLine = text.replace(/\s+/g, " ").trim();
+  // In conversation mode the agent sums up its answer to be read aloud: that's the best line.
+  const spoken = /<spoken>([\s\S]*?)(<\/spoken>|$)/.exec(text)?.[1].trim();
+  const oneLine = (spoken || text)
+    .replace(/<\/?spoken>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return oneLine.length > 240 ? `${oneLine.slice(0, 239)}…` : oneLine;
 }
 

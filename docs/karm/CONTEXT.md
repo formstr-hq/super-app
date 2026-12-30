@@ -723,6 +723,35 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Left out:** servers that need a sign-in page (OAuth), and connections shared between computers.
 - **Test:** `build:sidecar`, then `tsx e2e-connections.mts <agent id> [model]` in `packages/home-node`.
 
+### Conversation mode (branch `feat/karm-conversation-mode`, 30 Dec)
+
+Talk with the agent and hear a short reply. The founder's terms: it can be turned off, and **everything ships in the
+app, so nobody downloads anything**, even if that means only English.
+
+- **One device does it all** (`app/src/karm/voice/`): Silero VAD hears you, Moonshine base writes it down, Kitten TTS 2
+  speaks, in a worker with ONNX Runtime (WASM, one thread: app webviews can't have more). Sound never leaves the device.
+  Chosen over the phone's own speech services, which differ per phone, may need a language download or send sound away.
+- **The files** (about 110 MB, `public/voice`, not in git) come from `scripts/voice-files.mjs`, which runs before every build
+  with fixed versions and checksums. All MIT or Apache-2.0; Kitten's own dictionary is used instead of espeak (GPL). In a
+  browser they do have to be loaded, once, when you start.
+- **The agent writes what's said** (`spokenReply.ts`): a hidden `<karm-voice>` block goes with each spoken message and asks for
+  a summary between `<spoken>` tags, for hearing and not reading. Only that is read aloud, sentence by sentence as it
+  arrives. Without it, the start of the answer is read.
+- **Turns** (`voiceStore.ts`): what you say is written down in every short pause; 1.6 s of quiet sends it. Karm doesn't
+  listen while it speaks or the agent works, so it can't hear itself. Tap to interrupt or add something.
+- **"Hey Karm"** (`wakeWord.ts`, on by default, Settings → General): others may be talking nearby, so only what follows it is
+  sent; the rest is dropped and not shown. A tap, or "Hey Karm" alone, gives 10 seconds to start without it. "Hey Karm,
+  stop listening" pauses, "Hey Karm, goodbye" ends. It's matched in Moonshine's text, which writes the name as karm, calm or
+  carb; there's no separate wake word model. It isn't heard while Karm speaks or the agent works.
+- **Permission by voice**: the question is read out and only a plain yes counts (after "Hey Karm"), for once. What can't be read out faithfully
+  (long commands, pipes and other signs) has to be answered on the screen.
+- **The microphone is let go** on pause, on End, when another conversation or page opens, and after 5 quiet minutes
+  (30 while it waits for "Hey Karm").
+- **Linux**: WebKitGTK needs `enable-media-stream` (`lib.rs`) and GStreamer's plugins (in the AppImage, required by deb and rpm).
+- **Phones** use the smaller voice (`pico`), which is twice as fast. The screen is kept on while talking.
+- **Test**: `speech.test.ts` has the real models say sentences and listens to them.
+- **Not built**: other languages, interrupting by speaking, talking with the screen off.
+
 ### Standalone app screens removed (29 Dec)
 
 - **Forms, Calendar, Kanban and Drive stand-ins are gone from Karm.** Their pages, components, stores,

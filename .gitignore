@@ -23,3 +23,6 @@ CLAUDE.md
 .playwright-mcp/
 .verify-shots/
 .local-tarballs/
+
+# Speech models, fetched by packages/app/scripts/voice-files.mjs
+packages/app/public/voice/

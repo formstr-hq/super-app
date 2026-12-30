@@ -1,0 +1,128 @@
+// @vitest-environment node
+/**
+ * The real models: say a sentence, then listen to it. Needs public/voice
+ * (`pnpm voice-files`, also part of every build); skipped without it.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { beforeAll, describe, expect, it } from "vitest";
+
+import { loadModels, type Models } from "./files";
+import { Framer, joined, TurnListener } from "./hearing";
+import { VOICE_RATE } from "./rate";
+import { saidToKarm } from "./wakeWord";
+
+const dir = resolve(process.cwd(), "public/voice");
+const bare = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Share of words that came through, in order. */
+function likeness(a: string, b: string): number {
+  const x = bare(a).split(" ");
+  const y = bare(b).split(" ");
+  const best = x.map(() => new Array<number>(y.length).fill(0));
+  for (let i = 0; i < x.length; i++)
+    for (let j = 0; j < y.length; j++)
+      best[i][j] =
+        x[i] === y[j]
+          ? 1 + (best[i - 1]?.[j - 1] ?? 0)
+          : Math.max(best[i - 1]?.[j] ?? 0, best[i]?.[j - 1] ?? 0);
+  return best[x.length - 1][y.length - 1] / Math.max(x.length, y.length);
+}
+
+describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real models", () => {
+  const models = {} as Record<"nano" | "pico", Models>;
+  beforeAll(async () => {
+    const get = async (name: string) => {
+      const b = readFileSync(resolve(dir, name));
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+    };
+    models.nano = await loadModels(get, "nano", "eleanor");
+    models.pico = await loadModels(get, "pico", "eleanor");
+  }, 60_000);
+
+  async function heard(size: "nano" | "pico", ...turns: string[]) {
+    const { speaker, detector, transcriber } = models[size];
+    const out: string[] = [];
+    let words = 0;
+    const listener = new TurnListener(detector, transcriber, {
+      onSpeech() {},
+      onWords: () => void words++,
+      onTurn: (t) => void out.push(t),
+    });
+    const framer = new Framer(VOICE_RATE);
+    for (const turn of turns) {
+      const parts: Float32Array[] = [];
+      for await (const p of speaker.say(turn)) parts.push(p);
+      // A quiet room isn't silence.
+      const sound = joined([...parts, new Float32Array(VOICE_RATE * 2)]).map(
+        (v) => v + (Math.random() - 0.5) * 0.004,
+      );
+      for (const frame of framer.add(sound)) await listener.hear(frame);
+    }
+    return { out, words };
+  }
+
+  it.each([
+    ["nano", "I fixed the login problem, and all the tests pass now."],
+    ["nano", "Can you look at the pull request and tell me what is still missing?"],
+    ["pico", "There are two choices here. The first one is faster, but it needs a new server."],
+    ["pico", "I would merge it today and look at the settings page tomorrow."],
+  ] as const)(
+    "%s says something that's heard right: %s",
+    async (size, text) => {
+      const { out } = await heard(size, text);
+      console.log(size, JSON.stringify(out));
+      expect(out).toHaveLength(1);
+      expect(likeness(text, out[0])).toBeGreaterThan(0.85);
+    },
+    30_000,
+  );
+
+  it("tells two turns apart and ignores noise", async () => {
+    const { out } = await heard(
+      "pico",
+      "Please run the tests again.",
+      "Now open the settings page.",
+    );
+    console.log(JSON.stringify(out));
+    expect(out).toHaveLength(2);
+    const { detector, transcriber } = models.pico;
+    const events: string[] = [];
+    const l = new TurnListener(detector, transcriber, {
+      onSpeech: () => void events.push("speech"),
+      onWords: () => void events.push("words"),
+      onTurn: () => void events.push("turn"),
+    });
+    for (let i = 0; i < 200; i++)
+      await l.hear(new Float32Array(512).map(() => (Math.random() - 0.5) * 0.1));
+    expect(events).toEqual([]);
+  }, 30_000);
+
+  it("hears its own name", async () => {
+    const { out } = await heard(
+      "nano",
+      "Hey Karm, run the tests again.",
+      "I will call you later. Hey Karm, what is still missing?",
+      "I will call them later today.",
+    );
+    console.log(JSON.stringify(out));
+    expect(out.map((t) => saidToKarm(t) && bare(saidToKarm(t)!))).toEqual([
+      "run the tests again",
+      "what is still missing",
+      null,
+    ]);
+  }, 30_000);
+
+  it("says words that aren't in the dictionary", async () => {
+    const { out } = await heard("nano", "Kevin renamed the zorbinator file, version 2.14.");
+    console.log(JSON.stringify(out));
+    expect(out[0]).toMatch(/kevin/i);
+    expect(out[0]).toMatch(/fourteen|14|one four/i);
+  }, 30_000);
+});

@@ -111,6 +111,13 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      # Speech models for conversation mode, which ship inside the app.
+      - uses: actions/cache@v4
+        with:
+          path: packages/app/node_modules/.cache/karm-voice
+          key: karm-voice-${{ hashFiles('packages/app/scripts/voice-files.mjs') }}
+          enableCrossOsArchive: true
+
       # tauri.conf.json's beforeBuildCommand builds core, the web app and the
       # home-node sidecar for this target.
       - name: Build
@@ -188,6 +195,13 @@ jobs:
           cache: gradle
 
       - run: pnpm install --frozen-lockfile
+
+      # Speech models for conversation mode, which ship inside the app.
+      - uses: actions/cache@v4
+        with:
+          path: packages/app/node_modules/.cache/karm-voice
+          key: karm-voice-${{ hashFiles('packages/app/scripts/voice-files.mjs') }}
+          enableCrossOsArchive: true
 
       - name: Build web app
         run: |

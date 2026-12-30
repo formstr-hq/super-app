@@ -21,6 +21,7 @@ import {
   SquarePen,
   Square,
   Terminal,
+  Volume2,
   X,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -39,6 +40,9 @@ import { ConnectPrompt, KarmTabs } from "./KarmScreen";
 import { Markdown } from "./Markdown";
 import { OptionPicker } from "./OptionPicker";
 import { troubleLabel } from "./trouble";
+import { partsOf } from "./voice/spokenReply";
+import { TalkButton, VoiceBar } from "./voice/VoiceBar";
+import { useVoiceStore } from "./voice/voiceStore";
 
 /** When the context is this full, suggest a new conversation. */
 const FULL_AT = 0.6;
@@ -349,6 +353,18 @@ function ThinkingDots({ label }: { label: string }) {
   );
 }
 
+/** What was, or would be, read aloud in conversation mode. */
+function Spoken({ text }: { text: string }) {
+  return (
+    <Box sx={{ display: "flex", gap: 1, my: 0.75, fontSize: 14.5, lineHeight: 1.55 }}>
+      <Box component="span" title="Read aloud" sx={{ color: "text.secondary", pt: "3px" }}>
+        <Volume2 size={15} />
+      </Box>
+      <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>{text}</Box>
+    </Box>
+  );
+}
+
 function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: boolean }) {
   switch (item.kind) {
     case "user":
@@ -389,7 +405,13 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
       return (
         <Box sx={{ px: 2, py: 0.5 }}>
           <Box sx={{ maxWidth: "100%", px: 0.5 }}>
-            <Markdown text={item.text} />
+            {partsOf(item.text).map((part, i) =>
+              part.spoken ? (
+                <Spoken key={i} text={part.text} />
+              ) : (
+                <Markdown key={i} text={part.text} />
+              ),
+            )}
           </Box>
         </Box>
       );
@@ -559,6 +581,7 @@ export function AgentPage() {
   const fresh = useNewConversation();
   const { connect, retryNow, send, stop } = useAgentStore.getState();
   const busy = useBusy();
+  const talking = useVoiceStore((s) => s.phase !== "off");
   const [text, setText] = useState(activeTab?.draft ?? "");
   const [listOpen, setListOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -569,6 +592,9 @@ export function AgentPage() {
   useEffect(() => {
     void connect();
   }, [connect]);
+
+  // Never listening where you can't see it.
+  useEffect(() => () => useVoiceStore.getState().stop(), []);
 
   // Each tab keeps its own unsent text.
   useEffect(() => {
@@ -836,7 +862,8 @@ export function AgentPage() {
               />
             </Box>
           )}
-          <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
+          <VoiceBar />
+          <Box sx={{ px: 1.5, display: talking ? "none" : "flex", gap: 1, alignItems: "flex-end" }}>
             <TextField
               fullWidth
               multiline
@@ -856,6 +883,7 @@ export function AgentPage() {
               }}
               sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
             />
+            {!text.trim() && <TalkButton disabled={!ready} />}
             {busy && !text.trim() ? (
               <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
                 <Square size={16} />
