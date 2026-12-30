@@ -1,21 +1,20 @@
 /**
- * "Hey Jarvis" wakes Karm: a name Moonshine knows and nobody says by accident.
- * It doesn't know "Karm", and writes something else for it every time.
+ * "Hey partner" wakes Karm. Everyday words, so Moonshine gets them right, also
+ * in noise; it writes something else for "Karm" every time.
  */
 
-const NAME = String.raw`(?:j[aeu]r?[vb][aeiou]s)`;
-/** What it wrote for real people's "Jarvis". Everyday words, so only right after "hey". */
-const NEARLY = String.raw`(?:jobs|job (?:is|as|his|this)|jar(?:s| is)|java(?:s|'s| is)|charvis|jarv\w*|jervis|javis|joe?vis)`;
-const HEY = String.raw`(?:hey|hay|hi|okay|ok|pay|a)[\s,.!-]+`;
-/** On its own only at the start of a sentence: people may talk about it. */
-const WAKE = new RegExp(
-  String.raw`(?:(?:^|[^\p{L}\p{N}])(?:${HEY}${NAME}|(?:hey|hay)[\s,.!-]+${NEARLY})|(?:^|[.!?])["“\s]*${NAME})(?![\p{L}\p{N}'’])[\s,.!?:;-]*`,
-  "iu",
-);
+const NAME = String.raw`(?:part?ners?|pardners?|partna\w*)`;
+/** What it may make of it, right after "hey". */
+const NEARLY = String.raw`(?:${NAME}|part (?:no|now|know|her|nah)|pardon)`;
+const GAP = String.raw`["”]?[\s,.!-]+`;
+const HEY = String.raw`(?:hey|hay|howdy)`;
+/** People talk about partners: without "hey" only as a call, at the start of a sentence. */
+const CALL = String.raw`(?:(?:^|[^\p{L}\p{N}])${HEY}${GAP}${NEARLY}|^\W*(?:pay|hi|they|k|okay|ok)${GAP}${NAME}|(?:^|[.!?])["“\s]*${NAME}(?=[,.!]|$))`;
+const WAKE = new RegExp(String.raw`${CALL}(?![\p{L}\p{N}'’])[\s,.!?:;-]*`, "iu");
 /** A short sound can make it write the same thing over and over, cut off at the end. */
-const LEFT_OVER = /^(hey|hay)?[\s,]*(j\w{0,5})?$/i;
+const LEFT_OVER = /^(hey|hay)?[\s,]*(pa\w{0,6})?$/i;
 
-/** What's said to Karm after "Hey Jarvis"; "" if that was all, null if it wasn't said. */
+/** What's said to Karm after "Hey partner"; "" if that was all, null if it wasn't said. */
 export function saidToKarm(text: string): string | null {
   let rest: string | null = null;
   for (let m = WAKE.exec(text); m; m = WAKE.exec(rest)) {
@@ -29,13 +28,13 @@ export function saidToKarm(text: string): string | null {
 
 const followedBy = (words: string) =>
   new RegExp(
-    String.raw`(?:^|[^\p{L}\p{N}])(?:(?:${HEY})?["“]?${NAME}|(?:hey|hay)[\s,.!-]+${NEARLY})["”]?[\s,.!-]+(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
+    String.raw`(?:^|[^\p{L}\p{N}])(?:${HEY}${GAP}${NEARLY}|${NAME})${GAP}(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
     "iu",
   );
 const HOLD = followedBy("pause|paws|hold on");
 const GO_ON = followedBy("go on|continue|resume|carry on");
 
-/** "Jarvis, pause" in the middle of something: what was said before it. Null if it wasn't said. */
+/** "Partner, pause" in the middle of something: what was said before it. Null if it wasn't said. */
 export function saidBeforePause(text: string): string | null {
   const m = HOLD.exec(text);
   return (
@@ -46,7 +45,7 @@ export function saidBeforePause(text: string): string | null {
       .trim()
   );
 }
-/** "Jarvis, go on", after that. */
+/** "Partner, go on", after that. */
 export const goesOn = (text: string): boolean => GO_ON.test(text);
 
 const MODE = "(the |this )?(conversation|companion|voice)( mode)?";

@@ -37,7 +37,7 @@ export interface Engine {
 
 /**
  * It's your turn and you're being recorded, and still are; your message is on
- * its way; from now on only "Hey Jarvis" is heard; something's wrong.
+ * its way; from now on only "Hey partner" is heard; something's wrong.
  */
 export type Cue = "recording" | "still" | "sent" | "asleep" | "problem";
 const NOTES: Record<Cue, number[]> = {

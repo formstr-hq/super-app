@@ -44,13 +44,13 @@ export function VoiceSettings() {
       </Row>
       {works && enabled && (
         <Row
-          title="Wait for “Hey Jarvis”"
-          hint="Say it once, then just talk. After a pause, or a minute of quiet, others can talk without being heard until you say it again. “Jarvis, pause” and “Goodbye” work any time."
+          title="Wait for “Hey partner”"
+          hint="Say it once, then just talk. After a pause, or a minute of quiet, others can talk without being heard until you say it again. “Partner, pause” and “Goodbye” work any time."
         >
           <Switch
             checked={wakeWord}
             onChange={(e) => setWakeWord(e.target.checked)}
-            inputProps={{ "aria-label": "Wait for “Hey Jarvis”" }}
+            inputProps={{ "aria-label": "Wait for “Hey partner”" }}
           />
         </Row>
       )}

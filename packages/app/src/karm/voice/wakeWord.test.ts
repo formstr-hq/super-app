@@ -2,46 +2,43 @@ import { describe, expect, it } from "vitest";
 
 import { commandIn, goesOn, saidBeforePause, saidToKarm } from "./wakeWord";
 
-describe("Hey Jarvis", () => {
+describe("Hey partner", () => {
   // As the real model wrote them.
   it.each([
-    ["Hey Jarvis, open the settings page.", "open the settings page."],
-    ["Hey Jarvis go on", "go on"],
-    // From a real voice.
-    ["hey job is for something", "for something"],
-    ["Hey jobs, run the tests.", "run the tests."],
-    ["Hey job is", ""],
-    ["Jarvis open the settings page", "open the settings page"],
-    ["See you later, hey Jarvis, run it again.", "run it again."],
-    ["See you later. Jarvis, run it again.", "run it again."],
-    ["Hey Jarvis.", ""],
-    ["Jarvis", ""],
-    ["Hey Jarvis hey Jarvis hey Jarvis hey Jar", ""],
-    ["Hey Jarvis, tell them hey Jarvis works.", "tell them hey Jarvis works."],
+    ["Hey partner, open the settings page.", "open the settings page."],
+    ["Hey partner yes", "yes"],
+    ["Pay partner yes", "yes"],
+    ["K partner open the settings page", "open the settings page"],
+    ["Howdy, partner. Run the tests.", "Run the tests."],
+    ["See you later, hey partner, run it again.", "run it again."],
+    ["See you later. Partner, run it again.", "run it again."],
+    ["Hey partner.", ""],
+    ["Partner", ""],
+    ["Hey partner hey partner hey partner hey par", ""],
+    ["Hey partner, tell them hey partner works.", "tell them hey partner works."],
   ])("%s", (text, rest) => expect(saidToKarm(text)).toBe(rest));
 
   it.each([
     "And many people have to go.",
-    "I told Jarvis to do it.",
-    "Hey Travis, how are you?",
-    "The job is done.",
-    "Job is finished, let's go.",
+    "I need a partner for this.",
+    "We pay partners every month.",
+    "Partner programs are expensive.",
     "Hey, come here.",
-    "Jarvis's work is good.",
+    "My partner, she said no.",
     "",
   ])("not to Karm: %s", (text) => expect(saidToKarm(text)).toBeNull());
 
   it.each([
-    ["Look at the tests and then Jarvis pause.", "Look at the tests and then"],
-    ["Fix the login and, hey Jarvis, hold on.", "Fix the login and"],
-    ["Fix the login, Jarvis, pause. Yes, mum?", "Fix the login"],
+    ["Look at the tests and then partner pause.", "Look at the tests and then"],
+    ["Fix the login and, hey partner, hold on.", "Fix the login and"],
+    ["Fix the login, partner, pause. Yes, mum?", "Fix the login"],
   ])("%s", (text, before) => expect(saidBeforePause(text)).toBe(before));
-  it.each(["Give Jarvis a pause button.", "Add a Jarvis pause button.", "Pause the video."])(
+  it.each(["Give the partner a pause button.", "Add a partner pause button.", "Pause the video."])(
     "not a pause: %s",
     (text) => expect(saidBeforePause(text)).toBeNull(),
   );
   it("hears when to go on", () => {
-    expect(goesOn("Jarvis go on.")).toBe(true);
+    expect(goesOn("Partners go on.")).toBe(true);
     expect(goesOn("Please go on.")).toBe(false);
   });
 

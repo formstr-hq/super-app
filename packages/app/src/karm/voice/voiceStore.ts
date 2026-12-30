@@ -1,12 +1,12 @@
 /**
  * Conversation mode: you talk, your agent works, and you hear a short reply.
  *
- * It takes turns. While the agent works only "Hey Jarvis" is listened for; while
+ * It takes turns. While the agent works only "Hey partner" is listened for; while
  * a reply is read out, only someone who is clearly starting to talk stops it.
  * Tap to interrupt or add something.
- * "Hey Jarvis" (or a tap) opens the conversation, and then you just talk. Once
+ * "Hey partner" (or a tap) opens the conversation, and then you just talk. Once
  * it's paused or has gone quiet, and while the agent works, what others say
- * nearby is dropped, unseen, until "Hey Jarvis". Unless that's turned off.
+ * nearby is dropped, unseen, until "Hey partner". Unless that's turned off.
  */
 import { create } from "zustand";
 
@@ -52,14 +52,14 @@ const GONE_MS = 10_000;
 const BEEP_MS = 6000;
 /** Nobody has said anything for this long: let go of the microphone. */
 const IDLE_MS = 5 * 60_000;
-/** The same, when "Hey Jarvis" should still work after a while. */
+/** The same, when "Hey partner" should still work after a while. */
 const WAITING_MS = 30 * 60_000;
 /**
- * "Hey Jarvis" or a tap opens the conversation: then you just talk. It closes
+ * "Hey partner" or a tap opens the conversation: then you just talk. It closes
  * when you say so, or after this much quiet when it's your turn.
  */
 const OPEN_MS = 60_000;
-/** A yes without "Hey Jarvis" counts for this long after the question. */
+/** A yes without "Hey partner" counts for this long after the question. */
 const ANSWER_MS = 15_000;
 /** After longer work, whoever talks may be talking to someone else. */
 const NEAR_S = 120;
@@ -83,7 +83,7 @@ interface VoiceState {
   /** Offered at all on this device (Settings → General). */
   enabled: boolean;
   voice: string;
-  /** Only what follows "Hey Jarvis" is for the agent. */
+  /** Only what follows "Hey partner" is for the agent. */
   wakeWord: boolean;
   /** Typing and a few words while the agent works, and a sound when it's your turn. */
   sounds: boolean;
@@ -92,9 +92,9 @@ interface VoiceState {
   words: string;
   /** You're speaking right now. */
   hearing: boolean;
-  /** What you say now goes to the agent, without "Hey Jarvis" first. */
+  /** What you say now goes to the agent, without "Hey partner" first. */
   awake: boolean;
-  /** What you'd said when you were interrupted ("Jarvis, pause"). Goes first when you go on. */
+  /** What you'd said when you were interrupted ("Partner, pause"). Goes first when you go on. */
   kept: string;
   problem: string | null;
   setEnabled(on: boolean): void;
@@ -151,7 +151,7 @@ const open = (it: AgentItem): it is Extract<AgentItem, { kind: "permission" }> =
   it.kind === "permission" && !it.answer;
 
 export const useVoiceStore = create<VoiceState>((set, get) => {
-  /** `openFor`: how long you can start talking without "Hey Jarvis". */
+  /** `openFor`: how long you can start talking without "Hey partner". */
   const listen = (openFor = 0) => {
     clearTimeout(idle);
     clearTimeout(dozeOff);
@@ -171,7 +171,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     set({ phase: "listening", words: "", hearing: false, awake: !!openFor || !wakeWord });
   };
 
-  /** Nothing was said to Karm: wait for "Hey Jarvis", or for the agent if it's at work. */
+  /** Nothing was said to Karm: wait for "Hey partner", or for the agent if it's at work. */
   const notForKarm = () => {
     if (cut && !cut.held) return readOn(true);
     if (awaiting && !question) return working();
@@ -196,7 +196,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     utter(text, then);
   };
 
-  /** The same, but someone who starts talking stops it. `byName`: only with "Hey Jarvis". */
+  /** The same, but someone who starts talking stops it. `byName`: only with "Hey partner". */
   const readOut = (text: string, then: () => void, byName = false) => {
     // More of the same: keep listening to who may be talking already.
     if (!reply || get().phase !== "speaking") engine?.listen(true);
@@ -248,7 +248,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   const worked = () => (Date.now() - since) / 1000;
 
   const working = () => {
-    // Only "Hey Jarvis" counts now, so you can add something without touching anything.
+    // Only "Hey partner" counts now, so you can add something without touching anything.
     if (get().wakeWord) engine?.listen();
     else void engine?.deaf();
     clearTimeout(idle);
@@ -293,7 +293,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       return say("I've lost the connection to your computer. I'll tell you when it's back.", goOn);
     }
     if (phase !== "working" || !awaiting || question || gone || !sounds) return;
-    // Not on top of someone who may be saying "Hey Jarvis".
+    // Not on top of someone who may be saying "Hey partner".
     if (now - someoneSpoke < 4000) return;
     if (now - Math.max(lastWords, since) < wordsAfter(worked()) * 1000) return;
     say(fewWords(wordsSaid++, worked()), goOn);
@@ -374,7 +374,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const kept = [get().kept, said].filter(Boolean).join(" ");
     if (cut) cut.held = true; // the rest of the reply waits too
     set({ kept });
-    const how = get().wakeWord ? "Say, hey Jarvis, go on." : "Tap to go on.";
+    const how = get().wakeWord ? "Say, hey partner, go on." : "Tap to go on.";
     if (!get().wakeWord) {
       pause();
       return void engine?.say(kept ? `Paused. I kept what you said. ${how}` : `Paused. ${how}`);
@@ -554,7 +554,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       reply = cut = null;
       set({ kept: "" });
       lastWords = Date.now();
-      /** "Hey Jarvis" was heard in this turn, and you've been told so. */
+      /** "Hey partner" was heard in this turn, and you've been told so. */
       let named = false;
       const mine = engineFor.make({
         onSpeech: () => {

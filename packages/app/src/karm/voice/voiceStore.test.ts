@@ -240,7 +240,7 @@ describe("conversation mode", () => {
   });
 });
 
-describe("“Hey Jarvis”", () => {
+describe("“Hey partner”", () => {
   beforeEach(async () => {
     voice().stop();
     voice().setWakeWord(true);
@@ -263,7 +263,7 @@ describe("“Hey Jarvis”", () => {
     engine.hear("And many people have to go.");
     expect(voice().words).toBe(""); // not shown either
     expect(send).not.toHaveBeenCalled();
-    engine.hear("See you. Hey Jarvis, run the tests.");
+    engine.hear("See you. Hey partner, run the tests.");
     expect(send).toHaveBeenLastCalledWith("run the tests.", { voice: true });
     await reply();
     vi.advanceTimersByTime(50_000);
@@ -276,7 +276,7 @@ describe("“Hey Jarvis”", () => {
 
   it("answers to its name alone", async () => {
     quiet();
-    engine.hear("Hey Jarvis");
+    engine.hear("Hey partner");
     expect(engine.said.at(-1)).toBe("Yes?");
     await engine.finishSaying();
     engine.hear("Run the tests");
@@ -286,9 +286,9 @@ describe("“Hey Jarvis”", () => {
   it("lets you know it heard its name, also when it was listening already", () => {
     expect(engine.cues).toEqual(["recording"]);
     engine.events.onSpeech();
-    engine.events.onWords("Hey Jarvis,");
+    engine.events.onWords("Hey partner,");
     expect(engine.cues).toEqual(["recording", "recording"]);
-    engine.events.onWords("Hey Jarvis, run the tests.");
+    engine.events.onWords("Hey partner, run the tests.");
     expect(engine.cues).toHaveLength(2);
   });
 
@@ -299,7 +299,7 @@ describe("“Hey Jarvis”", () => {
     vi.advanceTimersByTime(15_000);
     for (const t of ["Yes.", "Yeah.", "Sure."]) engine.hear(t);
     expect(answer).not.toHaveBeenCalled();
-    engine.hear("Hey Jarvis, yes.");
+    engine.hear("Hey partner, yes.");
     expect(answer).toHaveBeenCalledTimes(1);
     asks("npm run lint");
     await engine.finishSaying();
@@ -398,10 +398,10 @@ describe("away from the screen", () => {
     expect(engine.typing).toBe(true);
   });
 
-  it("hears “Hey Jarvis” while it works, and nothing else", () => {
+  it("hears “Hey partner” while it works, and nothing else", () => {
     engine.hear("Shall we have lunch?");
     expect(voice().phase).toBe("working");
-    engine.hear("Hey Jarvis, and the docs too.");
+    engine.hear("Hey partner, and the docs too.");
     expect(send).toHaveBeenCalledExactlyOnceWith("and the docs too.", { voice: true });
     expect(voice().phase).toBe("working");
   });
@@ -409,17 +409,17 @@ describe("away from the screen", () => {
   it("tells how it's going, stops the work, and repeats itself", async () => {
     vi.advanceTimersByTime(15_000);
     writes("I found the cause. Now fixing it.");
-    engine.hear("Hey Jarvis, how's it going?");
+    engine.hear("Hey partner, how's it going?");
     expect(engine.said.at(-1)).toBe(
       "I've been working on it for less than a minute. I found the cause. Now fixing it.",
     );
     await engine.finishSaying();
     writes("<spoken>Half of it is done.</spoken>");
     await engine.finishSaying();
-    engine.hear("Hey Jarvis, say that again.");
+    engine.hear("Hey partner, say that again.");
     expect(engine.said.slice(-2)).toEqual(["Half of it is done.", "Half of it is done."]);
     await engine.finishSaying();
-    engine.hear("Hey Jarvis, stop.");
+    engine.hear("Hey partner, stop.");
     expect(cancel).toHaveBeenCalledOnce();
     expect(engine.said.at(-1)).toBe("Stopped.");
     await engine.finishSaying();
@@ -463,14 +463,14 @@ describe("interrupted in the middle of a sentence", () => {
 
   it("keeps what you said, confirms, and adds the rest when you're back", async () => {
     engine.events.onSpeech();
-    engine.events.onWords("Fix the login and, Jarvis, pause.");
+    engine.events.onWords("Fix the login and, partner, pause.");
     // Without waiting for the end of the turn.
     expect(engine.said.at(-1)).toMatch(/^Paused\. I kept what you said/);
     await engine.finishSaying();
     expect(voice()).toMatchObject({ phase: "listening", awake: false, kept: "Fix the login and" });
     engine.hear("Yes mum, I'm coming.");
     expect(send).not.toHaveBeenCalled();
-    engine.hear("Jarvis go on.");
+    engine.hear("Partner go on.");
     expect(engine.said.at(-1)).toBe("Go on.");
     await engine.finishSaying();
     engine.hear("run the tests.");
@@ -482,15 +482,15 @@ describe("interrupted in the middle of a sentence", () => {
 
   it("goes on in one breath, sends it as it is, or forgets it", async () => {
     const keep = async () => {
-      engine.events.onWords("Hey Jarvis, fix the login, Jarvis, pause.");
+      engine.events.onWords("Hey partner, fix the login, partner, pause.");
       await engine.finishSaying();
     };
     await keep();
-    engine.hear("Hey Jarvis, forget it.");
+    engine.hear("Hey partner, forget it.");
     expect(voice().kept).toBe("");
     await engine.finishSaying();
     await keep();
-    engine.hear("Hey Jarvis, send it.");
+    engine.hear("Hey partner, send it.");
     expect(send).toHaveBeenLastCalledWith("fix the login", { voice: true });
   });
 
@@ -502,7 +502,7 @@ describe("interrupted in the middle of a sentence", () => {
     engine.events.onSpeech();
     vi.advanceTimersByTime(13_000);
     expect(engine.cues).toEqual(["recording", "still", "still"]);
-    engine.events.onWords("Hello, Jarvis, pause.");
+    engine.events.onWords("Hello, partner, pause.");
     await engine.finishSaying();
     vi.advanceTimersByTime(60_000);
     expect(engine.cues).toHaveLength(3);
@@ -558,23 +558,23 @@ describe("interrupting a reply by voice", () => {
     expect(engine.said.at(-1)).toBe("The tests pass. Shall I merge it?");
     interrupt("In two minutes, I promise.");
     expect(voice().phase).toBe("speaking");
-    interrupt("Hey Jarvis, merge it.");
-    engine.events.onTurn("Hey Jarvis, merge it.");
+    interrupt("Hey partner, merge it.");
+    engine.events.onTurn("Hey partner, merge it.");
     expect(send).toHaveBeenCalledExactlyOnceWith("merge it.", { voice: true });
   });
 
   it("pauses the reply and reads the rest when you're back, or drops it", async () => {
     await reading(true);
-    interrupt("Hey Jarvis, pause.");
+    interrupt("Hey partner, pause.");
     expect(engine.said.at(-1)).toBe("Paused.");
     await engine.finishSaying();
     engine.hear("Hello, who's there?");
     expect(voice().phase).toBe("listening");
-    engine.hear("Hey Jarvis, go on.");
+    engine.hear("Hey partner, go on.");
     expect(engine.said.at(-1)).toBe("The tests pass. Shall I merge it?");
     const n = engine.said.length;
-    interrupt("Hey Jarvis, stop.");
-    engine.events.onTurn("Hey Jarvis, stop.");
+    interrupt("Hey partner, stop.");
+    engine.events.onTurn("Hey partner, stop.");
     expect(voice().phase).toBe("listening");
     expect(engine.said).toHaveLength(n);
     expect(send).not.toHaveBeenCalled();
