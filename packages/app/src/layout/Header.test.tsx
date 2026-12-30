@@ -21,8 +21,6 @@ beforeEach(() => {
   });
   (useSettingsStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
     toggleSidebar: vi.fn(),
-    aiPanelOpen: false,
-    setAIPanelOpen: vi.fn(),
     themeMode: "light",
     toggleTheme: vi.fn(),
   });

@@ -4,7 +4,6 @@ import { useTheme } from "@mui/material/styles";
 import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 
-import { AIChatPanel } from "../components/ai/AIChatPanel";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
@@ -18,7 +17,7 @@ import { Header } from "./Header";
 import { Sidebar, SIDEBAR_WIDTH } from "./Sidebar";
 
 export function AppShell() {
-  const { sidebarOpen, aiPanelOpen, setSidebarOpen } = useSettingsStore();
+  const { sidebarOpen, setSidebarOpen } = useSettingsStore();
   const openAuthModal = useAuthStore((s) => s.openAuthModal);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -122,8 +121,6 @@ export function AppShell() {
           flexDirection: "column",
           flex: 1,
           minWidth: 0,
-          mr: isDesktop && aiPanelOpen ? "380px" : 0,
-          transition: "margin 200ms ease",
         }}
       >
         <UpdateBar />
@@ -151,27 +148,6 @@ export function AppShell() {
           )}
         </Box>
       </Box>
-
-      {/* AI Chat Panel — desktop docked right */}
-      {isDesktop && (
-        <Box sx={{ position: "fixed", top: 0, right: 0, bottom: 0, zIndex: theme.zIndex.drawer }}>
-          <AIChatPanel />
-        </Box>
-      )}
-
-      {/* AI Chat Panel — mobile full-screen overlay */}
-      {!isDesktop && aiPanelOpen && (
-        <Box
-          sx={{
-            position: "fixed",
-            inset: 0,
-            zIndex: theme.zIndex.modal,
-            bgcolor: "background.default",
-          }}
-        >
-          <AIChatPanel />
-        </Box>
-      )}
 
       <NotificationToasts />
       <MigrationDialog />

@@ -12,7 +12,6 @@ vi.mock("../stores", () => ({
   useSettingsStore: vi.fn(() => ({
     sidebarOpen: false,
     sidebarCollapsed: false,
-    aiPanelOpen: false,
     setSidebarOpen: vi.fn(),
   })),
 }));
@@ -22,7 +21,6 @@ vi.mock("./Sidebar", () => ({
   SIDEBAR_WIDTH: 240,
   SIDEBAR_COLLAPSED_WIDTH: 56,
 }));
-vi.mock("../components/ai/AIChatPanel", () => ({ AIChatPanel: () => <div /> }));
 vi.mock("../components/CommandPalette", () => ({
   CommandPalette: () => <div />,
   useCommandPaletteHotkey: vi.fn(),

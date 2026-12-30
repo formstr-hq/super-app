@@ -102,7 +102,7 @@ Gotchas:
   (`POST /api/whitelist`).
 - Browser transport identity is a device-local key (`formstr:transport-nsec` in localStorage),
   **not** the login key; one event is signed per frame, so a NIP-07/46 signer would prompt
-  endlessly. Whitelist the transport npub shown in Settings → AI & Models → Home node.
+  endlessly. Whitelist the transport npub shown in Settings → Home node.
 - HTTPS pages can't open `ws://` except to localhost; LAN/Yggdrasil needs `wss://`.
 - `pkill -f <pattern>` from an agent shell can match the shell itself; kill by PID.
 
@@ -786,8 +786,7 @@ app, so nobody downloads anything**, even if that means only English.
   Karm keeps Conversations, Projects, Scheduled, Connections, Devices and Settings. Old `/forms`, `/calendar`,
   `/kanban`, `/drive`, `/pages` and `/polls` links redirect to `/projects`.
 - **Karm keeps only what it uses**: the shared board pieces (`BoardView`, assignees), the Drive/Blossom
-  playback streaming for card recordings, and the agent/MCP services behind the old AI panel (which can
-  still act on data that then lives in the standalone apps). The Blossom server preference moved to
+  playback streaming for card recordings, and the services in `@formstr/agent` that it uses for them. The Blossom server preference moved to
   `app/src/karm/blossomServers.ts`.
 - **Local relay warm-up** now keeps only the profile and deletion scopes; module routes, palette entries,
   full-bleed layout entries, header/sidebar tabs and the Forms layout/busy-time settings were removed.
@@ -796,6 +795,12 @@ app, so nobody downloads anything**, even if that means only English.
 
 - **Enter starts a new line** in a conversation; it never sends (founder's request). The button sends, or
   Ctrl+Enter (⌘+Enter on a Mac): `lib/sendKey.ts`.
+
+### AI panel removed (31 Dec)
+
+- **The star in the header and its chat panel are gone**, with their engine (`app/src/ai/` except `acp/`), and the settings
+  "AI & Models" and "Saved prompts" that only it used. Agents are talked to under Conversations.
+- **Settings → Home node** stays: it's the way to connect to a computer by hand.
 
 ### Files on your computer (branch `feat/karm-home-files`, 31 Dec)
 

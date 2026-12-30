@@ -7,9 +7,8 @@ import { copyText } from "../../lib/clipboard";
 import { useSettingsStore } from "../../stores/settingsStore";
 
 /**
- * Configure a home node: an always-on machine running `@formstr/home-node` that
- * pipes the assistant to a local ACP harness (e.g. opencode) over Nostr. When
- * enabled, the AI panel routes prompts there instead of to a local LLM provider.
+ * Connect to a home node by hand: a machine running `@formstr/home-node`, whose
+ * agents this device talks to over Nostr. Pairing under Devices fills this in.
  */
 export function HomeNodeSection() {
   const { homeNodeEnabled, homeNodeNpub, homeNodeCwd, homeNodeRelays, setHomeNode } =
@@ -30,16 +29,16 @@ export function HomeNodeSection() {
   };
 
   return (
-    <Box sx={{ mt: 3 }}>
+    <Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.5 }}>
         <Server size={16} />
         <Typography variant="subtitle2" fontWeight={600}>
-          Home node (remote harness)
+          Home node
         </Typography>
       </Box>
       <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mb: 1.5 }}>
-        Route the assistant to your own machine over Nostr (ACP). Your home node must whitelist this
-        device&apos;s npub.
+        The computer your agents run on. Pairing under Devices sets this up for you; here you can do
+        it by hand.
       </Typography>
 
       <FormControlLabel
@@ -49,7 +48,7 @@ export function HomeNodeSection() {
             onChange={(e) => setHomeNode({ enabled: e.target.checked })}
           />
         }
-        label="Use my home node for the AI assistant"
+        label="Use my home node"
       />
 
       <Box

@@ -20,9 +20,9 @@ The super-app bundles five formerly-standalone Nostr apps into one workspace:
 - **Drive** (originally `drive.formstr.app`)
 - **Polls** (originally `pollerama.fun`, the `nostr-polls` project)
 
-On top of those five it adds an AI assistant that drives every module through a shared
-tool registry, and a standalone MCP server (`@formstr/mcp`) that exposes the same tools to
-external agent hosts like Claude Desktop, Claude Code, and Cursor.
+On top of those five there is a shared tool registry and a standalone MCP server
+(`@formstr/mcp`) that exposes it to external agent hosts like Claude Desktop, Claude Code,
+and Cursor.
 
 A few properties are true across the entire app:
 
@@ -58,7 +58,7 @@ The root `package.json` is private and orchestrates the workspace (`pnpm -r buil
                       |
         +-------------+-------------+
    @formstr/app                @formstr/mcp
- (React UI + browser agent)   (stdio MCP server)
+ (React UI)                   (stdio MCP server)
 ```
 
 A few invariants hold this layering together:
@@ -66,7 +66,7 @@ A few invariants hold this layering together:
 - **`@formstr/agent` has no MCP SDK and no DOM dependency.** Its services import only
   `@formstr/core` and `nostr-tools`, so they run unchanged in the browser and in Node.
   Tools return a neutral `ToolResult`, and each consumer maps that to its own shape (the
-  MCP adapter maps it to the SDK's `CallToolResult`, the browser agent reads it directly).
+  MCP adapter maps it to the SDK's `CallToolResult`).
 - **`@formstr/mcp` does not depend on `@formstr/app`.** It pulls the tool registry from
   `@formstr/agent` and bundles everything except the native keychain addon. The published
   tarball contains no workspace references.
@@ -251,10 +251,10 @@ the module sections below.
   else nested under `AppShell` and lazy-loaded per module, plus a settings route. The index
   redirects to `/forms`.
 - **Layout** (`packages/app/src/layout/`): `AppShell` renders the header, sidebar, the main
-  outlet, the auth, unlock, and migration dialogs, and the AI panel. `fullBleed.ts` decides
+  outlet, the auth, unlock, and migration dialogs. `fullBleed.ts` decides
   which routes render edge to edge.
 - **State** (`packages/app/src/stores/`, Zustand v5): one store per concern (`authStore`,
-  `settingsStore`, the five module stores, `aiStore`, `aiPendingStore`,
+  `settingsStore`, the five module stores,
   `invitationsStore`, `bookingStore`). Stores call the agent services and hold view state.
   They are the boundary between the UI and the Nostr service layer.
 - **UI stack:** MUI v6 with Emotion, lucide-react line icons (never emoji), TipTap v3 for
@@ -262,40 +262,16 @@ the module sections below.
   recurrence, and `qrcode` for NIP-46 pairing. Page orchestrators under
   `packages/app/src/pages/` are kept thin (under about 200 lines).
 
-## AI assistant and the tool registry
+## The tool registry
 
-Two consumers share the same 53-tool registry in `@formstr/agent`
-(`packages/agent/src/tools/index.ts`, which concatenates the per-module tool arrays):
+The app's own AI panel, which used these tools in the browser, was removed on 31 Dec 2026: agents are
+talked to under Conversations.
 
-- The **in-browser agent** (`packages/app/src/ai/`) runs a provider-agnostic, multi-step
-  tool-use loop. The model gets JSON-schema tool definitions derived from the registry's
-  zod shapes, requests tools, and the loop runs them and feeds results back so it can chain
-  calls across modules. It stops at a final text answer or after 8 steps.
+`@formstr/agent` has a 53-tool registry (`packages/agent/src/tools/index.ts`, which concatenates the
+per-module tool arrays):
+
 - The **stdio MCP server** registers the same tools over the Model Context Protocol for
   external hosts. See [MCP.md](./MCP.md).
-
-### Providers (bring your own key)
-
-`packages/app/src/ai/providers/` has a small provider per backend, all behind one
-`LLMProvider` interface (`generateStream`, `getAvailableModels`, `isAvailable`). The
-factory picks one from settings:
-
-- `anthropic` (Claude)
-- `openai`
-- `gemini`
-- `openai-compat` (any OpenAI-compatible endpoint, with a base URL and optional key)
-- `ollama` (local models, default when nothing else is set)
-
-Keys live in the user's settings and never leave the browser. The default and most capable
-target is the latest Claude model through the Anthropic provider.
-
-### Context and the system prompt
-
-`ConversationContext` keeps a bounded message history and a list of recently created or
-referenced entities, and builds the system prompt. The prompt tells the model the current
-date, the form-field vocabulary, the default poll type, and the rule that read tools and
-creates run immediately while irreversible actions (delete, share, submit, rsvp, rename,
-move) ask the user to confirm first.
 
 ### The safety model
 
@@ -303,20 +279,15 @@ Two separate gates protect destructive and outward actions. They are independent
 helps to keep them straight:
 
 1. **The `write` flag on a tool** controls registration in the stdio MCP. A `write` tool is
-   only registered when the server is started with `--allow-writes`. The browser agent
-   always runs with writes enabled, so this gate only affects the MCP. 23 of the 53 tools
+   only registered when the server is started with `--allow-writes`. 23 of the 53 tools
    carry this flag (see the catalog below).
 2. **`requireConfirm` inside the handler** makes every one of those 23 write tools refuse
    to run unless the call includes `confirm: true`. Without it the handler returns a
    "Confirmation required" message that names the irreversible effect, instead of doing
-   anything. The MCP turns that into an error result; the browser agent turns it into a
-   confirm card and re-calls with `confirm: true` if the user approves.
+   anything. The MCP turns that into an error result.
 
-There is also an exported `GATED_TOOLS` constant plus an `isGated` helper. The browser
-agent uses `isGated` to decide which tools to preview with a confirm card before the
-first call. `GATED_TOOLS` covers every one of the 23 write tools (write ⟺ gated — a
-registry test enforces the equality), and the preview strips any model-supplied
-`confirm: true` so the human approval card cannot be bypassed.
+There is also an exported `GATED_TOOLS` constant plus an `isGated` helper. It covers every one of
+the 23 write tools (write ⟺ gated — a registry test enforces the equality).
 
 Independent of both gates, the registry strict-validates every call's arguments against
 the tool's zod shape (`tools/validate.ts`): an unknown parameter is a hard `BAD_INPUT`
