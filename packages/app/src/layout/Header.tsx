@@ -1,6 +1,6 @@
 import { AppBar, Avatar, Box, IconButton, InputBase, Toolbar, Typography } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { Menu as MenuIcon, Moon, Search, Sparkles, Sun } from "lucide-react";
+import { Menu as MenuIcon, Moon, Search, Sun } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { AccountMenu } from "../components/AccountMenu";
@@ -13,6 +13,7 @@ const NAV_ITEMS = [
   { label: "Conversations", path: "/agent" },
   { label: "Projects", path: "/projects" },
   { label: "Scheduled", path: "/scheduled" },
+  { label: "Files", path: "/files" },
   { label: "Connections", path: "/connections" },
   { label: "Devices", path: "/devices" },
 ] as const;
@@ -21,6 +22,7 @@ const ROUTE_LABELS: Record<string, string> = {
   "/agent": "Karm",
   "/projects": "Projects",
   "/scheduled": "Scheduled",
+  "/files": "Files",
   "/connections": "Connections",
   "/devices": "Devices",
 };
@@ -33,7 +35,7 @@ interface HeaderProps {
 
 export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderProps) {
   const { isLoggedIn } = useAuthStore();
-  const { toggleSidebar, aiPanelOpen, setAIPanelOpen, themeMode, toggleTheme } = useSettingsStore();
+  const { toggleSidebar, themeMode, toggleTheme } = useSettingsStore();
   const location = useLocation();
   const theme = useTheme();
 
@@ -160,16 +162,6 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
           sx={{ color: "text.secondary" }}
         >
           {themeMode === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-        </IconButton>
-
-        {/* AI toggle */}
-        <IconButton
-          size="small"
-          onClick={() => setAIPanelOpen(!aiPanelOpen)}
-          aria-label="Toggle AI assistant"
-          sx={{ color: aiPanelOpen ? "text.primary" : "text.secondary" }}
-        >
-          <Sparkles size={18} />
         </IconButton>
 
         {/* User */}

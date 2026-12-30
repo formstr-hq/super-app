@@ -48,6 +48,7 @@ import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import type { ConnectionStore } from "./connections.js";
 import type { Drive, DriveLogin } from "./driveFiles.js";
 import { DriveTools, NotAllowedHere, type Answer, type Question } from "./driveTools.js";
+import type { HomeFiles } from "./homeFiles.js";
 import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import { listFolders, type Project, type ProjectStore } from "./projects.js";
@@ -228,6 +229,8 @@ export interface HubOptions {
   connections?: ConnectionStore;
   /** The person's Formstr Drive, for agents they allow. */
   drive?: Drive;
+  /** This computer's files, for the person's other devices (`_karm/files/*`). */
+  files?: HomeFiles;
   /** The models agents offer. Default: remembered until Karm stops. */
   models?: AgentModels;
   /** Messages the agents already have. Default: remembered until Karm stops. */
@@ -644,6 +647,19 @@ export class AgentHub {
       return void (
         this.opts.connections?.request(method, msg.params ?? {}) ??
         Promise.reject(new Error("The connections on this computer can't be read."))
+      ).then(
+        (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
+    if (method.startsWith("_karm/files/"))
+      return void (
+        this.opts.files?.request(method, msg.params ?? {}) ??
+        Promise.reject(new Error("Files can't be browsed on this computer."))
       ).then(
         (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
         (e: Error) =>

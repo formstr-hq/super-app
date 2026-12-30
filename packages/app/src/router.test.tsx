@@ -2,7 +2,7 @@ import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter, Outlet, useLocation, useRoutes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// The shell pulls in the whole app (relays, signer, AI panel). Only routing is
+// The shell pulls in the whole app (relays, signer). Only routing is
 // under test here, so stand in a marker that reports the resolved path.
 vi.mock("./layout", () => ({
   AppShell: () => (

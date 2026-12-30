@@ -36,25 +36,27 @@ export function getTransportRuntime(): RelayLinks {
 }
 
 /**
- * A secure (https) web page can't open unencrypted ws:// relays, except on
- * this machine. The phone app and the desktop app can, so they keep them.
+ * A secure (https) web page can't open unencrypted ws:// or http:// addresses,
+ * except on this machine. The phone app and the desktop app can, so they keep them.
  */
-export function usableRelays(relays: string[]): string[] {
-  if (typeof location === "undefined" || location.protocol !== "https:") return relays;
+export function usableAddresses(addresses: string[]): string[] {
+  if (typeof location === "undefined" || location.protocol !== "https:") return addresses;
   if (
     (globalThis as { Capacitor?: { isNativePlatform?(): boolean } }).Capacitor?.isNativePlatform?.()
   )
-    return relays;
-  return relays.filter((r) => {
-    if (!r.startsWith("ws://")) return true;
+    return addresses;
+  return addresses.filter((address) => {
+    if (!/^(ws|http):\/\//.test(address)) return true;
     try {
-      const host = new URL(r).hostname;
+      const host = new URL(address).hostname;
       return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
     } catch {
       return false;
     }
   });
 }
+
+export const usableRelays = usableAddresses;
 
 export interface HomeNodeConfig {
   /** The home node's npub, as configured in settings. */

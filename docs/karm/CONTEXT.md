@@ -102,7 +102,7 @@ Gotchas:
   (`POST /api/whitelist`).
 - Browser transport identity is a device-local key (`formstr:transport-nsec` in localStorage),
   **not** the login key; one event is signed per frame, so a NIP-07/46 signer would prompt
-  endlessly. Whitelist the transport npub shown in Settings → AI & Models → Home node.
+  endlessly. Whitelist the transport npub shown in Settings → Home node.
 - HTTPS pages can't open `ws://` except to localhost; LAN/Yggdrasil needs `wss://`.
 - `pkill -f <pattern>` from an agent shell can match the shell itself; kill by PID.
 
@@ -786,8 +786,39 @@ app, so nobody downloads anything**, even if that means only English.
   Karm keeps Conversations, Projects, Scheduled, Connections, Devices and Settings. Old `/forms`, `/calendar`,
   `/kanban`, `/drive`, `/pages` and `/polls` links redirect to `/projects`.
 - **Karm keeps only what it uses**: the shared board pieces (`BoardView`, assignees), the Drive/Blossom
-  playback streaming for card recordings, and the agent/MCP services behind the old AI panel (which can
-  still act on data that then lives in the standalone apps). The Blossom server preference moved to
+  playback streaming for card recordings, and the services in `@formstr/agent` that it uses for them. The Blossom server preference moved to
   `app/src/karm/blossomServers.ts`.
 - **Local relay warm-up** now keeps only the profile and deletion scopes; module routes, palette entries,
   full-bleed layout entries, header/sidebar tabs and the Forms layout/busy-time settings were removed.
+
+### Writing messages (31 Dec)
+
+- **Enter starts a new line** in a conversation; it never sends (founder's request). The button sends, or
+  Ctrl+Enter (⌘+Enter on a Mac): `lib/sendKey.ts`.
+
+### AI panel removed (31 Dec)
+
+- **The star in the header and its chat panel are gone**, with their engine (`app/src/ai/` except `acp/`), and the settings
+  "AI & Models" and "Saved prompts" that only it used. Agents are talked to under Conversations.
+- **Settings → Home node** stays: it's the way to connect to a computer by hand.
+
+### Files on your computer (branch `feat/karm-home-files`, 31 Dec)
+
+- **"Files"** (`FilesPage.tsx`, `homeFiles.ts` in the app and the home node): look through a computer's files from your
+  other devices and download one. Read only, one file at a time.
+- **How a file travels:** names go through the tunnel, files never do, since each of its frames is also sent over the public
+  relays. The computer makes a file ready under a random address, encrypted with a new key that goes through the tunnel.
+  1. **Directly**, over HTTP from the home node's own port (`/files/<id>` on 4578). Any size, stays on your network.
+  2. **By way of Blossom** if the device can't reach that. Asked about each time. Up to 100 MB, signed with a key made for that
+     copy, and deleted when the device has it, or after about an hour (`file-copies.json` remembers them over a restart).
+- **Not now: Tor, I2P, Yggdrasil or FIPS.** Any of them is just one more address in `addresses()` for the same download, so
+  "Connection 4" can add Tor without changing this. None of them is needed at home or for files under 100 MB.
+- **A web page on https** can't open the direct address, so it always goes by way of a server.
+- **An address works once.** A second time, a file changed in between would be encrypted with the same key and nonces.
+- **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
+  don't get it.
+- **What's shown:** the home folder, work folder and projects' folders, without hidden files, usual names of keys and
+  password files, macOS's `Library`, Windows' `AppData` and Karm's own data. Links are followed before checking. This
+  prevents accidents; it isn't a wall, because a paired device can have an agent read anything.
+- **Saving:** browsers do it themselves. The desktop (`saving.rs`) and Android (`KarmFilesPlugin.java`) apps write to
+  Downloads piece by piece, and never over an existing file.

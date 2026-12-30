@@ -42,7 +42,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const { isLoggedIn, openAuthModal } = useAuthStore();
-  const { themeMode, toggleTheme, aiPanelOpen, setAIPanelOpen } = useSettingsStore();
+  const { themeMode, toggleTheme } = useSettingsStore();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -83,6 +83,13 @@ export function CommandPalette({
       action: () => run(() => navigate("/scheduled")),
     },
     {
+      id: "nav-files",
+      group: "Navigate",
+      label: "Files",
+      icon: Sparkles,
+      action: () => run(() => navigate("/files")),
+    },
+    {
       id: "nav-connections",
       group: "Navigate",
       label: "Connections",
@@ -96,13 +103,6 @@ export function CommandPalette({
       shortcut: "G D",
       icon: Sparkles,
       action: () => run(() => navigate("/devices")),
-    },
-    {
-      id: "toggle-ai",
-      group: "Interface",
-      label: aiPanelOpen ? "Hide AI assistant" : "Show AI assistant",
-      icon: Sparkles,
-      action: () => run(() => setAIPanelOpen(!aiPanelOpen)),
     },
     {
       id: "toggle-theme",

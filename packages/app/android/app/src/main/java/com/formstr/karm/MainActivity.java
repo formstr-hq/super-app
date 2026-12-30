@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(KarmUpdaterPlugin.class);
         registerPlugin(KarmNotificationsPlugin.class);
+        registerPlugin(KarmFilesPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

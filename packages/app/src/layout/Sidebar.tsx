@@ -12,6 +12,7 @@ import {
 import { useTheme } from "@mui/material/styles";
 import {
   CalendarClock,
+  Folder,
   FolderKanban,
   LogIn,
   MonitorSmartphone,
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
   { label: "Conversations", path: "/agent", icon: Sparkles },
   { label: "Projects", path: "/projects", icon: FolderKanban },
   { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
+  { label: "Files", path: "/files", icon: Folder },
   { label: "Connections", path: "/connections", icon: Plug },
   { label: "Devices", path: "/devices", icon: MonitorSmartphone },
 ] as const;

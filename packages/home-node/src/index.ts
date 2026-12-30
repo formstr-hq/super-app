@@ -21,13 +21,14 @@ import { checkConnection, runConnection } from "./connectionPipe.js";
 import { CONNECTION_COMMAND, ConnectionStore, surroundings } from "./connections.js";
 import { FormstrDrive } from "./driveFiles.js";
 import { agentDefaultEnv, extendPath } from "./harnesses.js";
+import { HomeFiles } from "./homeFiles.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
 import { connectDevice, startAgentProcess } from "./hubBridge.js";
 import { resolveAdminHosts, toUrl } from "./net.js";
 import { NotificationStore } from "./notifications.js";
 import { Owner } from "./owner.js";
 import { PAGES_COMMAND, pagesServer, runPagesTools } from "./pagesTools.js";
-import { Pairing } from "./pairing.js";
+import { lanAddresses, Pairing } from "./pairing.js";
 import { startNodePresence } from "./presence.js";
 import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
@@ -77,6 +78,16 @@ function guard(kind: string) {
 process.on("uncaughtException", guard("uncaught exception"));
 process.on("unhandledRejection", guard("unhandled rejection"));
 
+/** Karm's own files, beside its config: never shown to devices. */
+const PRIVATE_FILES = [
+  "agent-key.json",
+  "connections.json",
+  "run-access.json",
+  "file-copies.json",
+  "projects.json",
+  "shared",
+];
+
 function main(): void {
   leaveAppImage();
   extendPath();
@@ -95,6 +106,29 @@ function main(): void {
   });
   const state = new HomeNodeState();
 
+  let projects: ProjectStore | undefined;
+  const files: HomeFiles = new HomeFiles({
+    folders: () => [
+      ...(cfg.harness.cwd ? [{ name: "Work folder", path: cfg.harness.cwd }] : []),
+      ...(projects?.list() ?? []).flatMap((p) =>
+        p.folder ? [{ name: p.name, path: p.folder }] : [],
+      ),
+    ],
+    addresses: () => {
+      if (!cfg.relay) return [];
+      const { host, port } = cfg.relay;
+      const everywhere = host === "0.0.0.0" || host === "::";
+      return ["127.0.0.1", ...(everywhere ? lanAddresses() : [])].map((ip) => toUrl(ip, port));
+    },
+    copiesFile: join(dirname(cfg.path), "file-copies.json"),
+    private: [
+      cfg.path,
+      `${cfg.path}.agents`,
+      ...PRIVATE_FILES.map((f) => join(dirname(cfg.path), f)),
+    ],
+    log: (line) => console.log(line),
+  });
+
   // Our own relay first: devices that can reach this machine use it, the rest
   // use the public relays.
   const localRelay = cfg.relay
@@ -103,6 +137,7 @@ function main(): void {
         host: cfg.relay.host,
         nodePubkey: myPubkey,
         isDevice: (pk) => cfg.whitelist.has(pk),
+        serve: files.serve,
       })
     : null;
   const relays = [...new Set(cfg.relay ? [cfg.relay.url, ...cfg.relays] : cfg.relays)];
@@ -154,7 +189,6 @@ function main(): void {
       },
     }));
   };
-  let projects: ProjectStore | undefined;
   try {
     projects = new ProjectStore(join(dirname(cfg.path), "projects.json"), () => [
       ...(cfg.owners ?? []),
@@ -194,6 +228,7 @@ function main(): void {
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     connections,
     drive: new FormstrDrive(),
+    files,
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),
     agents: agentSpecs,
     models: new AgentModels(join(dirname(cfg.path), "agent-models.json")),
@@ -285,6 +320,7 @@ function main(): void {
     presence.stop();
     stopWatching();
     clearInterval(schedule);
+    files.close();
     localRelay?.close();
     hub.stop();
     void listener.close().finally(() => process.exit(0));
