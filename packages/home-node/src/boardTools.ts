@@ -33,7 +33,7 @@ export interface AgentBoard {
 
 /** What the Karm tools expose to one conversation. */
 export interface AgentTools {
-  /** Only present for conversations about a project. */
+  /** Only for conversations started about a project or added to one. The tools say so to others. */
   board?: AgentBoard;
   /** Send the person a notification on their devices; says how many got it now. */
   notify(input: { title: string; body?: string }): { devices: number };
@@ -163,6 +163,14 @@ const BOARD_INSTRUCTIONS =
   "move the card to doing when you start, comment briefly on what happened, and move it to review " +
   "when you're finished. Don't add cards the person didn't ask for. In a git repository, put notes and " +
   "research in the project's .karm/ folder, which git ignores, unless they're meant to be committed.";
+/** Agents read the tools once, when they start; the person can add the conversation to a project later. */
+const NO_BOARD_INSTRUCTIONS =
+  "This conversation isn't in a Karm project yet, so the board tools (list_cards, add_card and so on) " +
+  "have no board to work on. If the person asks for cards, tasks or tickets on a board, try the tool: " +
+  "it works as soon as they've added the conversation to a project. Otherwise leave these tools alone.";
+const NO_BOARD =
+  "This conversation isn't in a project, so it has no board. Ask the person to add it to one with " +
+  "the folder button (“Add to project”) at the top of the conversation in Karm, then try again.";
 const NOTIFY_INSTRUCTIONS =
   "Use notify_user to send the person a notification on all their devices when something needs " +
   "their attention or you finish a long task. Keep it to a title and a line or two, and never " +
@@ -213,11 +221,7 @@ interface McpMessage {
 export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | Promise<object> {
   if (msg.id === undefined || msg.id === null) return null;
   const reply = (body: object) => ({ jsonrpc: "2.0", id: msg.id, ...body });
-  const available = [
-    ...(tools.board ? TOOLS : []),
-    NOTIFY_TOOL,
-    ...(tools.drive ? DRIVE_TOOLS : []),
-  ];
+  const available = [...TOOLS, NOTIFY_TOOL, ...(tools.drive ? DRIVE_TOOLS : [])];
   switch (msg.method) {
     case "initialize":
       return reply({
@@ -226,7 +230,7 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | P
           capabilities: { tools: {} },
           serverInfo: { name: MCP_NAME, version: "0.1.0" },
           instructions: [
-            tools.board && BOARD_INSTRUCTIONS,
+            tools.board ? BOARD_INSTRUCTIONS : NO_BOARD_INSTRUCTIONS,
             NOTIFY_INSTRUCTIONS,
             tools.drive && DRIVE_INSTRUCTIONS,
           ]
@@ -277,9 +281,10 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | P
             (text) => say(text),
             (e: Error) => say(e.message, true),
           );
-        const tool = tools.board ? TOOLS.find((t) => t.name === msg.params?.name) : undefined;
+        const tool = TOOLS.find((t) => t.name === msg.params?.name);
         if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });
-        return say(tool.run(tools.board!, args));
+        if (!tools.board) return say(NO_BOARD, true);
+        return say(tool.run(tools.board, args));
       } catch (e) {
         return say((e as Error).message, true);
       }

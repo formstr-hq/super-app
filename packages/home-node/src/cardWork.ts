@@ -326,6 +326,14 @@ export class CardWork {
     );
   }
 
+  /**
+   * The board a conversation's agent can use: of the project it was started
+   * about, else of the one the person added it to, for as long as it's there.
+   */
+  boardFor(sessionId: string): string | undefined {
+    return this.projectOf(sessionId) ?? this.projects.keeping(sessionId)?.id;
+  }
+
   /** Let a conversation use the project's board from now on, for the project's account. */
   grant(projectId: string, sessionId: string): void {
     this.boards.grant(projectId, sessionId, this.projects.accountOf(projectId));

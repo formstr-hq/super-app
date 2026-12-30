@@ -358,9 +358,11 @@ export class AgentHub {
     if (method === "notifications/cancelled")
       this.calls.get(callKey(token, params?.requestId))?.abort();
     const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
+    // Looked up each time: the person may add the conversation to a project, or take it out, any time.
+    const projectId = grant.projectId ?? (sessionId ? this.cards?.boardFor(sessionId) : undefined);
     const board =
-      grant.projectId && this.cards
-        ? this.cards.agentBoard(grant.projectId, grant.agent, sessionId)
+      projectId && this.cards
+        ? this.cards.agentBoard(projectId, grant.agent, sessionId)
         : undefined;
     const tools: AgentTools = {
       ...(board ? { board } : {}),

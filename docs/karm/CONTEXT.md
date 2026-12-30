@@ -366,6 +366,9 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these
   tools are answered by the hub. Agents without HTTP MCP still work on cards; Karm moves the card.
+- **Conversations added to a project** ("Add to project") can use its board too, at once and until they're taken out
+  (`boardFor`, looked up on every call). Agents read their tools only when they start, so every conversation has the
+  board tools; without a project they answer that it has to be added to one.
 - **Docs** (`docs.ts`): the markdown files in the project's folder, never outside it (real paths
   checked, symlinks skipped); saving is refused if the file changed meanwhile. A folderless project
   gets `~/Karm/<name>` with its first doc.
