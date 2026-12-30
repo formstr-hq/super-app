@@ -1,5 +1,5 @@
 import { Box, Button, ButtonBase, Link, Typography } from "@mui/material";
-import { CalendarClock, FolderKanban, MessagesSquare } from "lucide-react";
+import { CalendarClock, Folder, FolderKanban, MessagesSquare } from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -15,9 +15,10 @@ const TABS = [
   { label: "Conversations", path: "/agent", icon: MessagesSquare },
   { label: "Projects", path: "/projects", icon: FolderKanban },
   { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
+  { label: "Files", path: "/files", icon: Folder },
 ];
 
-/** On phones: Conversations, Projects and Scheduled, one tap apart. */
+/** On phones: Conversations, Projects, Scheduled and Files, one tap apart. */
 export function KarmTabs() {
   const { pathname } = useLocation();
   const navigate = useNavigate();

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 
 import { AcceptedMessages } from "../../home-node/src/acceptedMessages";
 import type { Drive } from "../../home-node/src/driveFiles";
+import type { HomeFiles } from "../../home-node/src/homeFiles";
 import { AgentHub, type RpcMessage } from "../../home-node/src/hub";
 import { connectDevice } from "../../home-node/src/hubBridge";
 import { HomeNodeState } from "../../home-node/src/state";
@@ -54,6 +55,8 @@ export class Computer {
   phone = "";
   /** The person's Drive, as agents here reach it. */
   drive?: Drive;
+  /** Its files, as the person's devices see them. */
+  files?: HomeFiles;
   private token = "";
 
   /** The agent uses one of Karm's tools; what it's told. */
@@ -78,6 +81,7 @@ export class Computer {
       accepted: new AcceptedMessages(this.file),
       mcpUrl: "http://127.0.0.1:1/mcp",
       drive: this.drive,
+      files: this.files,
     });
     this.hub = hub;
     listener.onConnection((duplex) => {
@@ -232,9 +236,10 @@ export async function another(name: string) {
   return { computer, link };
 }
 
-export async function connected(drive?: Drive) {
+export async function connected(drive?: Drive, files?: HomeFiles) {
   const computer = new Computer();
   computer.drive = drive;
+  computer.files = files;
   const phone = await openApp();
   await pairWith(computer);
   computer.start();

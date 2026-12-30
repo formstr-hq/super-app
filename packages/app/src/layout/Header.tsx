@@ -13,6 +13,7 @@ const NAV_ITEMS = [
   { label: "Conversations", path: "/agent" },
   { label: "Projects", path: "/projects" },
   { label: "Scheduled", path: "/scheduled" },
+  { label: "Files", path: "/files" },
   { label: "Connections", path: "/connections" },
   { label: "Devices", path: "/devices" },
 ] as const;
@@ -21,6 +22,7 @@ const ROUTE_LABELS: Record<string, string> = {
   "/agent": "Karm",
   "/projects": "Projects",
   "/scheduled": "Scheduled",
+  "/files": "Files",
   "/connections": "Connections",
   "/devices": "Devices",
 };

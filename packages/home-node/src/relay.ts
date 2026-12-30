@@ -7,7 +7,11 @@
  * requests, checks every signature, lets through only the node and paired
  * devices (plus new pairing requests addressed to the node), and stores
  * nothing. Events are forwarded to matching subscriptions and dropped.
+ *
+ * Files a device is downloading are fetched from the same port (homeFiles.ts).
  */
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+
 import { PAIR_KIND } from "@formstr/nostr-transport";
 import type { Event, Filter } from "nostr-tools";
 import { verifyEvent } from "nostr-tools/pure";
@@ -28,6 +32,8 @@ export interface EmbeddedRelayOptions {
   nodePubkey: string;
   /** Is this pubkey a paired device? (Read live, so pairing takes effect at once.) */
   isDevice: (pubkey: string) => boolean;
+  /** Answer an ordinary web request on this port. False if it's for something else. */
+  serve?: (req: IncomingMessage, res: ServerResponse) => boolean;
 }
 
 export interface EmbeddedRelay {
@@ -74,7 +80,10 @@ export function acceptEvent(
 }
 
 export function startEmbeddedRelay(opts: EmbeddedRelayOptions): EmbeddedRelay {
-  const wss = new WebSocketServer({ port: opts.port, host: opts.host, maxPayload: MAX_MESSAGE });
+  const server = createServer((req, res) => {
+    if (!opts.serve?.(req, res)) res.writeHead(426, { Connection: "close" }).end();
+  });
+  const wss = new WebSocketServer({ server, maxPayload: MAX_MESSAGE });
   const subs = new Map<WebSocket, Map<string, Filter[]>>();
 
   wss.on("error", (e) => console.error(`relay: ${e.message}`));
@@ -128,5 +137,12 @@ export function startEmbeddedRelay(opts: EmbeddedRelayOptions): EmbeddedRelay {
     });
   });
 
-  return { close: () => wss.close() };
+  server.listen(opts.port, opts.host);
+  return {
+    close: () => {
+      wss.close();
+      server.close();
+      server.closeAllConnections?.();
+    },
+  };
 }

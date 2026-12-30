@@ -60,7 +60,7 @@ const VIRTUAL =
  * This machine's addresses on real local networks (Wi-Fi, Ethernet), for the
  * phone-on-the-same-network path. At most three, to keep the QR code small.
  */
-function lanAddresses(): string[] {
+export function lanAddresses(): string[] {
   const physical: string[] = [];
   const other: string[] = [];
   for (const [name, list] of Object.entries(networkInterfaces())) {

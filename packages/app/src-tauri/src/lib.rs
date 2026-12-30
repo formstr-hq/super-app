@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 mod notifications;
 #[cfg(desktop)]
+mod saving;
+#[cfg(desktop)]
 mod updates;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -80,6 +82,7 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_notification::init())
     .manage(updates::Updates::default())
+    .manage(saving::Saving::default())
     .invoke_handler(tauri::generate_handler![
       home_node_info,
       updates::update_info,
@@ -89,7 +92,11 @@ pub fn run() {
       notifications::notification_permission,
       notifications::notification_request_permission,
       notifications::notify_user,
-      notifications::dismiss_notification
+      notifications::dismiss_notification,
+      saving::save_begin,
+      saving::save_write,
+      saving::save_finish,
+      saving::save_cancel
     ]);
   #[cfg(not(desktop))]
   let builder = builder.invoke_handler(tauri::generate_handler![home_node_info]);
