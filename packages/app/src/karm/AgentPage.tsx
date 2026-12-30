@@ -27,6 +27,8 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { isSendKey, SEND_HINT } from "../lib/sendKey";
+
 import { AddToProject, projectNames } from "./AddToProject";
 import { useAgentPlace, useNewConversation } from "./AgentMenu";
 import { useAgentStore, type AgentItem } from "./agentStore";
@@ -877,7 +879,7 @@ export function AgentPage() {
                 setDraft(e.target.value);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (isSendKey(e)) {
                   e.preventDefault();
                   submit();
                 }
@@ -899,6 +901,7 @@ export function AgentPage() {
                   "&:hover": { bgcolor: "text.secondary" },
                 }}
                 aria-label="Send"
+                title={SEND_HINT}
               >
                 <ArrowUp size={18} />
               </IconButton>

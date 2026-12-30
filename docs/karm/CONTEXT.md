@@ -792,6 +792,11 @@ app, so nobody downloads anything**, even if that means only English.
 - **Local relay warm-up** now keeps only the profile and deletion scopes; module routes, palette entries,
   full-bleed layout entries, header/sidebar tabs and the Forms layout/busy-time settings were removed.
 
+### Writing messages (31 Dec)
+
+- **Enter starts a new line** in a conversation; it never sends (founder's request). The button sends, or
+  Ctrl+Enter (⌘+Enter on a Mac): `lib/sendKey.ts`.
+
 ### Files on your computer (branch `feat/karm-home-files`, 31 Dec)
 
 - **"Files"** (`FilesPage.tsx`, `homeFiles.ts` in the app and the home node): look through a computer's files from your

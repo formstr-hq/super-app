@@ -1,0 +1,38 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { expect, it, vi } from "vitest";
+
+import { useSettingsStore } from "../stores/settingsStore";
+
+import { AgentPage } from "./AgentPage";
+import { useAgentStore } from "./agentStore";
+
+it("Enter doesn't send; Ctrl+Enter, ⌘+Enter and the button do", () => {
+  const send = vi.fn();
+  Element.prototype.scrollIntoView ??= () => {};
+  useSettingsStore.setState({
+    homeNodeEnabled: true,
+    homeNodes: [{ npub: "n", name: "studio-pc", relays: [], cwd: "." }],
+    activeHomeNodeNpub: "n",
+  } as never);
+  useAgentStore.setState({ status: "ready", connect: vi.fn(), send } as never);
+  render(
+    <MemoryRouter>
+      <AgentPage />
+    </MemoryRouter>,
+  );
+  const box = screen.getByPlaceholderText("Ask your agent…");
+  const write = () => fireEvent.change(box, { target: { value: "Fix the" } });
+
+  write();
+  // Not prevented either, so the browser adds the new line.
+  expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(box, { key: "Enter", ctrlKey: true });
+  write();
+  fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+  write();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(send).toHaveBeenCalledTimes(3);
+});
