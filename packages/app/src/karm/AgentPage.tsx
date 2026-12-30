@@ -42,7 +42,7 @@ import { OptionPicker } from "./OptionPicker";
 import { troubleLabel } from "./trouble";
 import { partsOf } from "./voice/spokenReply";
 import { TalkButton, VoiceBar } from "./voice/VoiceBar";
-import { useVoiceStore } from "./voice/voiceStore";
+import { onStandby, useVoiceStore } from "./voice/voiceStore";
 
 /** When the context is this full, suggest a new conversation. */
 const FULL_AT = 0.6;
@@ -581,7 +581,7 @@ export function AgentPage() {
   const fresh = useNewConversation();
   const { connect, retryNow, send, stop } = useAgentStore.getState();
   const busy = useBusy();
-  const talking = useVoiceStore((s) => s.phase !== "off");
+  const talking = useVoiceStore((s) => s.phase !== "off" && !onStandby(s));
   const [text, setText] = useState(activeTab?.draft ?? "");
   const [listOpen, setListOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -593,8 +593,8 @@ export function AgentPage() {
     void connect();
   }, [connect]);
 
-  // Never listening where you can't see it.
-  useEffect(() => () => useVoiceStore.getState().stop(), []);
+  // Never taking down what you say where you can't see it.
+  useEffect(() => () => useVoiceStore.getState().leave(), []);
 
   // Each tab keeps its own unsent text.
   useEffect(() => {
@@ -647,7 +647,8 @@ export function AgentPage() {
     setText("");
     setDraft("");
     pinned.current = true;
-    send(t);
+    if (talking) useVoiceStore.getState().type(t);
+    else send(t);
   };
 
   if (status === "unpaired") return <ConnectPrompt />;
@@ -863,7 +864,7 @@ export function AgentPage() {
             </Box>
           )}
           <VoiceBar />
-          <Box sx={{ px: 1.5, display: talking ? "none" : "flex", gap: 1, alignItems: "flex-end" }}>
+          <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
             <TextField
               fullWidth
               multiline
@@ -883,7 +884,7 @@ export function AgentPage() {
               }}
               sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
             />
-            {!text.trim() && <TalkButton disabled={!ready} />}
+            {!text.trim() && !talking && <TalkButton disabled={!ready} />}
             {busy && !text.trim() ? (
               <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
                 <Square size={16} />

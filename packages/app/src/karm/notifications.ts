@@ -37,8 +37,9 @@ interface KarmNotificationsPlugin {
   }): Promise<void>;
   dismiss?(options: { id?: number }): Promise<void>;
   setBackground?(options: { active: boolean }): Promise<{ active?: boolean }>;
+  setListening?(options: { active: boolean }): Promise<{ active?: boolean }>;
   addListener?(
-    eventName: "notificationTap",
+    eventName: "notificationTap" | "listeningTurnedOff",
     listener: (data: { sessionId?: string; agent?: string }) => void,
   ): Promise<{ remove(): Promise<void> }>;
 }
@@ -143,6 +144,27 @@ export function syncBackgroundWatching(): void {
   void setBackgroundWatching(
     !!savedHomeNode() && readNotificationsEnabled() && readBackgroundNotificationsEnabled(),
   );
+}
+
+/**
+ * Android only lets the microphone work out of sight while a service says so in a
+ * notification. It has to start while Karm is on the screen.
+ */
+export async function keepListening(active: boolean): Promise<void> {
+  if (!isPhoneApp()) return;
+  try {
+    await phoneNotifications().setListening?.({ active });
+  } catch {
+    /* an older phone build: it only listens while Karm is on the screen */
+  }
+}
+
+/** "Turn off" in that notification. */
+export function watchListeningTurnedOff(listener: () => void): () => void {
+  if (!isPhoneApp()) return () => {};
+  const handle = phoneNotifications().addListener?.("listeningTurnedOff", listener);
+  handle?.catch(() => {});
+  return () => void handle?.then((h) => h.remove()).catch(() => {});
 }
 
 export async function notificationPermission(): Promise<NotificationPermissionStatus> {

@@ -4,6 +4,7 @@
  */
 import { isPhoneApp } from "../platform";
 
+import type { Eager } from "./hearing";
 import { restAfter, typing } from "./meanwhile";
 import { VOICE_RATE } from "./rate";
 import { sentences } from "./spokenReply";
@@ -20,8 +21,8 @@ export interface EngineEvents {
 export interface Engine {
   /** Ready to talk: models loaded, microphone allowed. */
   start(voice: string): Promise<void>;
-  /** `eager`: someone may interrupt, so tell what they say before they pause. */
-  listen(eager?: boolean): void;
+  /** `eager`: someone may interrupt or say "Hey partner", so tell what they say before they pause. */
+  listen(eager?: Eager): void;
   /** Stop listening. `release` also lets go of the microphone. */
   deaf(release?: boolean): Promise<void>;
   /** Resolves when it has been said, or was cut short. */
@@ -190,7 +191,7 @@ export class VoiceEngine implements Engine {
     }
   }
 
-  listen(eager = false): void {
+  listen(eager: Eager = false): void {
     if (!this.audio) return;
     this.listening = true;
     this.post({ type: "listen", turn: ++this.turn, rate: this.audio.sampleRate, eager });

@@ -7,6 +7,9 @@
  * "Hey partner" (or a tap) opens the conversation, and then you just talk. Once
  * it's paused or has gone quiet, and while the agent works, what others say
  * nearby is dropped, unseen, until "Hey partner". Unless that's turned off.
+ *
+ * With `always` on it never goes off by itself: between conversations it's on
+ * standby, where it only hears "Hey partner" and leaves the screen as it is.
  */
 import { create } from "zustand";
 
@@ -46,6 +49,7 @@ const ENABLED = "karm:voice";
 const VOICE = "karm:voice-name";
 const WAKE_WORD = "karm:voice-wake-word";
 const SOUNDS = "karm:voice-sounds";
+const ALWAYS = "karm:voice-always";
 /** Shorter breaks in the connection aren't worth mentioning. */
 const GONE_MS = 10_000;
 /** While you talk, a beep this often, like a recorder. */
@@ -87,6 +91,10 @@ interface VoiceState {
   wakeWord: boolean;
   /** Typing and a few words while the agent works, and a sound when it's your turn. */
   sounds: boolean;
+  /** Listens for "Hey partner" whenever Karm runs, without a tap first. */
+  always: boolean;
+  /** It started by itself, and you haven't talked to it yet. */
+  quietly: boolean;
   phase: VoicePhase;
   /** What you're saying, as far as it's written down; or what's being said to you. */
   words: string;
@@ -101,11 +109,29 @@ interface VoiceState {
   setVoice(voice: string): void;
   setWakeWord(on: boolean): void;
   setSounds(on: boolean): void;
-  start(): Promise<void>;
+  setAlways(on: boolean): void;
+  /** `quietly`: only to wait for "Hey partner". */
+  start(quietly?: boolean): Promise<void>;
+  /** Ends the conversation. With `always` on it goes back to waiting for "Hey partner". */
   stop(): void;
+  /** You typed something while talking: you still hear the reply. */
+  type(message: string): void;
+  /** Its conversation went off the screen. Not a reason to turn a paused microphone back on. */
+  leave(): void;
   /** The big button: interrupt, add something, pause or go on. */
   tap(): void;
 }
+
+type Standby = Pick<
+  VoiceState,
+  "enabled" | "always" | "wakeWord" | "quietly" | "phase" | "awake" | "kept"
+>;
+export const alwaysOn = (s: Pick<VoiceState, "enabled" | "always" | "wakeWord">): boolean =>
+  s.enabled && s.always && s.wakeWord;
+/** Between conversations: nothing to show but that it's listening for its name. */
+export const onStandby = (s: Standby): boolean =>
+  (s.quietly && (s.phase === "starting" || s.phase === "problem")) ||
+  (alwaysOn(s) && s.phase === "listening" && !s.awake && !s.kept);
 
 /** Tests put a pretend one here. */
 export const engineFor = { make: (events: EngineEvents): Engine => new VoiceEngine(events) };
@@ -151,24 +177,29 @@ const open = (it: AgentItem): it is Extract<AgentItem, { kind: "permission" }> =
   it.kind === "permission" && !it.answer;
 
 export const useVoiceStore = create<VoiceState>((set, get) => {
+  /** Nobody's talking to Karm: what happens on the screen isn't read out. */
+  const resting = () => onStandby(get()) && !question && !awaiting && !cut;
+
   /** `openFor`: how long you can start talking without "Hey partner". */
   const listen = (openFor = 0) => {
     clearTimeout(idle);
     clearTimeout(dozeOff);
     const { wakeWord } = get();
-    idle = setTimeout(
-      () => {
-        const { phase, hearing, awake } = get();
-        if (phase === "listening" && !(hearing && awake)) pause();
-      },
-      wakeWord ? WAITING_MS : IDLE_MS,
-    );
+    if (!alwaysOn(get()))
+      idle = setTimeout(
+        () => {
+          const { phase, hearing, awake } = get();
+          if (phase === "listening" && !(hearing && awake)) pause();
+        },
+        wakeWord ? WAITING_MS : IDLE_MS,
+      );
     if (wakeWord && openFor)
       dozeOff = setTimeout(() => {
         if (get().phase === "listening") notForKarm();
       }, openFor);
-    engine?.listen();
-    set({ phase: "listening", words: "", hearing: false, awake: !!openFor || !wakeWord });
+    const awake = !!openFor || !wakeWord;
+    engine?.listen(awake ? false : "name");
+    set({ phase: "listening", words: "", hearing: false, awake });
   };
 
   /** Nothing was said to Karm: wait for "Hey partner", or for the agent if it's at work. */
@@ -176,7 +207,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     if (cut && !cut.held) return readOn(true);
     if (awaiting && !question) return working();
     if (get().awake && get().sounds) engine?.cue("asleep");
-    engine?.listen();
+    engine?.listen("name");
     set({ words: "", hearing: false, awake: false });
     follow();
   };
@@ -249,7 +280,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
   const working = () => {
     // Only "Hey partner" counts now, so you can add something without touching anything.
-    if (get().wakeWord) engine?.listen();
+    if (get().wakeWord) engine?.listen("name");
     else void engine?.deaf();
     clearTimeout(idle);
     clearTimeout(dozeOff);
@@ -283,6 +314,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   const tick = () => {
     const { phase, hearing, awake, sounds } = get();
     const now = Date.now();
+    if (resting()) return;
     if (sounds && phase === "listening" && hearing && awake && now - lastBeep >= BEEP_MS) {
       lastBeep = now;
       engine?.cue("still");
@@ -296,7 +328,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     // Not on top of someone who may be saying "Hey partner".
     if (now - someoneSpoke < 4000) return;
     if (now - Math.max(lastWords, since) < wordsAfter(worked()) * 1000) return;
-    say(fewWords(wordsSaid++, worked()), goOn);
+    const few = fewWords(wordsSaid++, worked());
+    // It's when people call it: it mustn't miss its name while it says this.
+    if (get().wakeWord) readOut(few, goOn, true);
+    else say(few, goOn);
   };
 
   const connection = (status: string) => {
@@ -337,7 +372,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return awaiting ? working() : listen();
       }
     }
-    if (phase === "paused" || hearing) return;
+    if (phase === "paused" || hearing || resting()) return;
 
     const ask = s.items.find((it) => open(it) && !asked.has(it.id));
     if (ask && open(ask)) {
@@ -457,6 +492,12 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     if (!text.trim()) return cut ? readOn() : listen(OPEN_MS);
     const message = kept && command === "send" ? kept : [kept, text].filter(Boolean).join(" ");
     set({ kept: "" });
+    if (get().sounds) engine?.cue("sent");
+    tell(message);
+  };
+
+  /** To the agent, and its reply is read out. */
+  const tell = (message: string) => {
     if (!awaiting) {
       since = Date.now();
       wordsSaid = 0;
@@ -464,7 +505,6 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     awaiting = true;
     ending = null;
     saidUpTo = 0;
-    if (get().sounds) engine?.cue("sent");
     useAgentStore.getState().send(message, { voice: true });
     working();
   };
@@ -477,7 +517,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         }
       ).wakeLock?.request("screen");
       if (!lock) return;
-      if (get().phase === "off") return void lock.release();
+      if (get().phase === "off" || onStandby(get()) || wakeLock) return void lock.release();
       wakeLock = lock;
     } catch {
       /* the screen may go off; talking still works until it does */
@@ -485,7 +525,13 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   };
   const onVisible = () => {
     // The system takes the lock back whenever Karm goes out of sight.
-    if (document.visibilityState === "visible") void keepAwake();
+    if (document.visibilityState !== "visible") return;
+    letSleep();
+    if (!onStandby(get())) void keepAwake();
+  };
+  const letSleep = () => {
+    void wakeLock?.release().catch(() => {});
+    wakeLock = null;
   };
 
   const end = () => {
@@ -499,13 +545,16 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     speaking++;
     engine?.close();
     engine = null;
-    void wakeLock?.release().catch(() => {});
-    wakeLock = null;
+    letSleep();
     awaiting = false;
     question = null;
   };
+  const off = () => {
+    end();
+    set({ phase: "off", words: "", hearing: false, awake: false, kept: "", problem: null });
+  };
   const fail = (problem: string) => {
-    engine?.cue("problem");
+    if (!get().quietly) engine?.cue("problem");
     end();
     set({ phase: "problem", problem, words: "", hearing: false });
   };
@@ -515,6 +564,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     voice: VOICES.find((v) => v.id === read(VOICE))?.id ?? VOICES[0].id,
     wakeWord: read(WAKE_WORD) !== "false",
     sounds: read(SOUNDS) !== "false",
+    always: read(ALWAYS) === "true",
+    quietly: false,
     phase: "off",
     words: "",
     hearing: false,
@@ -524,7 +575,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
     setEnabled(on) {
       write(ENABLED, String(on));
-      if (!on) get().stop();
+      if (!on) off();
       set({ enabled: on });
     },
     setVoice(voice) {
@@ -533,8 +584,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     },
     setWakeWord(on) {
       write(WAKE_WORD, String(on));
+      const waited = onStandby(get());
       set({ wakeWord: on });
-      if (get().phase === "listening") listen();
+      // It only listened for its name; now it would take down everything.
+      if (waited && !on) off();
+      else if (get().phase === "listening") listen();
+    },
+    setAlways(on) {
+      const waited = onStandby(get());
+      write(ALWAYS, String(on));
+      set({ always: on });
+      if (waited && !on) off();
+      else if (get().phase === "listening" && !get().awake) listen();
     },
     setSounds(on) {
       write(SOUNDS, String(on));
@@ -542,9 +603,15 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       type();
     },
 
-    async start() {
-      if (engine) return;
-      set({ phase: "starting", problem: null, words: "", hearing: false });
+    async start(quietly = false) {
+      if (engine) {
+        // A tap while it waits for its name.
+        const waited = !quietly && onStandby(get());
+        if (waited) set({ quietly: false });
+        if (waited && get().phase === "listening") listen(OPEN_MS);
+        return;
+      }
+      set({ quietly, phase: "starting", problem: null, words: "", hearing: false });
       awaiting = false;
       question = null;
       saidUpTo = 0;
@@ -597,7 +664,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       });
       engine = mine;
       document.addEventListener("visibilitychange", onVisible);
-      void keepAwake();
+      if (!quietly) void keepAwake();
       try {
         await mine.start(get().voice);
       } catch (e) {
@@ -605,16 +672,26 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         return;
       }
       if (engine !== mine) return; // ended meanwhile
-      const tab = useAgentStore.getState().activeTabKey;
+      let tab = useAgentStore.getState().activeTabKey;
       unsubscribe = useAgentStore.subscribe((s) => {
         // Another conversation on screen: that's not who you were talking to.
-        if (s.activeTabKey !== tab) return get().stop();
+        if (s.activeTabKey !== tab) {
+          tab = s.activeTabKey;
+          if (!resting()) return get().leave();
+        }
         connection(s.status);
         follow();
       });
       ticking = setInterval(tick, 1000);
       let recording = false;
-      const unbeep = useVoiceStore.subscribe(({ phase, awake, sounds }) => {
+      let waiting = quietly;
+      const unbeep = useVoiceStore.subscribe((state) => {
+        const { phase, awake, sounds } = state;
+        if (waiting !== onStandby(state)) {
+          waiting = !waiting;
+          if (waiting) letSleep();
+          else void keepAwake();
+        }
         const now = phase === "listening" && awake;
         if (now && !recording && sounds) {
           lastBeep = Date.now();
@@ -628,13 +705,38 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         unfollow();
       };
       connection(useAgentStore.getState().status);
-      listen(OPEN_MS);
+      listen(get().quietly ? 0 : OPEN_MS);
+      set({ quietly: false });
       follow();
     },
 
     stop() {
-      end();
-      set({ phase: "off", words: "", hearing: false, problem: null });
+      const { phase } = get();
+      if (!alwaysOn(get()) || !engine || phase === "starting") return off();
+      if (resting()) return;
+      cutShort();
+      awaiting = false;
+      question = ending = null;
+      set({ kept: "" });
+      if (get().sounds && phase !== "paused") engine.cue("asleep");
+      listen();
+    },
+
+    type(message) {
+      const { phase } = get();
+      const talking = phase === "listening" || phase === "working" || phase === "speaking";
+      // Paused, or it's asking permission: that stays as it is.
+      if (!talking || question) return useAgentStore.getState().send(message);
+      cutShort();
+      tell(message);
+    },
+
+    leave() {
+      if (get().phase === "paused" && alwaysOn(get())) {
+        awaiting = false;
+        question = ending = null;
+        set({ kept: "" });
+      } else get().stop();
     },
 
     tap() {

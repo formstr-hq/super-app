@@ -50,6 +50,13 @@ public class KarmNotificationsPlugin extends Plugin {
     public void load() {
         Intent intent = getActivity() == null ? null : getActivity().getIntent();
         handleTapIntent(intent);
+        KarmListeningService.onTurnedOff = () -> notifyListeners("listeningTurnedOff", new JSObject(), true);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        KarmListeningService.onTurnedOff = null;
+        getContext().stopService(new Intent(getContext(), KarmListeningService.class));
     }
 
     private JSObject status() {
@@ -149,9 +156,19 @@ public class KarmNotificationsPlugin extends Plugin {
 
     @PluginMethod
     public void setBackground(PluginCall call) {
+        switchService(call, KarmBackgroundService.class);
+    }
+
+    /** The microphone also works out of sight while this service runs. */
+    @PluginMethod
+    public void setListening(PluginCall call) {
+        switchService(call, KarmListeningService.class);
+    }
+
+    private void switchService(PluginCall call, Class<?> service) {
         boolean active = call.getBoolean("active", false);
         Context context = getContext();
-        Intent intent = new Intent(context, KarmBackgroundService.class);
+        Intent intent = new Intent(context, service);
         boolean running = false;
         try {
             if (active) {
