@@ -484,25 +484,32 @@ export interface ProjectInvitation {
   invitation: BoardInvitation;
 }
 
-/** Projects the signed-in account was invited to and isn't on yet, from this computer. */
-export async function projectInvitations(projects: Project[]): Promise<ProjectInvitation[]> {
+/**
+ * Projects the signed-in account was invited to and isn't on yet, from this computer.
+ * `onFound` gets each one as soon as it's known, so one slow board holds up no other.
+ */
+export async function projectInvitations(
+  projects: Project[],
+  onFound: (invitation: ProjectInvitation) => void = () => {},
+  sdk = teamSdk,
+): Promise<ProjectInvitation[]> {
   const here = new Set(projects.flatMap((p) => (p.shared ? [p.shared.coordinate] : [])));
   const me = await signer.getPublicKey();
   const problems: unknown[] = [];
   const found = await Promise.all(
-    (await teamSdk.fetchInvitations())
+    (await sdk.fetchInvitations())
       .filter((i) => !here.has(i.coordinate))
       .map(async (invitation): Promise<ProjectInvitation[]> => {
-        const board = await teamSdk
-          .openTeam(invitation.coordinate, invitation.viewKey)
-          .catch((e) => {
-            problems.push(e);
-            return null;
-          });
+        const board = await sdk.openTeam(invitation.coordinate, invitation.viewKey).catch((e) => {
+          problems.push(e);
+          return null;
+        });
         // Kanban has its own boards and invitations; and one can be taken back.
         if (!board || !isTeamBoard(board) || !peopleOn(board).some((p) => p.pubkey === me))
           return [];
-        return [{ name: board.title, from: invitation.inviterPubkey, invitation }];
+        const one = { name: board.title, from: invitation.inviterPubkey, invitation };
+        onFound(one);
+        return [one];
       }),
   );
   // "None" has to mean none, not that nobody answered.
@@ -510,11 +517,26 @@ export async function projectInvitations(projects: Project[]): Promise<ProjectIn
   return found.flat();
 }
 
-/** Join: a project here, with the shared board as its board. Returns its id. */
-export async function acceptInvitation(
-  { name, invitation }: ProjectInvitation,
-  folder?: string,
-): Promise<string> {
+let joins: Promise<unknown> = Promise.resolve();
+
+/**
+ * Join: a project here, with the shared board as its board. Returns its id.
+ * One at a time: each adds to the account's list of boards, and two at once
+ * would each save a list without the other.
+ */
+export function acceptInvitation(invitation: ProjectInvitation, folder?: string): Promise<string> {
+  const asked = signer.getPublicKey();
+  asked.catch(() => {});
+  const joined = joins.then(async () => {
+    if ((await asked) !== (await signer.getPublicKey()))
+      throw new Error("Not joined, because you switched accounts.");
+    return join(invitation, folder);
+  });
+  joins = joined.catch(() => {});
+  return joined;
+}
+
+async function join({ name, invitation }: ProjectInvitation, folder?: string): Promise<string> {
   const me = await signer.getPublicKey();
   const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
   if (!accounts.includes(me))
