@@ -64,7 +64,7 @@ export function AddToProject({
         slotProps={{ paper: { sx: { minWidth: 220, maxWidth: 320 } } }}
       >
         <Typography sx={{ px: 2, pt: 0.5, pb: 0.75, fontSize: 12, color: "text.secondary" }}>
-          Add to project
+          Add to project. Its agent can then use the project&apos;s board.
         </Typography>
         {projects.map((p) => {
           const added = p.conversations.some((c) => c.sessionId === conversation.sessionId);

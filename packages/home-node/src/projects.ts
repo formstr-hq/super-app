@@ -301,6 +301,15 @@ export class ProjectStore {
     ]);
   }
 
+  /** The project a conversation was added to; the latest, if there are several. */
+  keeping(sessionId: string): Project | undefined {
+    const added = (p: Project) =>
+      p.conversations.find((c) => c.sessionId === sessionId)?.addedAt ?? "";
+    return this.projects
+      .filter((p) => p.conversations.some((c) => c.sessionId === sessionId))
+      .sort((a, b) => added(b).localeCompare(added(a)))[0];
+  }
+
   /** Take a conversation out of a project. The conversation itself stays. */
   unkeep(id: unknown, sessionId: unknown): Project {
     const project = this.get(id);

@@ -480,6 +480,40 @@ describe("cards worked on by agents", () => {
     expect(boards.card(projectId, cardId)).toMatchObject({ column: "review", comments: [] });
   });
 
+  it("gives a conversation the board of the project it's added to, for as long as it's there", async () => {
+    const t = setup();
+    const sessionId = (await t.request("session/new", { cwd: "." }))?.result.sessionId as string;
+    const token = t.token();
+    const use = (name: string, args: object = {}) => said(t.hub.mcp(token, call(name, args)));
+    const list = t.hub.mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/list" }) as RpcMessage;
+    expect(list.result.tools.map((x: { name: string }) => x.name)).toContain("add_card");
+    expect(use("add_card", { title: "Too early" })).toMatchObject({ isError: true });
+    expect(use("list_cards").content[0].text).toMatch(/Add to project/);
+
+    // The same open conversation, without starting it again.
+    await t.request("_karm/projects/keep", { id: t.p.projectId, conversation: { sessionId } });
+    expect(use("add_card", { title: "Attach files" }).isError).toBe(false);
+    expect((await t.card()).title).toBe("Attach files");
+
+    await t.request("_karm/projects/unkeep", { id: t.p.projectId, sessionId });
+    expect(use("list_cards").isError).toBe(true);
+
+    await t.request("_karm/projects/keep", { id: t.p.projectId, conversation: { sessionId } });
+    expect(use("list_cards").isError).toBe(false);
+    await t.request("_karm/projects/delete", { id: t.p.projectId });
+    expect(use("list_cards").isError).toBe(true);
+  });
+
+  it("keeps the board a conversation was started about when it's added elsewhere", async () => {
+    const t = setup();
+    const card = await t.addCard();
+    await t.request("_karm/board/give", { ...t.p, cardId: card.id });
+    const other = t.projects.save({ name: "Other" });
+    await t.request("_karm/projects/keep", { id: other.id, conversation: { sessionId: "s1" } });
+    const res = said(t.hub.mcp(t.token(), call("list_cards", {})));
+    expect(res.content[0].text).toContain(card.id);
+  });
+
   it("forgets a deleted project's board, and its token opens nothing", async () => {
     const t = setup();
     const card = await t.addCard();
