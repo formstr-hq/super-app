@@ -51,14 +51,14 @@ export function VoiceBar() {
           ? "Listening…"
           : "I'm listening. Just talk."
       : asking
-        ? "Say “Hey Karm, yes” or “Hey Karm, no”."
-        : "Say “Hey Karm” and what you want. “Hey Karm, goodbye” ends it.",
+        ? "Say “Hey Jarvis, yes” or “Hey Jarvis, no”."
+        : "Say “Hey Jarvis” to talk.",
     working: asking
       ? "Please answer the question above"
       : offline
         ? "Waiting for a connection…"
         : wakeWord
-          ? "Working on it. Say “Hey Karm” or tap to add something."
+          ? "Working on it. Say “Hey Jarvis” or tap to add something."
           : "Working on it. Tap to add something.",
     speaking: "Tap to interrupt",
     paused: "Paused. The microphone is off.",

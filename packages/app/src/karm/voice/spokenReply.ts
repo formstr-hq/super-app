@@ -15,6 +15,8 @@ They may be away from the computer, hearing nothing while you work. When it take
 
 If they want to stop talking for now, however they put it, end your message with <conversation-end/> after the spoken reply. If they only want you to stop listening for a while, end it with <conversation-pause/>. Never otherwise.
 
+The microphone may also pick up what they say to someone else. If their message clearly wasn't for you, do nothing about it and answer with only <conversation-pause/>. If you're not sure, ask.
+
 What you write outside <spoken> is shown on their screen, never read aloud. If the spoken reply says it all, write nothing else.
 </karm-voice>`;
 

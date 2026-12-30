@@ -1,15 +1,19 @@
-/** "Hey Karm": telling what's said to Karm from what's said to someone else. */
+/**
+ * "Hey Jarvis" wakes Karm: a name Moonshine knows and nobody says by accident.
+ * It doesn't know "Karm", and writes something else for it every time.
+ */
 
-/** Moonshine doesn't know the name; these are what it writes for it. */
-const NAME = String.raw`(?:k(?:ah|ha|a)rma?|carma?|calm|carb)`;
+const NAME = String.raw`(?:j[aeu]r?[vb][aeiou]s)`;
+const HEY = String.raw`(?:hey|hay|hi|okay|ok|pay|a)[\s,.!-]+`;
+/** On its own only at the start of a sentence: people may talk about it. */
 const WAKE = new RegExp(
-  String.raw`(?:^|[^\p{L}\p{N}])(?:hey|hay|okay|ok|k)[\s,.!-]+${NAME}(?![\p{L}\p{N}'’])(?!\s+down\b)[\s,.!?:;-]*`,
+  String.raw`(?:(?:^|[^\p{L}\p{N}])${HEY}|(?:^|[.!?])["“\s]*)${NAME}(?![\p{L}\p{N}'’])[\s,.!?:;-]*`,
   "iu",
 );
 /** A short sound can make it write the same thing over and over, cut off at the end. */
-const LEFT_OVER = /^(hey|hay)?[\s,]*([kc]\w{0,3})?$/i;
+const LEFT_OVER = /^(hey|hay)?[\s,]*(j\w{0,5})?$/i;
 
-/** What's said to Karm after "Hey Karm"; "" if that was all, null if it wasn't said. */
+/** What's said to Karm after "Hey Jarvis"; "" if that was all, null if it wasn't said. */
 export function saidToKarm(text: string): string | null {
   let rest: string | null = null;
   for (let m = WAKE.exec(text); m; m = WAKE.exec(rest)) {
@@ -21,17 +25,15 @@ export function saidToKarm(text: string): string | null {
   return rest !== null && LEFT_OVER.test(rest.trim()) ? "" : (rest?.trim() ?? null);
 }
 
-/** Right before one of these words even the odder spellings can only be the name. */
-const LOOSELY = String.raw`(?:(?:hey|hay|ha|a)[\s,]*)?["“]?(?:[kc]arma?|kh?earm|kahrm|caram|[ck]arn|corn|calm|carb|car(?: and)?)`;
 const followedBy = (words: string) =>
   new RegExp(
-    String.raw`(?:^|[^\p{L}\p{N}])${LOOSELY}["”]?[\s,.!-]+(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
+    String.raw`(?:^|[^\p{L}\p{N}])(?:${HEY})?["“]?${NAME}["”]?[\s,.!-]+(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
     "iu",
   );
 const HOLD = followedBy("pause|paws|hold on");
 const GO_ON = followedBy("go on|continue|resume|carry on");
 
-/** "Karm, pause" in the middle of something: what was said before it. Null if it wasn't said. */
+/** "Jarvis, pause" in the middle of something: what was said before it. Null if it wasn't said. */
 export function saidBeforePause(text: string): string | null {
   const m = HOLD.exec(text);
   return (
@@ -42,7 +44,7 @@ export function saidBeforePause(text: string): string | null {
       .trim()
   );
 }
-/** "Karm, go on", after that. */
+/** "Jarvis, go on", after that. */
 export const goesOn = (text: string): boolean => GO_ON.test(text);
 
 const MODE = "(the |this )?(conversation|companion|voice)( mode)?";

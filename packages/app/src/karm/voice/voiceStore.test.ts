@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAgentStore, type AgentItem } from "../agentStore";
 
@@ -240,108 +240,99 @@ describe("conversation mode", () => {
   });
 });
 
-describe("waiting for “Hey Karm”", () => {
+describe("“Hey Jarvis”", () => {
   beforeEach(async () => {
     voice().stop();
     voice().setWakeWord(true);
+    voice().setSounds(true);
+    vi.useFakeTimers();
     await voice().start();
+    return () => void vi.useRealTimers();
   });
-  /** Send one message and hear its reply, so nobody has just tapped. */
-  const oneTurn = async () => {
-    engine.hear("Fix it");
-    writes("<spoken>Fixed.</spoken>");
+  const reply = async (text = "<spoken>Fixed.</spoken>") => {
+    writes(text);
     done();
     await engine.finishSaying();
-    send.mockClear();
   };
+  const quiet = () => vi.advanceTimersByTime(60_000);
 
-  it("takes what you say right after the tap, then only after “Hey Karm”", async () => {
-    engine.hear("Fix it");
-    expect(send).toHaveBeenCalledWith("Fix it", { voice: true });
-    writes("<spoken>Fixed.</spoken>");
-    done();
-    await engine.finishSaying();
-    send.mockClear();
-
-    engine.events.onSpeech();
-    engine.events.onWords("And many people have to go.");
+  it("is only needed once: then you just talk", async () => {
+    quiet();
+    expect(voice()).toMatchObject({ phase: "listening", awake: false });
+    expect(engine.cues.at(-1)).toBe("asleep");
+    engine.hear("And many people have to go.");
     expect(voice().words).toBe(""); // not shown either
-    engine.events.onTurn("And many people have to go.");
     expect(send).not.toHaveBeenCalled();
-    expect(voice().phase).toBe("listening");
-    engine.hear("See you. Hey, calm, run the tests.");
-    expect(send).toHaveBeenCalledWith("run the tests.", { voice: true });
+    engine.hear("See you. Hey Jarvis, run the tests.");
+    expect(send).toHaveBeenLastCalledWith("run the tests.", { voice: true });
+    await reply();
+    vi.advanceTimersByTime(50_000);
+    engine.hear("Now the docs.");
+    expect(send).toHaveBeenLastCalledWith("Now the docs.", { voice: true });
+    await reply();
+    engine.hear("And merge it.");
+    expect(send).toHaveBeenLastCalledWith("And merge it.", { voice: true });
   });
 
-  it("answers to its name alone, and forgets it if nothing follows", async () => {
-    await oneTurn();
-    engine.hear("Hey karm");
+  it("answers to its name alone", async () => {
+    quiet();
+    engine.hear("Hey Jarvis");
     expect(engine.said.at(-1)).toBe("Yes?");
     await engine.finishSaying();
-    expect(voice().awake).toBe(true);
     engine.hear("Run the tests");
     expect(send).toHaveBeenCalledWith("Run the tests", { voice: true });
-    done();
-    await engine.finishSaying();
-
-    vi.useFakeTimers();
-    voice().tap();
-    voice().tap();
-    expect(voice().awake).toBe(true);
-    vi.advanceTimersByTime(10_000);
-    expect(voice()).toMatchObject({ phase: "listening", awake: false });
-    vi.useRealTimers();
   });
 
-  it("doesn't take someone else's yes for permission", async () => {
+  it("takes a yes right after the question, but not someone else's later", async () => {
     engine.hear("Run the tests");
     asks("npm test");
-    expect(engine.said.at(-1)).toMatch(/hey Karm, yes/);
+    await engine.finishSaying();
+    vi.advanceTimersByTime(15_000);
+    for (const t of ["Yes.", "Yeah.", "Sure."]) engine.hear(t);
+    expect(answer).not.toHaveBeenCalled();
+    engine.hear("Hey Jarvis, yes.");
+    expect(answer).toHaveBeenCalledTimes(1);
+    asks("npm run lint");
     await engine.finishSaying();
     engine.hear("Yes.");
-    engine.hear("Yeah.");
-    engine.hear("Sure.");
-    expect(answer).not.toHaveBeenCalled();
-    engine.hear("Hey Karm, yes.");
-    expect(answer).toHaveBeenCalledWith(expect.any(String), "once");
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(answer).toHaveBeenLastCalledWith(expect.any(String), "once");
   });
 
-  it("pauses and ends when told to", async () => {
-    await oneTurn();
-    engine.hear("Goodbye.");
-    expect(voice().phase).toBe("listening"); // to someone else
-    engine.hear("Hey Karm, stop listening.");
+  it("says nothing and waits when the agent finds it wasn't meant for it", async () => {
+    engine.hear("Dinner's ready, are you coming?");
+    writes("<conversation-pause/>");
+    done();
+    expect(engine.said).toEqual([]);
+    expect(voice()).toMatchObject({ phase: "listening", awake: false });
+  });
+
+  it("turns the microphone off and ends when told to", async () => {
+    engine.hear("Stop listening.");
     expect(voice().phase).toBe("paused");
     expect(engine.released).toBe(true);
     voice().tap();
-    engine.hear("Hey Karm, goodbye.");
+    engine.hear("Goodbye.");
     expect(engine.said.at(-1)).toBe("Goodbye.");
     await engine.finishSaying();
     expect(voice().phase).toBe("off");
-    expect(engine.closed).toBe(true);
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("goes back to the agent's work when others talk after you tapped to add something", () => {
-    vi.useFakeTimers();
+  it("goes back to the agent's work when nothing follows a tap", () => {
     engine.hear("Fix it");
     voice().tap();
-    vi.advanceTimersByTime(10_000);
+    quiet();
     expect(voice().phase).toBe("working");
-    vi.useRealTimers();
   });
 
   it("lets go of the microphone in the end, however much others talk", () => {
-    vi.useFakeTimers();
-    voice().tap();
-    voice().tap();
-    vi.advanceTimersByTime(10_000);
+    quiet();
     for (let i = 0; i < 30; i++) {
       if (voice().phase === "listening") engine.hear("Blah blah.");
-      vi.advanceTimersByTime(60_000);
+      quiet();
     }
     expect(voice().phase).toBe("paused");
-    vi.useRealTimers();
   });
 });
 
@@ -373,7 +364,7 @@ describe("away from the screen", () => {
     done();
     expect(engine.said.at(-1)).toBe("Fixed.");
     await engine.finishSaying();
-    expect(engine.cues.at(-1)).toBe("yours");
+    expect(engine.cues.at(-1)).toBe("recording");
     expect(engine.typing).toBe(false);
     vi.advanceTimersByTime(300_000);
     expect(engine.said).toHaveLength(3);
@@ -398,10 +389,10 @@ describe("away from the screen", () => {
     expect(engine.typing).toBe(true);
   });
 
-  it("hears “Hey Karm” while it works, and nothing else", () => {
+  it("hears “Hey Jarvis” while it works, and nothing else", () => {
     engine.hear("Shall we have lunch?");
     expect(voice().phase).toBe("working");
-    engine.hear("Hey Karm, and the docs too.");
+    engine.hear("Hey Jarvis, and the docs too.");
     expect(send).toHaveBeenCalledExactlyOnceWith("and the docs too.", { voice: true });
     expect(voice().phase).toBe("working");
   });
@@ -409,17 +400,17 @@ describe("away from the screen", () => {
   it("tells how it's going, stops the work, and repeats itself", async () => {
     vi.advanceTimersByTime(15_000);
     writes("I found the cause. Now fixing it.");
-    engine.hear("Hey Karm, how's it going?");
+    engine.hear("Hey Jarvis, how's it going?");
     expect(engine.said.at(-1)).toBe(
       "I've been working on it for less than a minute. I found the cause. Now fixing it.",
     );
     await engine.finishSaying();
     writes("<spoken>Half of it is done.</spoken>");
     await engine.finishSaying();
-    engine.hear("Hey Karm, say that again.");
+    engine.hear("Hey Jarvis, say that again.");
     expect(engine.said.slice(-2)).toEqual(["Half of it is done.", "Half of it is done."]);
     await engine.finishSaying();
-    engine.hear("Hey Karm, stop.");
+    engine.hear("Hey Jarvis, stop.");
     expect(cancel).toHaveBeenCalledOnce();
     expect(engine.said.at(-1)).toBe("Stopped.");
     await engine.finishSaying();
@@ -429,13 +420,13 @@ describe("away from the screen", () => {
 
   it.each([
     ["end", "off"],
-    ["pause", "paused"],
+    ["pause", "listening"],
   ])("lets the agent %s the talking, after its last words", async (what, phase) => {
     writes(`<spoken>Talk to you later.</spoken>\n<conversation-${what}/>`);
     done();
     expect(voice().phase).toBe("speaking");
     await engine.finishSaying();
-    expect(voice().phase).toBe(phase);
+    expect(voice()).toMatchObject({ phase, awake: false });
   });
 
   it("says when the computer is gone, and when it's back", async () => {
@@ -463,14 +454,14 @@ describe("interrupted in the middle of a sentence", () => {
 
   it("keeps what you said, confirms, and adds the rest when you're back", async () => {
     engine.events.onSpeech();
-    engine.events.onWords("Fix the login and, Karm, pause.");
+    engine.events.onWords("Fix the login and, Jarvis, pause.");
     // Without waiting for the end of the turn.
     expect(engine.said.at(-1)).toMatch(/^Paused\. I kept what you said/);
     await engine.finishSaying();
     expect(voice()).toMatchObject({ phase: "listening", awake: false, kept: "Fix the login and" });
     engine.hear("Yes mum, I'm coming.");
     expect(send).not.toHaveBeenCalled();
-    engine.hear("Car go on.");
+    engine.hear("Jarvis go on.");
     expect(engine.said.at(-1)).toBe("Go on.");
     await engine.finishSaying();
     engine.hear("run the tests.");
@@ -482,15 +473,15 @@ describe("interrupted in the middle of a sentence", () => {
 
   it("goes on in one breath, sends it as it is, or forgets it", async () => {
     const keep = async () => {
-      engine.events.onWords("Hey Karm, fix the login, Karm, pause.");
+      engine.events.onWords("Hey Jarvis, fix the login, Jarvis, pause.");
       await engine.finishSaying();
     };
     await keep();
-    engine.hear("Hey Karm, forget it.");
+    engine.hear("Hey Jarvis, forget it.");
     expect(voice().kept).toBe("");
     await engine.finishSaying();
     await keep();
-    engine.hear("Hey Karm, send it.");
+    engine.hear("Hey Jarvis, send it.");
     expect(send).toHaveBeenLastCalledWith("fix the login", { voice: true });
   });
 
@@ -502,7 +493,7 @@ describe("interrupted in the middle of a sentence", () => {
     engine.events.onSpeech();
     vi.advanceTimersByTime(13_000);
     expect(engine.cues).toEqual(["recording", "still", "still"]);
-    engine.events.onWords("Hello, Karm, pause.");
+    engine.events.onWords("Hello, Jarvis, pause.");
     await engine.finishSaying();
     vi.advanceTimersByTime(60_000);
     expect(engine.cues).toHaveLength(3);
@@ -511,16 +502,19 @@ describe("interrupted in the middle of a sentence", () => {
 });
 
 describe("interrupting a reply by voice", () => {
+  afterEach(() => void vi.useRealTimers());
   const interrupt = (text: string) => {
     engine.events.onSpeech();
     engine.events.onWords(text);
   };
-  const reading = async (wakeWord: boolean) => {
+  const reading = async (wakeWord: boolean, tookMs = 0) => {
     voice().stop();
     voice().setWakeWord(wakeWord);
     await voice().start();
+    vi.useFakeTimers({ toFake: ["Date"] });
     engine.hear("Tell me");
     send.mockClear();
+    if (tookMs) vi.setSystemTime(Date.now() + tookMs);
     writes("<spoken>The login works. The tests pass. Shall I merge it?</spoken>");
     done();
     engine.rest = "The tests pass. Shall I merge it?";
@@ -547,7 +541,7 @@ describe("interrupting a reply by voice", () => {
   });
 
   it("goes on where it was when that wasn't for Karm, and then only listens to its name", async () => {
-    await reading(true);
+    await reading(true, 130_000);
     interrupt("Dinner is ready, are you coming?");
     expect(voice()).toMatchObject({ phase: "listening", awake: false, words: "" });
     engine.events.onTurn("Dinner is ready, are you coming?");
@@ -555,23 +549,23 @@ describe("interrupting a reply by voice", () => {
     expect(engine.said.at(-1)).toBe("The tests pass. Shall I merge it?");
     interrupt("In two minutes, I promise.");
     expect(voice().phase).toBe("speaking");
-    interrupt("Hey Karm, merge it.");
-    engine.events.onTurn("Hey Karm, merge it.");
+    interrupt("Hey Jarvis, merge it.");
+    engine.events.onTurn("Hey Jarvis, merge it.");
     expect(send).toHaveBeenCalledExactlyOnceWith("merge it.", { voice: true });
   });
 
   it("pauses the reply and reads the rest when you're back, or drops it", async () => {
     await reading(true);
-    interrupt("Hey Karm, pause.");
+    interrupt("Hey Jarvis, pause.");
     expect(engine.said.at(-1)).toBe("Paused.");
     await engine.finishSaying();
     engine.hear("Hello, who's there?");
     expect(voice().phase).toBe("listening");
-    engine.hear("Hey Karm, go on.");
+    engine.hear("Hey Jarvis, go on.");
     expect(engine.said.at(-1)).toBe("The tests pass. Shall I merge it?");
     const n = engine.said.length;
-    interrupt("Hey Karm, stop.");
-    engine.events.onTurn("Hey Karm, stop.");
+    interrupt("Hey Jarvis, stop.");
+    engine.events.onTurn("Hey Jarvis, stop.");
     expect(voice().phase).toBe("listening");
     expect(engine.said).toHaveLength(n);
     expect(send).not.toHaveBeenCalled();

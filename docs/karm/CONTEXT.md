@@ -738,16 +738,16 @@ app, so nobody downloads anything**, even if that means only English.
   a summary between `<spoken>` tags, for hearing and not reading. Only that is read aloud, sentence by sentence as it
   arrives. Without it, the start of the answer is read.
 - **Turns** (`voiceStore.ts`): what you say is written down in every short pause; 1.6 s of quiet sends it. Tap to interrupt or add something.
-- **"Hey Karm"** (`wakeWord.ts`, on by default, Settings → General): others may be talking nearby, so only what follows it is
-  sent; the rest is dropped and not shown. A tap, or "Hey Karm" alone, gives 10 seconds to start without it. "Hey Karm,
-  stop listening" pauses, "Hey Karm, goodbye" ends. It's matched in Moonshine's text, which writes the name as karm, calm or
-  carb; there's no separate wake word model. While the agent works it's still listened for, so
-  you can add something.
-- **Interrupted**: "Karm, pause" in the middle of a sentence keeps what you'd said (`kept`), says so, and waits; "Hey Karm, go
-  on" adds the rest, "send it" sends it as it is, "forget it" drops it. With "Hey Karm" on, only "stop listening" turns the
+- **"Hey Jarvis"** (`wakeWord.ts`, on by default, Settings → General) opens the conversation, like a tap; then you just talk.
+  It closes on a pause or after a minute of quiet when it's your turn, with a falling sound. Closed, or while the agent works,
+  others' talk is dropped and not shown. The agent is also told to ignore what clearly wasn't for it. Saying the name before
+  every sentence was tried and disliked. It's matched in Moonshine's text, without a separate wake word model: "Karm" came out
+  differently every time, "Jarvis" was right every time, "computer" is said too often by accident.
+- **Interrupted**: "Jarvis, pause" in the middle of a sentence keeps what you'd said (`kept`), says so, and waits; "Hey Jarvis, go
+  on" adds the rest, "send it" sends it as it is, "forget it" drops it. With "Hey Jarvis" on, only "stop listening" turns the
   microphone off. While you're being recorded it beeps: twice at the start, then softly every 6 seconds.
 - **Interrupting by voice** (`interruption.ts`): while a reply is read out, words are written down early and it stops only for
-  someone who's clearly talking: "Hey Karm", "wait", or two real words it isn't saying itself. "Hmm", "yes" and its own echo
+  someone who's clearly talking: "Hey Jarvis", "wait", or two real words it isn't saying itself. "Hmm", "yes" and its own echo
   don't count. If it wasn't for Karm, it reads on from the sentence it was at, and then only its name stops it. Permission
   questions and Karm's own short announcements can't be interrupted by voice.
 - **Ending it in your own words**: the hidden block lets the agent end or pause the talking with `<conversation-end/>` or
@@ -757,10 +757,10 @@ app, so nobody downloads anything**, even if that means only English.
 - **Away from the screen** (`meanwhile.ts`, "Sounds while it works" in Settings): quiet typing, made in code, and a few words
   after 20 seconds, then ever less often; a sound when your message is sent and when it's your turn. The agent is asked for a
   sentence of real news during long work. Typing stops when the computer can't be reached, and after 10 seconds Karm says so.
-- **Permission by voice**: the question is read out and only a plain yes counts (after "Hey Karm"), for once. What can't be read out faithfully
+- **Permission by voice**: the question is read out and only a plain yes counts (within 15 seconds, or after "Hey Jarvis"), for once. What can't be read out faithfully
   (long commands, pipes and other signs) has to be answered on the screen.
 - **The microphone is let go** on pause, on End, when another conversation or page opens, and after 5 quiet minutes
-  (30 while it waits for "Hey Karm").
+  (30 while it waits for "Hey Jarvis").
 - **Linux**: WebKitGTK needs `enable-media-stream` (`lib.rs`) and GStreamer's plugins (in the AppImage, required by deb and rpm).
 - **Phones** use the smaller voice (`pico`), which is twice as fast. The screen is kept on while talking.
 - **Test**: `speech.test.ts` has the real models say sentences and listens to them.

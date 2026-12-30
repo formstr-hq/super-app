@@ -107,7 +107,7 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
   }, 30_000);
 
   it("hears that you were interrupted", async () => {
-    const { out } = await heard("nano", "Can you open the settings page and then. Karm, pause.");
+    const { out } = await heard("nano", "Can you open the settings page and then. Jarvis, pause.");
     console.log(JSON.stringify(out));
     expect(saidBeforePause(out[0])).toMatch(/^can you open the settings page/i);
   }, 30_000);
@@ -145,7 +145,7 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
       yes: await heardOver(await say("Yes, okay."), 0.02),
       hum: await heardOver(await say("Hmm."), 0.02),
       question: await heardOver(await say("Which branch did you change?"), 0.02),
-      name: await heardOver(await say("Hey Karm, what about Android?"), 0.02),
+      name: await heardOver(await say("Hey Jarvis, what about Android?"), 0.02),
       wait: await heardOver(await say("Wait, stop."), 0.02),
     };
     console.log(JSON.stringify(results));
@@ -175,7 +175,7 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
     const keys = typing(VOICE_RATE, 12);
     expect((await listen(keys)).filter((t) => saidToKarm(t) !== null)).toEqual([]);
     const parts: Float32Array[] = [];
-    for await (const p of speaker.say("Hey Karm, open the settings page.")) parts.push(p);
+    for await (const p of speaker.say("Hey Jarvis, open the settings page.")) parts.push(p);
     const said = joined([...parts, new Float32Array(VOICE_RATE * 2)]);
     // As loud as it's played: worse than any microphone would get it.
     const [text] = await listen(
@@ -188,8 +188,8 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
   it("hears its own name", async () => {
     const { out } = await heard(
       "nano",
-      "Hey Karm, open the settings page.",
-      "I will call you later. Hey Karm, what is still missing?",
+      "Hey Jarvis, open the settings page.",
+      "I will call you later. Hey Jarvis, what is still missing?",
       "I will call them later today.",
     );
     console.log(JSON.stringify(out));

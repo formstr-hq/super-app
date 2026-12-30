@@ -36,15 +36,15 @@ export interface Engine {
 }
 
 /**
- * What you say is being taken down, and still is; your message is on its way;
- * it's your turn, after "Hey Karm"; something's wrong.
+ * It's your turn and you're being recorded, and still are; your message is on
+ * its way; from now on only "Hey Jarvis" is heard; something's wrong.
  */
-export type Cue = "recording" | "still" | "sent" | "yours" | "problem";
+export type Cue = "recording" | "still" | "sent" | "asleep" | "problem";
 const NOTES: Record<Cue, number[]> = {
   recording: [1000, 1000],
   still: [1000],
   sent: [523, 784],
-  yours: [659],
+  asleep: [659, 440],
   problem: [392, 262],
 };
 

@@ -27,10 +27,10 @@ describe("interrupting by voice", () => {
     "Wait.",
     "Okay, stop.",
     "No wait, that's wrong.",
-    "Hey Karm",
+    "Hey Jarvis",
     "Which login did you change?",
     "Can you do the documentation first?",
     "Yes, but what about Android?",
-    "The tests pass now. Hey Karm, what about Android?",
+    "The tests pass now. Hey Jarvis, what about Android?",
   ])("stops for: %s", (heard) => expect(interrupts(heard, saying)).toBe(true));
 });

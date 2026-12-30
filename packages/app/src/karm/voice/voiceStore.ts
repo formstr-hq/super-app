@@ -1,11 +1,12 @@
 /**
  * Conversation mode: you talk, your agent works, and you hear a short reply.
  *
- * It takes turns. While the agent works only "Hey Karm" is listened for; while
+ * It takes turns. While the agent works only "Hey Jarvis" is listened for; while
  * a reply is read out, only someone who is clearly starting to talk stops it.
  * Tap to interrupt or add something.
- * Others may be talking nearby: unless that's turned off, only what follows
- * "Hey Karm" (or a tap) is for the agent. The rest is dropped, unseen.
+ * "Hey Jarvis" (or a tap) opens the conversation, and then you just talk. Once
+ * it's paused or has gone quiet, and while the agent works, what others say
+ * nearby is dropped, unseen, until "Hey Jarvis". Unless that's turned off.
  */
 import { create } from "zustand";
 
@@ -51,10 +52,17 @@ const GONE_MS = 10_000;
 const BEEP_MS = 6000;
 /** Nobody has said anything for this long: let go of the microphone. */
 const IDLE_MS = 5 * 60_000;
-/** The same, when "Hey Karm" should still work after a while. */
+/** The same, when "Hey Jarvis" should still work after a while. */
 const WAITING_MS = 30 * 60_000;
-/** After a tap or just "Hey Karm", you have this long to start talking. */
-const AWAKE_MS = 10_000;
+/**
+ * "Hey Jarvis" or a tap opens the conversation: then you just talk. It closes
+ * when you say so, or after this much quiet when it's your turn.
+ */
+const OPEN_MS = 60_000;
+/** A yes without "Hey Jarvis" counts for this long after the question. */
+const ANSWER_MS = 15_000;
+/** After longer work, whoever talks may be talking to someone else. */
+const NEAR_S = 120;
 
 function read(key: string): string | null {
   try {
@@ -75,7 +83,7 @@ interface VoiceState {
   /** Offered at all on this device (Settings → General). */
   enabled: boolean;
   voice: string;
-  /** Only what follows "Hey Karm" is for the agent. */
+  /** Only what follows "Hey Jarvis" is for the agent. */
   wakeWord: boolean;
   /** Typing and a few words while the agent works, and a sound when it's your turn. */
   sounds: boolean;
@@ -84,9 +92,9 @@ interface VoiceState {
   words: string;
   /** You're speaking right now. */
   hearing: boolean;
-  /** What you say now goes to the agent, without "Hey Karm" first. */
+  /** What you say now goes to the agent, without "Hey Jarvis" first. */
   awake: boolean;
-  /** What you'd said when you were interrupted ("Karm, pause"). Goes first when you go on. */
+  /** What you'd said when you were interrupted ("Jarvis, pause"). Goes first when you go on. */
   kept: string;
   problem: string | null;
   setEnabled(on: boolean): void;
@@ -143,8 +151,8 @@ const open = (it: AgentItem): it is Extract<AgentItem, { kind: "permission" }> =
   it.kind === "permission" && !it.answer;
 
 export const useVoiceStore = create<VoiceState>((set, get) => {
-  /** `toKarm`: you just asked for its attention, so "Hey Karm" isn't needed. */
-  const listen = (toKarm = false) => {
+  /** `openFor`: how long you can start talking without "Hey Jarvis". */
+  const listen = (openFor = 0) => {
     clearTimeout(idle);
     clearTimeout(dozeOff);
     const { wakeWord } = get();
@@ -155,18 +163,19 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       },
       wakeWord ? WAITING_MS : IDLE_MS,
     );
-    if (wakeWord && toKarm)
+    if (wakeWord && openFor)
       dozeOff = setTimeout(() => {
         if (get().phase === "listening") notForKarm();
-      }, AWAKE_MS);
+      }, openFor);
     engine?.listen();
-    set({ phase: "listening", words: "", hearing: false, awake: toKarm || !wakeWord });
+    set({ phase: "listening", words: "", hearing: false, awake: !!openFor || !wakeWord });
   };
 
-  /** Nothing was said to Karm: wait for "Hey Karm", or for the agent if it's at work. */
+  /** Nothing was said to Karm: wait for "Hey Jarvis", or for the agent if it's at work. */
   const notForKarm = () => {
     if (cut && !cut.held) return readOn(true);
     if (awaiting && !question) return working();
+    if (get().awake && get().sounds) engine?.cue("asleep");
     engine?.listen();
     set({ words: "", hearing: false, awake: false });
     follow();
@@ -187,7 +196,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     utter(text, then);
   };
 
-  /** The same, but someone who starts talking stops it. `byName`: only with "Hey Karm". */
+  /** The same, but someone who starts talking stops it. `byName`: only with "Hey Jarvis". */
   const readOut = (text: string, then: () => void, byName = false) => {
     // More of the same: keep listening to who may be talking already.
     if (!reply || get().phase !== "speaking") engine?.listen(true);
@@ -213,7 +222,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     set({
       phase: "listening",
       hearing: true,
-      awake: called !== null || !get().wakeWord,
+      awake: called !== null || !get().wakeWord || worked() < NEAR_S,
     });
   };
 
@@ -239,7 +248,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   const worked = () => (Date.now() - since) / 1000;
 
   const working = () => {
-    // Only "Hey Karm" counts now, so you can add something without touching anything.
+    // Only "Hey Jarvis" counts now, so you can add something without touching anything.
     if (get().wakeWord) engine?.listen();
     else void engine?.deaf();
     clearTimeout(idle);
@@ -256,15 +265,18 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
 
   /** After something was said: on with the work, or your turn. */
   const goOn = () => {
-    if (question) return question.byVoice ? listen() : set({ phase: "working", words: "" });
+    if (question)
+      return question.byVoice ? listen(ANSWER_MS) : set({ phase: "working", words: "" });
     if (awaiting) return working();
     const ends = ending;
     ending = null;
     if (ends === "end") return get().stop();
-    if (ends === "pause") return pause();
-    // Without "Hey Karm" you're recorded straight away, which has its own sound.
-    if (get().sounds && get().wakeWord) engine?.cue("yours");
-    listen();
+    if (ends === "pause") {
+      if (!get().wakeWord) return pause();
+      if (get().sounds) engine?.cue("asleep");
+      return listen();
+    }
+    listen(OPEN_MS);
   };
 
   /** Every second: is it time to let you know something? */
@@ -281,7 +293,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       return say("I've lost the connection to your computer. I'll tell you when it's back.", goOn);
     }
     if (phase !== "working" || !awaiting || question || gone || !sounds) return;
-    // Not on top of someone who may be saying "Hey Karm".
+    // Not on top of someone who may be saying "Hey Jarvis".
     if (now - someoneSpoke < 4000) return;
     if (now - Math.max(lastWords, since) < wordsAfter(worked()) * 1000) return;
     say(fewWords(wordsSaid++, worked()), goOn);
@@ -333,8 +345,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       const q = questionFor(ask);
       question = { id: ask.id, byVoice: q.byVoice, tries: 0 };
       cutShort();
-      const how = q.byVoice && get().wakeWord ? " Say, hey Karm, yes. Or, hey Karm, no." : "";
-      return say(q.text + how, () => (q.byVoice ? listen() : set({ phase: "working", words: "" })));
+      return say(q.text, goOn);
     }
     if (!awaiting || phase === "listening") return;
 
@@ -349,7 +360,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       ending = endsTalking(s.items);
     }
     let toSay = fresh.map((f) => f.text).join(" ");
-    if (over && !text) toSay = insteadOfSpoken(s.items);
+    if (over && !text && !ending) toSay = insteadOfSpoken(s.items);
     if (toSay) {
       lastReply = over && !fresh.length ? toSay : text.trim() || toSay;
       readOut(toSay, goOn);
@@ -363,7 +374,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
     const kept = [get().kept, said].filter(Boolean).join(" ");
     if (cut) cut.held = true; // the rest of the reply waits too
     set({ kept });
-    const how = get().wakeWord ? "Say, hey Karm, go on." : "Tap to go on.";
+    const how = get().wakeWord ? "Say, hey Jarvis, go on." : "Tap to go on.";
     if (!get().wakeWord) {
       pause();
       return void engine?.say(kept ? `Paused. I kept what you said. ${how}` : `Paused. ${how}`);
@@ -376,7 +387,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
   const onTurn = (heard: string) => {
     const { phase, wakeWord, awake, kept } = get();
     if (phase === "listening" && !awake && !question && goesOn(heard)) {
-      if (kept) return say("Go on.", () => listen(true));
+      if (kept) return say("Go on.", () => listen(OPEN_MS));
       if (cut) return readOn();
     }
     if (phase !== "listening" && phase !== "working") return;
@@ -399,10 +410,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       return say("Goodbye.", () => get().stop());
     }
     if (!question) {
-      if (kept && command === "goOn") return say("Go on.", () => listen(true));
+      if (kept && command === "goOn") return say("Go on.", () => listen(OPEN_MS));
       if (kept && command === "stop") {
         set({ kept: "" });
-        return say("All right, forgotten.", waitForYou);
+        return say("All right, forgotten.", goOn);
       }
       if (cut && command === "goOn") return readOn();
       if (cut && command === "stop") {
@@ -416,7 +427,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       if (command === "stop" && awaiting) {
         awaiting = false;
         useAgentStore.getState().stop();
-        return say("Stopped.", listen);
+        return say("Stopped.", goOn);
       }
       if (command === "status" && awaiting) {
         const news = insteadOfSpoken(useAgentStore.getState().items);
@@ -424,7 +435,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       }
     }
     if (called === "")
-      return question ? listen(true) : say(kept ? "Go on." : "Yes?", () => listen(true));
+      return question ? listen(ANSWER_MS) : say(kept ? "Go on." : "Yes?", () => listen(OPEN_MS));
     if (question?.byVoice) {
       const item = useAgentStore.getState().items.find((it) => it.id === question!.id);
       const answer = yesOrNo(text);
@@ -433,7 +444,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         question = null;
         useAgentStore.getState().answer(item.id, option?.optionId ?? null);
         awaiting ||= busy();
-        return awaiting ? working() : listen();
+        return awaiting ? working() : listen(OPEN_MS);
       }
       if (++question.tries >= 2) {
         question.byVoice = false;
@@ -441,14 +452,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           set({ phase: "working", words: "" }),
         );
       }
-      return say(
-        wakeWord
-          ? "Sorry, I didn't get that. Say, hey Karm, yes. Or, hey Karm, no."
-          : "Sorry, was that a yes or a no?",
-        () => listen(),
-      );
+      return say("Sorry, was that a yes or a no?", goOn);
     }
-    if (!text.trim()) return cut ? readOn() : listen(true);
+    if (!text.trim()) return cut ? readOn() : listen(OPEN_MS);
     const message = kept && command === "send" ? kept : [kept, text].filter(Boolean).join(" ");
     set({ kept: "" });
     if (!awaiting) {
@@ -614,7 +620,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
         unfollow();
       };
       connection(useAgentStore.getState().status);
-      listen(true);
+      listen(OPEN_MS);
       follow();
     },
 
@@ -629,11 +635,11 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           cutShort();
           // Cutting off a question still leaves it to be answered.
           if (question && !question.byVoice) set({ phase: "working", words: "" });
-          else listen(true);
+          else listen(OPEN_MS);
           break;
         case "working":
           if (question && !question.byVoice) return;
-          listen(true);
+          listen(OPEN_MS);
           break;
         case "listening":
           if (awaiting && !question) working();
@@ -641,7 +647,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           break;
         case "paused":
           cutShort();
-          listen(true);
+          listen(OPEN_MS);
           follow();
           break;
         case "problem":
