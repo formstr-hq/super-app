@@ -503,6 +503,27 @@ and without the list of who's on the board every card signed by a computer looks
 - **Progress**: while a computer sends five changes or more, `shared.progress` counts them, at most once a second. Cards
   go before comments.
 
+### Chat and Meet (branch `feat/karm-meet-chat`, 31 Dec)
+
+- **Chat** (`karm/chat/`): private messages with people, in twos or groups of up to 10. Ordinary Nostr private messages
+  (NIP-17), so they wait on relays while someone is offline and other Nostr apps can read and answer them.
+  - Off until the person turns it on: then Karm publishes where to write to them (kind 10050), only if they have no such
+    list and enough relays answered to know that.
+  - Not core's `wrapEvent`: it can date a wrap in the future, which relays refuse, and `unwrapEvent` doesn't check that
+    a message is from who it says.
+  - Not `relay.formstr.app`: it refuses anything signed over an hour ago, and wraps are dated back up to two days.
+  - Kept on the device encrypted, with a key only the account can open; gone at sign-out. Strangers' messages are requests
+    and never pop up.
+  - **Who's in a group is fixed** (NIP-17 has no member list). Adding someone starts another group. No files yet.
+- **Meet** (`karm/meet/`): Formstr Meet's own protocol, so a Karm call and nostr-meet.vercel.app are the same room. The link
+  shared is the standalone app's, which works without Karm. The call lives in `meetStore`, not the page, so it goes on
+  while you use the rest of Karm (`CallBar`).
+  - Signalling goes over relays; sound and picture directly between people. There's no TURN server, so some strict
+    networks can't connect. Not taken over from the standalone app: captions, recording and reactions.
+  - Where the web view can't make calls (usually Linux's), the page offers the same meeting in a browser.
+- **`keepListening`** instead of the pool's `enableReconnect`, which after a drop asks only for events dated after the last
+  one, and so misses private messages.
+
 ## 4. Plan
 
 1. **Talk to Claude from the app.** Embedded relay in the home node; the app's AI panel uses

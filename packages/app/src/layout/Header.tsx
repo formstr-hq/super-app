@@ -13,6 +13,8 @@ const NAV_ITEMS = [
   { label: "Overview", path: "/overview" },
   { label: "Conversations", path: "/agent" },
   { label: "Projects", path: "/projects" },
+  { label: "Chat", path: "/chat" },
+  { label: "Meet", path: "/meet" },
   { label: "Scheduled", path: "/scheduled" },
   { label: "Files", path: "/files" },
   { label: "Connections", path: "/connections" },
@@ -23,6 +25,8 @@ const ROUTE_LABELS: Record<string, string> = {
   "/overview": "Overview",
   "/agent": "Karm",
   "/projects": "Projects",
+  "/chat": "Chat",
+  "/meet": "Meet",
   "/scheduled": "Scheduled",
   "/files": "Files",
   "/connections": "Connections",
@@ -77,7 +81,7 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
               {({ isActive }) => (
                 <Box
                   sx={{
-                    px: 1.25,
+                    px: { md: 0.6, lg: 1.25 },
                     py: 0.5,
                     borderRadius: "7px",
                     fontSize: 13.5,
@@ -96,7 +100,12 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
 
         {/* Route label (mobile only) */}
         {isMobile && (
-          <Typography variant="body2" fontWeight={600} noWrap sx={{ ml: 0.5 }}>
+          <Typography
+            variant="body2"
+            fontWeight={600}
+            noWrap
+            sx={{ ml: 0.5, display: { md: "none" } }}
+          >
             {routeLabel}
           </Typography>
         )}
@@ -106,11 +115,11 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
         {/* Search pill */}
         {onOpenCommandPalette && (
           <>
-            {/* Desktop: full pill */}
+            {/* Wide: full pill */}
             <Box
               onClick={onOpenCommandPalette}
               sx={{
-                display: { xs: "none", md: "flex" },
+                display: { xs: "none", lg: "flex" },
                 alignItems: "center",
                 gap: 0.75,
                 bgcolor: "background.paper",
@@ -143,12 +152,12 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
               </Box>
               <InputBase sx={{ display: "none" }} />
             </Box>
-            {/* Mobile: icon only */}
+            {/* Narrower: icon only */}
             <IconButton
               size="small"
               onClick={onOpenCommandPalette}
               aria-label="Search"
-              sx={{ display: { xs: "flex", md: "none" }, color: "text.secondary" }}
+              sx={{ display: { xs: "flex", lg: "none" }, color: "text.secondary" }}
             >
               <Search size={18} />
             </IconButton>

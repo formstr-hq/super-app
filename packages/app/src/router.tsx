@@ -15,6 +15,8 @@ const DevicesPage = lazy(() =>
 const OverviewPage = lazy(() =>
   import("./karm/OverviewPage").then((m) => ({ default: m.OverviewPage })),
 );
+const ChatPage = lazy(() => import("./karm/chat/ChatPage").then((m) => ({ default: m.ChatPage })));
+const MeetPage = lazy(() => import("./karm/meet/MeetPage").then((m) => ({ default: m.MeetPage })));
 const PairPage = lazy(() => import("./karm/PairPage").then((m) => ({ default: m.PairPage })));
 const ProjectsPage = lazy(() =>
   import("./karm/ProjectsPage").then((m) => ({ default: m.ProjectsPage })),
@@ -120,6 +122,22 @@ export const routes: RouteObject[] = [
         element: (
           <LazyRoute>
             <SharedProjectPage />
+          </LazyRoute>
+        ),
+      },
+      {
+        path: "chat",
+        element: (
+          <LazyRoute>
+            <ChatPage />
+          </LazyRoute>
+        ),
+      },
+      {
+        path: "meet",
+        element: (
+          <LazyRoute>
+            <MeetPage />
           </LazyRoute>
         ),
       },

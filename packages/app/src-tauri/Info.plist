@@ -2,7 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSCameraUsageDescription</key>
+  <string>For your picture in meetings.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>To talk with your agent. What you say is turned into text on this Mac.</string>
+  <string>To talk with your agent. What you say is turned into text on this Mac. Also for meetings.</string>
 </dict>
 </plist>

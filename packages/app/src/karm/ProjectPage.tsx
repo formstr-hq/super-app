@@ -566,7 +566,13 @@ export function ProjectPage() {
           onClose={() => go({ tab: "board" })}
         />
       )}
-      {people && <PeopleDialog project={project} onClose={() => setPeople(false)} />}
+      {people && (
+        <PeopleDialog
+          project={project}
+          onClose={() => setPeople(false)}
+          onMessage={(pubkey) => navigate(`/chat?with=${pubkey}`)}
+        />
+      )}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
       <Dialog open={deleting} onClose={() => setDeleting(false)}>
         <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>

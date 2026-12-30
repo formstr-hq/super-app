@@ -32,7 +32,16 @@ import {
 const ROLE: Record<Role, string> = { owner: "Owner", admin: "Admin", participant: "Member" };
 
 /** Share a project, and see and change who is on it. */
-export function PeopleDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+export function PeopleDialog({
+  project,
+  onClose,
+  onMessage,
+}: {
+  project: Project;
+  onClose: () => void;
+  /** Open a private chat with them. */
+  onMessage?: (pubkey: string) => void;
+}) {
   const [board, setBoard] = useState<KanbanBoard | null>(null);
   const [me, setMe] = useState("");
   const [busy, setBusy] = useState(!!project.shared);
@@ -177,6 +186,11 @@ export function PeopleDialog({ project, onClose }: { project: Project; onClose: 
                     : p.pubkey !== me && " · hasn’t joined yet"}
                 </Typography>
               </Box>
+              {onMessage && p.pubkey !== me && (
+                <Button size="small" color="inherit" onClick={() => onMessage(p.pubkey)}>
+                  Message
+                </Button>
+              )}
               {mine === "owner" && p.role !== "owner" && (
                 <Button
                   size="small"

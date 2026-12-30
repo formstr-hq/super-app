@@ -16,9 +16,11 @@ import {
   FolderKanban,
   Inbox,
   LogIn,
+  MessageCircle,
   MonitorSmartphone,
   Plug,
   Sparkles,
+  Video,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -33,6 +35,8 @@ const NAV_ITEMS = [
   { label: "Overview", path: "/overview", icon: Inbox },
   { label: "Conversations", path: "/agent", icon: Sparkles },
   { label: "Projects", path: "/projects", icon: FolderKanban },
+  { label: "Chat", path: "/chat", icon: MessageCircle },
+  { label: "Meet", path: "/meet", icon: Video },
   { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
   { label: "Files", path: "/files", icon: Folder },
   { label: "Connections", path: "/connections", icon: Plug },

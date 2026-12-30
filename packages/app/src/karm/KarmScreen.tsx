@@ -1,5 +1,12 @@
 import { Box, Button, ButtonBase, Link, Typography } from "@mui/material";
-import { CalendarClock, Folder, FolderKanban, Inbox, MessagesSquare } from "lucide-react";
+import {
+  CalendarClock,
+  Folder,
+  FolderKanban,
+  Inbox,
+  MessageCircle,
+  MessagesSquare,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -15,6 +22,7 @@ const TABS = [
   { label: "Overview", path: "/overview", icon: Inbox },
   { label: "Conversations", path: "/agent", icon: MessagesSquare },
   { label: "Projects", path: "/projects", icon: FolderKanban },
+  { label: "Chat", path: "/chat", icon: MessageCircle },
   { label: "Scheduled", path: "/scheduled", icon: CalendarClock },
   { label: "Files", path: "/files", icon: Folder },
 ];

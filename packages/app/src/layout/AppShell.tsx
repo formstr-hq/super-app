@@ -7,6 +7,8 @@ import { Outlet, useLocation } from "react-router-dom";
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
+import { ChatNews } from "../karm/chat/ChatNews";
+import { CallBar } from "../karm/meet/CallBar";
 import { NotificationToasts } from "../karm/NotificationToasts";
 import { UpdateBar } from "../karm/UpdateBar";
 import { accentVars } from "../lib/moduleAccent";
@@ -124,6 +126,7 @@ export function AppShell() {
         }}
       >
         <UpdateBar />
+        <CallBar />
         <Header
           onLoginClick={() => openAuthModal("login")}
           onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -150,6 +153,7 @@ export function AppShell() {
       </Box>
 
       <NotificationToasts />
+      <ChatNews />
       <MigrationDialog />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <CommandPalette
