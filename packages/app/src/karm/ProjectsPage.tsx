@@ -104,7 +104,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
         </Typography>
         {(projects.length > 0 || showShared) && newButton}
       </Box>
-      <Invitations projects={projects} onJoined={(id) => navigate(`/projects/${id}`)} />
+      <Invitations projects={projects} onOpen={(id) => navigate(`/projects/${id}`)} />
       {projects.length === 0 && !showShared ? (
         <Box sx={{ textAlign: "center", py: 6 }}>
           <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No projects yet</Typography>

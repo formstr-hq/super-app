@@ -77,7 +77,7 @@ import type { Project } from "./projects";
 import { ProjectsPage } from "./ProjectsPage";
 import { fetchShared, sharedWrites } from "./sharedBoard";
 import { SharedProjectPage } from "./SharedProjectPage";
-import { changeColumns, mayChangeProjectColumns, teamRelays, teamSdk } from "./sharing";
+import { cachedSdk, changeColumns, mayChangeProjectColumns, teamRelays, teamSdk } from "./sharing";
 
 let signedIn = "someone";
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
@@ -161,10 +161,14 @@ describe("sharing a project", () => {
     view.unmount();
 
     as(friend);
-    const joined = vi.fn();
-    const inbox = render(<Invitations projects={[]} onJoined={joined} />);
+    const open = vi.fn();
+    const inbox = render(<Invitations projects={[]} onOpen={open} />);
     fireEvent.click(await screen.findByRole("button", { name: "Join" }));
-    await waitFor(() => expect(joined).toHaveBeenCalledWith("p2"));
+    const openIt = await screen.findByRole("button", { name: "Open" });
+    // There may be more to accept: it only opens when asked.
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(openIt);
+    expect(open).toHaveBeenCalledWith("p2");
     expect(started()).toHaveLength(2);
     inbox.unmount();
 
@@ -247,19 +251,87 @@ describe("sharing a project", () => {
 
     as(friend);
     request.mockClear();
-    const joined = vi.fn();
-    render(<Invitations projects={[]} onJoined={joined} />);
+    render(<Invitations projects={[]} onOpen={() => {}} />);
     fireEvent.change(await screen.findByLabelText(/project folder/i), {
       target: { value: "~/work/karm" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Join" }));
-    await waitFor(() => expect(joined).toHaveBeenCalledWith("p2"));
+    await screen.findByRole("button", { name: "Open" });
     expect(request).toHaveBeenCalledWith(
       "projects/save",
       expect.objectContaining({
         project: expect.objectContaining({ folder: "~/work/karm" }),
       }),
     );
+  });
+});
+
+describe("several invitations", () => {
+  /** Two projects the friend is invited to. */
+  async function inviteToTwo() {
+    for (let i = 0; i < 2; i++) {
+      localStorage.clear();
+      const view = await share();
+      await invite();
+      view.unmount();
+    }
+    as(friend);
+    const all = await teamSdk.fetchInvitations();
+    expect(all).toHaveLength(2);
+    return all;
+  }
+
+  it("shows one that can be joined while another is still loading", async () => {
+    const [slow] = await inviteToTwo();
+    const nothingHere = vi.spyOn(cachedSdk, "fetchInvitations").mockResolvedValue([]);
+    const really = teamSdk.openTeam.bind(teamSdk);
+    const opening = vi
+      .spyOn(teamSdk, "openTeam")
+      .mockImplementation((coordinate, key) =>
+        coordinate === slow.coordinate ? new Promise(() => {}) : really(coordinate, key),
+      );
+    try {
+      render(<Invitations projects={[]} onOpen={() => {}} />);
+      const button = await screen.findByRole("button", { name: "Join" });
+      expect(button).toHaveProperty("disabled", false);
+      expect(screen.getByText(/Looking for invitations/)).toBeTruthy();
+      fireEvent.click(button);
+      expect(await screen.findByRole("button", { name: "Open" })).toBeTruthy();
+    } finally {
+      opening.mockRestore();
+      nothingHere.mockRestore();
+    }
+  });
+
+  it("shows what this device already has before the relays answer", async () => {
+    await inviteToTwo();
+    const relays = vi
+      .spyOn(teamSdk, "fetchInvitations")
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      render(<Invitations projects={[]} onOpen={() => {}} />);
+      await waitFor(() => expect(screen.getAllByRole("button", { name: "Join" })).toHaveLength(2));
+    } finally {
+      relays.mockRestore();
+    }
+  });
+
+  it("joins both without looking again, and keeps both in the account's list", async () => {
+    await inviteToTwo();
+    const view = render(<Invitations projects={[]} onOpen={() => {}} />);
+    await waitFor(() => expect(screen.queryByText(/Looking for invitations/)).toBeNull());
+    const look = vi.spyOn(teamSdk, "fetchInvitations");
+    try {
+      for (const button of screen.getAllByRole("button", { name: "Join" })) fireEvent.click(button);
+      // Joining adds a project, which mustn't start the list over.
+      view.rerender(<Invitations projects={[project()]} onOpen={() => {}} />);
+      await waitFor(() => expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(2));
+      expect(look).not.toHaveBeenCalled();
+    } finally {
+      look.mockRestore();
+    }
+    const saved = (await teamSdk.fetchBoardLists()).flatMap((l) => l.boards);
+    expect(new Set(saved.map((b) => b.coordinate)).size).toBe(2);
   });
 });
 
