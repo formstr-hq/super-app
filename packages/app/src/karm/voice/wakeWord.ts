@@ -4,10 +4,12 @@
  */
 
 const NAME = String.raw`(?:j[aeu]r?[vb][aeiou]s)`;
+/** What it wrote for real people's "Jarvis". Everyday words, so only right after "hey". */
+const NEARLY = String.raw`(?:jobs|job (?:is|as|his|this)|jar(?:s| is)|java(?:s|'s| is)|charvis|jarv\w*|jervis|javis|joe?vis)`;
 const HEY = String.raw`(?:hey|hay|hi|okay|ok|pay|a)[\s,.!-]+`;
 /** On its own only at the start of a sentence: people may talk about it. */
 const WAKE = new RegExp(
-  String.raw`(?:(?:^|[^\p{L}\p{N}])${HEY}|(?:^|[.!?])["“\s]*)${NAME}(?![\p{L}\p{N}'’])[\s,.!?:;-]*`,
+  String.raw`(?:(?:^|[^\p{L}\p{N}])(?:${HEY}${NAME}|(?:hey|hay)[\s,.!-]+${NEARLY})|(?:^|[.!?])["“\s]*${NAME})(?![\p{L}\p{N}'’])[\s,.!?:;-]*`,
   "iu",
 );
 /** A short sound can make it write the same thing over and over, cut off at the end. */
@@ -27,7 +29,7 @@ export function saidToKarm(text: string): string | null {
 
 const followedBy = (words: string) =>
   new RegExp(
-    String.raw`(?:^|[^\p{L}\p{N}])(?:${HEY})?["“]?${NAME}["”]?[\s,.!-]+(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
+    String.raw`(?:^|[^\p{L}\p{N}])(?:(?:${HEY})?["“]?${NAME}|(?:hey|hay)[\s,.!-]+${NEARLY})["”]?[\s,.!-]+(?:${words})(?=["”]?\s*(?:[.,!?]|$))`,
     "iu",
   );
 const HOLD = followedBy("pause|paws|hold on");

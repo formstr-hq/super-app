@@ -283,6 +283,15 @@ describe("“Hey Jarvis”", () => {
     expect(send).toHaveBeenCalledWith("Run the tests", { voice: true });
   });
 
+  it("lets you know it heard its name, also when it was listening already", () => {
+    expect(engine.cues).toEqual(["recording"]);
+    engine.events.onSpeech();
+    engine.events.onWords("Hey Jarvis,");
+    expect(engine.cues).toEqual(["recording", "recording"]);
+    engine.events.onWords("Hey Jarvis, run the tests.");
+    expect(engine.cues).toHaveLength(2);
+  });
+
   it("takes a yes right after the question, but not someone else's later", async () => {
     engine.hear("Run the tests");
     asks("npm test");

@@ -554,6 +554,8 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
       reply = cut = null;
       set({ kept: "" });
       lastWords = Date.now();
+      /** "Hey Jarvis" was heard in this turn, and you've been told so. */
+      let named = false;
       const mine = engineFor.make({
         onSpeech: () => {
           someoneSpoke = Date.now();
@@ -573,6 +575,9 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           const { awake } = get();
           if (called !== null) {
             mine.type(false);
+            // It has its own sound when it wasn't listening yet.
+            if (get().awake && !named && get().sounds) mine.cue("recording");
+            named = true;
             set({ phase: "listening", hearing: true, words: called, awake: true });
           } else if (get().phase === "working") someoneSpoke = Date.now();
           else if (awake) set({ words: heard });
@@ -582,7 +587,10 @@ export const useVoiceStore = create<VoiceState>((set, get) => {
           const before = commandIn(said) === "hold" ? "" : saidBeforePause(said);
           if (before !== null) hold(before);
         },
-        onTurn,
+        onTurn: (heard) => {
+          named = false;
+          onTurn(heard);
+        },
         onProblem: (message) => {
           if (engine === mine) fail(message);
         },

@@ -7,6 +7,10 @@ describe("Hey Jarvis", () => {
   it.each([
     ["Hey Jarvis, open the settings page.", "open the settings page."],
     ["Hey Jarvis go on", "go on"],
+    // From a real voice.
+    ["hey job is for something", "for something"],
+    ["Hey jobs, run the tests.", "run the tests."],
+    ["Hey job is", ""],
     ["Jarvis open the settings page", "open the settings page"],
     ["See you later, hey Jarvis, run it again.", "run it again."],
     ["See you later. Jarvis, run it again.", "run it again."],
@@ -20,6 +24,8 @@ describe("Hey Jarvis", () => {
     "And many people have to go.",
     "I told Jarvis to do it.",
     "Hey Travis, how are you?",
+    "The job is done.",
+    "Job is finished, let's go.",
     "Hey, come here.",
     "Jarvis's work is good.",
     "",
