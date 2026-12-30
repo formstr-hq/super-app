@@ -5,11 +5,15 @@ import type { AgentItem } from "../agentStore";
 export const VOICE_INTRO = `<karm-voice>
 The person is talking with you out loud, through Karm's conversation mode. Their message above was spoken, so expect small mistakes in how it was written down; ask if one could matter. They will HEAR your reply, not read it, and may not be looking at a screen.
 
-Do the work as you normally would. Then end your turn with the reply to be read aloud, once, between <spoken> and </spoken>. Write it the way you'd say it to a colleague:
+Do the work as you normally would. Then end your turn with the reply to be read aloud, between <spoken> and </spoken>. Write it the way you'd say it to a colleague:
 - One to four short sentences. What came out of it first, then only what they need to know or decide.
 - A summary, not a reading of everything you did. If there's more to see, say what's on the screen.
 - Plain English words only: no markdown, lists, code, links, file paths or symbols. Write numbers and abbreviations the way they're said.
 - If you need something from them, end with one clear question.
+
+They may be away from the computer, hearing nothing while you work. When it takes more than a minute or so, tell them how it's going at the points that matter: one short sentence of news in its own <spoken> tags, before you carry on. Not for every step.
+
+If they want to stop talking for now, however they put it, end your message with <conversation-end/> after the spoken reply. If they only want you to stop listening for a while, end it with <conversation-pause/>. Never otherwise.
 
 What you write outside <spoken> is shown on their screen, never read aloud. If the spoken reply says it all, write nothing else.
 </karm-voice>`;
@@ -19,6 +23,20 @@ const HIDDEN = /\s*<karm-voice>[\s\S]*?(<\/karm-voice>|$)\s*/g;
 export const withoutIntro = (text: string): string =>
   text.includes("<karm-voice>") ? text.replace(HIDDEN, "") : text;
 
+const MODE_TAG = /\s*<conversation-(end|pause)\s*\/>\s*$/;
+/** Half of that, or of <spoken>, at the end of what's still being written. */
+const HALF_A_TAG =
+  /<(\/?(s(p(o(k(e(n)?)?)?)?)?)?|c(o(n(v(e(r(s(a(t(i(o(n(-[a-z]*\s*\/?)?)?)?)?)?)?)?)?)?)?)?)?)$/;
+
+/** Did the agent end or pause the talking in its reply, because you asked it to? */
+export function endsTalking(items: AgentItem[]): "end" | "pause" | null {
+  const last = sinceYou(items)
+    .filter((it) => it.kind === "agent")
+    .at(-1);
+  if (last?.kind !== "agent") return null;
+  return (MODE_TAG.exec(last.text)?.[1] as "end" | "pause" | undefined) ?? null;
+}
+
 export interface Part {
   spoken: boolean;
   text: string;
@@ -27,7 +45,7 @@ export interface Part {
 /** A reply as what's to read and what's said, also while it's still being written. */
 export function partsOf(text: string): Part[] {
   const parts: Part[] = [];
-  let rest = text.replace(/<\/?(s(p(o(k(e(n)?)?)?)?)?)?$/, ""); // half a tag
+  let rest = text.replace(MODE_TAG, "").replace(HALF_A_TAG, "");
   let spoken = false;
   while (rest) {
     const tag = spoken ? "</spoken>" : "<spoken>";
@@ -87,11 +105,20 @@ function sinceYou(items: AgentItem[]): AgentItem[] {
 
 /** What the agent has written to be read aloud this turn. */
 export function spokenSoFar(items: AgentItem[]): string {
-  return sinceYou(items)
-    .flatMap((it) => (it.kind === "agent" ? partsOf(it.text) : []))
-    .filter((p) => p.spoken)
-    .map((p) => forTheEar(p.text))
-    .join(" ");
+  let out = "";
+  for (const it of sinceYou(items)) {
+    if (it.kind !== "agent") continue;
+    const parts = partsOf(it.text);
+    const unfinished = it.text.lastIndexOf("<spoken>") > it.text.lastIndexOf("</spoken>");
+    parts.forEach((p, i) => {
+      if (!p.spoken) return;
+      const text = forTheEar(p.text);
+      // What follows is something else, so a finished part can be said at once.
+      const more = unfinished && i === parts.length - 1;
+      out += more ? text : `${text}${/[.!?]["')]*$/.test(text) ? "" : "."} `;
+    });
+  }
+  return out;
 }
 
 const SHORT = 280;

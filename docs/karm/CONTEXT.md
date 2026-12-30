@@ -738,11 +738,19 @@ app, so nobody downloads anything**, even if that means only English.
   a summary between `<spoken>` tags, for hearing and not reading. Only that is read aloud, sentence by sentence as it
   arrives. Without it, the start of the answer is read.
 - **Turns** (`voiceStore.ts`): what you say is written down in every short pause; 1.6 s of quiet sends it. Karm doesn't
-  listen while it speaks or the agent works, so it can't hear itself. Tap to interrupt or add something.
+  listen while it speaks, so it can't hear itself. Tap to interrupt or add something.
 - **"Hey Karm"** (`wakeWord.ts`, on by default, Settings → General): others may be talking nearby, so only what follows it is
   sent; the rest is dropped and not shown. A tap, or "Hey Karm" alone, gives 10 seconds to start without it. "Hey Karm,
   stop listening" pauses, "Hey Karm, goodbye" ends. It's matched in Moonshine's text, which writes the name as karm, calm or
-  carb; there's no separate wake word model. It isn't heard while Karm speaks or the agent works.
+  carb; there's no separate wake word model. While the agent works it's still listened for, so
+  you can add something; not while Karm speaks.
+- **Ending it in your own words**: the hidden block lets the agent end or pause the talking with `<conversation-end/>` or
+  `<conversation-pause/>` at the very end of its reply. A tag and not a Karm tool, so it works with every agent, in conversations
+  already open, and only on the device you're talking to. A few fixed phrases ("goodbye", "stop", "how's it going", "say that
+  again") are handled by Karm itself, so they also work while the agent is busy or can't be reached.
+- **Away from the screen** (`meanwhile.ts`, "Sounds while it works" in Settings): quiet typing, made in code, and a few words
+  after 20 seconds, then ever less often; a sound when your message is sent and when it's your turn. The agent is asked for a
+  sentence of real news during long work. Typing stops when the computer can't be reached, and after 10 seconds Karm says so.
 - **Permission by voice**: the question is read out and only a plain yes counts (after "Hey Karm"), for once. What can't be read out faithfully
   (long commands, pipes and other signs) has to be answered on the screen.
 - **The microphone is let go** on pause, on End, when another conversation or page opens, and after 5 quiet minutes

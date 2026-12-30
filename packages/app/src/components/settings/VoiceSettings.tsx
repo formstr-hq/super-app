@@ -6,7 +6,8 @@ import { Row } from "./Row";
 
 /** Conversation mode on this device: offered or not, and with which voice. */
 export function VoiceSettings() {
-  const { enabled, voice, wakeWord, setEnabled, setVoice, setWakeWord } = useVoiceStore();
+  const { enabled, voice, wakeWord, sounds, setEnabled, setVoice, setWakeWord, setSounds } =
+    useVoiceStore();
   const works = canTalk();
   return (
     <>
@@ -50,6 +51,18 @@ export function VoiceSettings() {
             checked={wakeWord}
             onChange={(e) => setWakeWord(e.target.checked)}
             inputProps={{ "aria-label": "Wait for “Hey Karm”" }}
+          />
+        </Row>
+      )}
+      {works && enabled && (
+        <Row
+          title="Sounds while it works"
+          hint="Typing and a few words now and then, so you know it's still going, and a sound when it's your turn."
+        >
+          <Switch
+            checked={sounds}
+            onChange={(e) => setSounds(e.target.checked)}
+            inputProps={{ "aria-label": "Sounds while it works" }}
           />
         </Row>
       )}

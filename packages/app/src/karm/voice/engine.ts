@@ -4,6 +4,7 @@
  */
 import { isPhoneApp } from "../platform";
 
+import { restAfter, typing } from "./meanwhile";
 import { VOICE_RATE } from "./rate";
 import type { FromWorker, ToWorker } from "./worker";
 
@@ -24,7 +25,33 @@ export interface Engine {
   /** Resolves when it has been said, or was cut short. */
   say(text: string): Promise<void>;
   hush(): void;
+  /** Sounds of typing, until told to stop. `worked`: for how many seconds already. */
+  type(on: boolean, worked?: number): void;
+  cue(kind: Cue): void;
   close(): void;
+}
+
+/** Your message is on its way; it's your turn; something's wrong. */
+export type Cue = "sent" | "yours" | "problem";
+const NOTES: Record<Cue, number[]> = {
+  sent: [523, 784],
+  yours: [659],
+  problem: [392, 262],
+};
+
+function ring(audio: AudioContext, kind: Cue): void {
+  NOTES[kind].forEach((pitch, i) => {
+    const at = audio.currentTime + 0.02 + i * 0.11;
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.value = pitch;
+    volume.gain.setValueAtTime(0, at);
+    volume.gain.linearRampToValueAtTime(0.08, at + 0.012);
+    volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(at);
+    tone.stop(at + 0.24);
+  });
 }
 
 export function canTalk(): boolean {
@@ -58,6 +85,7 @@ export class VoiceEngine implements Engine {
   private playing = new Set<AudioBufferSourceNode>();
   /** When what's queued ends, in the audio clock. */
   private until = 0;
+  private keys: { stop(): void } | null = null;
   private saying = new Map<number, { done: () => void; left: number; made: boolean }>();
 
   constructor(private readonly events: EngineEvents) {}
@@ -214,13 +242,48 @@ export class VoiceEngine implements Engine {
     for (const s of cut) s.done();
   }
 
+  type(on: boolean, worked = 0): void {
+    if (on === !!this.keys) return;
+    this.keys?.stop();
+    this.keys = null;
+    const audio = this.audio;
+    if (!on || !audio) return;
+    const began = Date.now() - worked * 1000;
+    let node: AudioBufferSourceNode | undefined;
+    let wait: ReturnType<typeof setTimeout>;
+    const burst = () => {
+      const seconds = 1.5 + Math.random() * 2.5;
+      const buffer = audio.createBuffer(1, Math.ceil(VOICE_RATE * seconds), VOICE_RATE);
+      buffer.getChannelData(0).set(typing(VOICE_RATE, seconds));
+      node = audio.createBufferSource();
+      node.buffer = buffer;
+      node.connect(audio.destination);
+      node.start();
+      wait = setTimeout(burst, (seconds + restAfter((Date.now() - began) / 1000)) * 1000);
+    };
+    wait = setTimeout(burst, 1200);
+    this.keys = {
+      stop: () => {
+        clearTimeout(wait);
+        node?.stop();
+      },
+    };
+  }
+
+  cue(kind: Cue): void {
+    if (this.audio) ring(this.audio, kind);
+  }
+
   close(): void {
     this.closed = true;
+    this.type(false);
     this.hush();
     void this.deaf(true);
     this.worker?.terminate();
     this.worker = null;
-    void this.audio?.close().catch(() => {});
+    const audio = this.audio;
     this.audio = null;
+    // Let a last sound finish.
+    setTimeout(() => void audio?.close().catch(() => {}), 600);
   }
 }

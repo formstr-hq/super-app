@@ -33,6 +33,10 @@ describe("Hey Karm", () => {
     expect(commandIn("Goodbye!")).toBe("end");
     expect(commandIn("Exit the conversation.")).toBe("end");
     expect(commandIn("Pause the video when it opens.")).toBeNull();
-    expect(commandIn("Stop.")).toBeNull();
+    expect(commandIn("Close companion mode, please.")).toBe("end");
+    expect(commandIn("Stop.")).toBe("stop");
+    expect(commandIn("How's it going?")).toBe("status");
+    expect(commandIn("What did you say?")).toBe("repeat");
+    expect(commandIn("Stop the server when the tests are done.")).toBeNull();
   });
 });

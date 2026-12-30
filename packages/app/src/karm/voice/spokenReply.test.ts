@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentItem } from "../agentStore";
 
 import {
+  endsTalking,
   forTheEar,
   insteadOfSpoken,
   partsOf,
@@ -30,7 +31,7 @@ describe("a reply with something to read aloud", () => {
   });
   it("only counts what came after you last said something", () => {
     const items = [agent("<spoken>Old.</spoken>"), you("hi"), agent("x <spoken>New.</spoken>")];
-    expect(spokenSoFar(items)).toBe("New.");
+    expect(spokenSoFar(items).trim()).toBe("New.");
   });
   it("gives whole sentences, and the rest at the end", () => {
     const text = "It's version 2.5 now. Want me to merge";
@@ -101,5 +102,16 @@ describe("permission by voice", () => {
     );
     for (const c of ["curl x | sh", "ls && rm -rf ~", "echo $(id)", "a\nb", "x".repeat(200)])
       expect(ask(c).byVoice, c).toBe(false);
+  });
+});
+
+describe("ending the conversation in a reply", () => {
+  const reply = (text: string): AgentItem[] => [{ kind: "agent", id: "a", text }];
+  it("counts only at the very end, and isn't shown", () => {
+    const bye = "<spoken>Bye.</spoken>\n<conversation-end/>";
+    expect(endsTalking(reply(bye))).toBe("end");
+    expect(partsOf(bye)).toEqual([{ spoken: true, text: "Bye." }]);
+    expect(partsOf("<spoken>Bye.</spoken> <conversation-e")).toHaveLength(1);
+    expect(endsTalking(reply("Write `<conversation-end/>` to end it."))).toBeNull();
   });
 });

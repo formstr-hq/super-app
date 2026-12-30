@@ -31,6 +31,14 @@ class PretendEngine implements Engine {
     await Promise.resolve();
     await Promise.resolve();
   }
+  typing = false;
+  cues: string[] = [];
+  type(on: boolean) {
+    this.typing = on;
+  }
+  cue(kind: string) {
+    this.cues.push(kind);
+  }
   hush() {
     for (const r of this.pending.splice(0)) r();
   }
@@ -82,6 +90,7 @@ const asks = (title: string) =>
       },
     ],
   }));
+const cancel = vi.fn(() => useAgentStore.setState({ status: "ready" }));
 const done = () => useAgentStore.setState({ status: "ready" });
 const voice = () => useVoiceStore.getState();
 
@@ -99,6 +108,7 @@ beforeEach(async () => {
     activeTabKey: "tab",
     send,
     answer,
+    stop: cancel,
   });
   voice().setWakeWord(false);
   await voice().start();
@@ -325,5 +335,113 @@ describe("waiting for “Hey Karm”", () => {
     }
     expect(voice().phase).toBe("paused");
     vi.useRealTimers();
+  });
+});
+
+describe("away from the screen", () => {
+  beforeEach(async () => {
+    voice().stop();
+    voice().setWakeWord(true);
+    vi.useFakeTimers();
+    await voice().start();
+    engine.hear("Fix it");
+    send.mockClear();
+    cancel.mockClear();
+    return () => void vi.useRealTimers();
+  });
+
+  it("types and says a few words while it works, and nothing once it's done", async () => {
+    expect(engine.cues).toEqual(["sent"]);
+    expect(engine.typing).toBe(true);
+    expect(engine.said).toEqual([]);
+    vi.advanceTimersByTime(21_000);
+    expect(engine.said).toEqual(["Just a moment."]);
+    expect(engine.typing).toBe(false);
+    await engine.finishSaying();
+    expect(engine.typing).toBe(true);
+    vi.advanceTimersByTime(21_000);
+    expect(engine.said).toHaveLength(2);
+    await engine.finishSaying();
+    writes("<spoken>Fixed.</spoken>");
+    done();
+    expect(engine.said.at(-1)).toBe("Fixed.");
+    await engine.finishSaying();
+    expect(engine.cues.at(-1)).toBe("yours");
+    expect(engine.typing).toBe(false);
+    vi.advanceTimersByTime(300_000);
+    expect(engine.said).toHaveLength(3);
+  });
+
+  it("says news at once, while the work goes on", async () => {
+    writes("<spoken>The tests are running.</spoken>");
+    expect(engine.said).toEqual(["The tests are running."]);
+    await engine.finishSaying();
+    expect(voice().phase).toBe("working");
+    writes(" Looking. <spoken>They pass.</spoken>");
+    done();
+    expect(engine.said).toEqual(["The tests are running.", "They pass."]);
+  });
+
+  it("can be quiet", () => {
+    voice().setSounds(false);
+    expect(engine.typing).toBe(false);
+    vi.advanceTimersByTime(300_000);
+    expect(engine.said).toEqual([]);
+    voice().setSounds(true);
+    expect(engine.typing).toBe(true);
+  });
+
+  it("hears “Hey Karm” while it works, and nothing else", () => {
+    engine.hear("Shall we have lunch?");
+    expect(voice().phase).toBe("working");
+    engine.hear("Hey Karm, and the docs too.");
+    expect(send).toHaveBeenCalledExactlyOnceWith("and the docs too.", { voice: true });
+    expect(voice().phase).toBe("working");
+  });
+
+  it("tells how it's going, stops the work, and repeats itself", async () => {
+    vi.advanceTimersByTime(15_000);
+    writes("I found the cause. Now fixing it.");
+    engine.hear("Hey Karm, how's it going?");
+    expect(engine.said.at(-1)).toBe(
+      "I've been working on it for less than a minute. I found the cause. Now fixing it.",
+    );
+    await engine.finishSaying();
+    writes("<spoken>Half of it is done.</spoken>");
+    await engine.finishSaying();
+    engine.hear("Hey Karm, say that again.");
+    expect(engine.said.slice(-2)).toEqual(["Half of it is done.", "Half of it is done."]);
+    await engine.finishSaying();
+    engine.hear("Hey Karm, stop.");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(engine.said.at(-1)).toBe("Stopped.");
+    await engine.finishSaying();
+    expect(voice().phase).toBe("listening");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["end", "off"],
+    ["pause", "paused"],
+  ])("lets the agent %s the talking, after its last words", async (what, phase) => {
+    writes(`<spoken>Talk to you later.</spoken>\n<conversation-${what}/>`);
+    done();
+    expect(voice().phase).toBe("speaking");
+    await engine.finishSaying();
+    expect(voice().phase).toBe(phase);
+  });
+
+  it("says when the computer is gone, and when it's back", async () => {
+    useAgentStore.setState({ status: "offline" });
+    expect(engine.typing).toBe(false);
+    vi.advanceTimersByTime(11_000);
+    expect(engine.said.at(-1)).toMatch(/lost the connection/);
+    await engine.finishSaying();
+    vi.advanceTimersByTime(300_000);
+    expect(engine.said).toHaveLength(1);
+    useAgentStore.setState({ status: "working" });
+    expect(engine.said.at(-1)).toMatch(/connected again/);
+    await engine.finishSaying();
+    expect(engine.typing).toBe(true);
   });
 });

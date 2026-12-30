@@ -21,17 +21,33 @@ export function saidToKarm(text: string): string | null {
   return rest !== null && LEFT_OVER.test(rest.trim()) ? "" : (rest?.trim() ?? null);
 }
 
-const PAUSE = /^(pause|pause listening|stop listening|pause (the )?conversation( mode)?)$/;
-const END =
-  /^((good ?)?bye|bye bye|exit|(end|exit|close|stop|quit|leave|turn off) (the |this )?conversation( mode)?)$/;
+const MODE = "(the |this )?(conversation|companion|voice)( mode)?";
+const COMMANDS = {
+  pause: new RegExp(`^(pause|pause listening|stop listening|pause ${MODE})$`),
+  end: new RegExp(
+    `^((good ?)?bye|bye bye|exit|(end|exit|close|stop|quit|leave|turn off) ${MODE})$`,
+  ),
+  /** Only while the agent works. */
+  stop: /^(stop|cancel|stop it|cancel that|stop working|never ?mind|forget it)$/,
+  repeat:
+    /^(repeat|repeat that|say that again|say it again|come again|what did you say|what was that|pardon)$/,
+  status:
+    /^(status|hows it going|how is it going|how far are you|are you (still )?(there|working)|still there|what are you doing|whats happening|are you done( yet)?)$/,
+};
+export type Command = keyof typeof COMMANDS;
 
-/** Words for Karm itself. Only when they're all that was said. */
-export function commandIn(text: string): "pause" | "end" | null {
+/**
+ * Words Karm acts on itself: at once, also while the agent is busy or can't be
+ * reached. Only when they're all that was said; anything else is for the agent,
+ * which can end the conversation too.
+ */
+export function commandIn(text: string): Command | null {
   const said = text
     .toLowerCase()
+    .replace(/['’]/g, "")
     .replace(/[^a-z\s]/g, " ")
     .replace(/\b(please|now|thanks|thank you)\b/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return PAUSE.test(said) ? "pause" : END.test(said) ? "end" : null;
+  return (Object.keys(COMMANDS) as Command[]).find((c) => COMMANDS[c].test(said)) ?? null;
 }

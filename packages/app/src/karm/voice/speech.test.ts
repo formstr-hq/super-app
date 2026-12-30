@@ -10,6 +10,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import { loadModels, type Models } from "./files";
 import { Framer, joined, TurnListener } from "./hearing";
+import { typing } from "./meanwhile";
 import { VOICE_RATE } from "./rate";
 import { saidToKarm } from "./wakeWord";
 
@@ -104,16 +105,42 @@ describe.skipIf(!existsSync(resolve(dir, "nano.onnx")))("speech, with the real m
     expect(events).toEqual([]);
   }, 30_000);
 
+  it("isn't bothered by its own typing", async () => {
+    const { speaker, detector, transcriber } = models.nano;
+    const listen = async (sound: Float32Array) => {
+      const out: string[] = [];
+      const l = new TurnListener(detector, transcriber, {
+        onSpeech() {},
+        onWords() {},
+        onTurn: (t) => void out.push(t),
+      });
+      l.reset();
+      for (const f of new Framer(VOICE_RATE).add(sound)) await l.hear(f);
+      return out;
+    };
+    const keys = typing(VOICE_RATE, 12);
+    expect((await listen(keys)).filter((t) => saidToKarm(t) !== null)).toEqual([]);
+    const parts: Float32Array[] = [];
+    for await (const p of speaker.say("Hey Karm, open the settings page.")) parts.push(p);
+    const said = joined([...parts, new Float32Array(VOICE_RATE * 2)]);
+    // As loud as it's played: worse than any microphone would get it.
+    const [text] = await listen(
+      said.map((v, i) => v + (i < said.length - VOICE_RATE * 1.9 ? keys[i] : 0)),
+    );
+    console.log(JSON.stringify(text));
+    expect(bare(saidToKarm(text) ?? "")).toBe("open the settings page");
+  }, 30_000);
+
   it("hears its own name", async () => {
     const { out } = await heard(
       "nano",
-      "Hey Karm, run the tests again.",
+      "Hey Karm, open the settings page.",
       "I will call you later. Hey Karm, what is still missing?",
       "I will call them later today.",
     );
     console.log(JSON.stringify(out));
     expect(out.map((t) => saidToKarm(t) && bare(saidToKarm(t)!))).toEqual([
-      "run the tests again",
+      "open the settings page",
       "what is still missing",
       null,
     ]);

@@ -34,7 +34,7 @@ const LOOK: Record<Exclude<VoicePhase, "off">, { icon: ReactNode; tap: string; c
 
 /** Takes the place of the message box while you're talking. */
 export function VoiceBar() {
-  const { phase, words, hearing, awake, problem, tap, stop } = useVoiceStore();
+  const { phase, words, hearing, awake, wakeWord, problem, tap, stop } = useVoiceStore();
   const asking = useAgentStore((s) => s.items.some((it) => it.kind === "permission" && !it.answer));
   const offline = useAgentStore((s) => s.status === "offline" || s.status === "connecting");
   if (phase === "off") return null;
@@ -57,7 +57,9 @@ export function VoiceBar() {
       ? "Please answer the question above"
       : offline
         ? "Waiting for a connection…"
-        : "Working on it. Tap to add something.",
+        : wakeWord
+          ? "Working on it. Say “Hey Karm” or tap to add something."
+          : "Working on it. Tap to add something.",
     speaking: "Tap to interrupt",
     paused: "Paused. The microphone is off.",
     problem: problem ?? "Something went wrong.",
