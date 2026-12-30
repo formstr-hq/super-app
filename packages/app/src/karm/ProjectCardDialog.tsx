@@ -42,6 +42,7 @@ import { Markdown } from "./Markdown";
 import { ActivityLabel } from "./ProjectBoard";
 import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import type { Project } from "./projects";
+import { PublishStatus } from "./PublishStatus";
 import { ReviewDialog } from "./ReviewDialog";
 
 const FIX_FINDINGS = "Fix what the review found.";
@@ -297,6 +298,7 @@ export function ProjectCardDialog({
                 )}
               </Typography>
             )}
+            <PublishStatus card={card} />
             <ActivityLabel activity={activity} />
             {card.sessionId && (
               <Button size="small" onClick={() => open(card.sessionId!, card.agent)}>

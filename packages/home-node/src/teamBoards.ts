@@ -64,6 +64,13 @@ export interface SharedStatus {
   removed?: boolean;
 }
 
+/** Something on a card that no relay is known to have yet. */
+export interface Unpublished {
+  state: "waiting" | "failed";
+  /** Why it couldn't be sent, in plain words. It's tried again. */
+  problem?: string;
+}
+
 interface State {
   secret: string;
   /** What both sides last agreed on, by card. */
@@ -87,6 +94,8 @@ interface Running {
   /** When relays new to this board were last given what's on it. */
   filledAt?: number;
   status: Omit<SharedStatus, "coordinate">;
+  /** Cards that couldn't be sent the last time, and why. */
+  refused: Map<string, string>;
   /** The status devices were last told. */
   told?: string;
 }
@@ -276,7 +285,10 @@ export class TeamBoards {
   }
 
   private tell(projectId: string, run: Running): void {
-    const status = JSON.stringify(run.status);
+    // Left or deleted meanwhile: there's no board to say anything about.
+    if (this.running.get(projectId) !== run) return;
+    // By card too: one can get through while another keeps the whole board waiting.
+    const status = JSON.stringify([run.status, this.unpublished(projectId)]);
     if (status === run.told) return;
     run.told = status;
     this.deps.changed(projectId);
@@ -354,7 +366,7 @@ export class TeamBoards {
     boards.replace(projectId, ranked);
     const before = ranked;
 
-    const failed: string[] = [];
+    const refused = new Map<string, string>();
     const writes: { card: string; title: string; write: () => Promise<unknown> }[] = [];
     // Comments wait for the cards: those are what others look for first.
     const later: typeof writes = [];
@@ -434,7 +446,8 @@ export class TeamBoards {
         await write();
       } catch (e) {
         if (!state.agreed[card] && !there.has(card)) notCreated.add(card);
-        failed.push(
+        refused.set(
+          card,
           /too large/.test((e as Error).message)
             ? `"${title}" is too long to share.`
             : `"${title}" couldn't be sent.`,
@@ -469,12 +482,13 @@ export class TeamBoards {
       this.deps.log?.(`shared project ${projectId}: ${e.message}`),
     );
     const waiting = this.unsent(projectId);
+    run.refused = refused;
     run.status = {
       waiting,
-      ...(failed.length ? { problem: [...new Set(failed)].slice(0, 3).join(" ") } : {}),
+      ...(refused.size ? { problem: [...new Set(refused.values())].slice(0, 3).join(" ") } : {}),
     };
     // Something changed here meanwhile. What failed waits for the next change or poll.
-    if (waiting && !failed.length) run.again = true;
+    if (waiting && !refused.size) run.again = true;
   }
 
   /**
@@ -510,12 +524,17 @@ export class TeamBoards {
   /** Is there anything here the others don't have yet? */
   private unsent(projectId: string): boolean {
     const { agreed } = this.state(projectId);
+    const ids = new Set(this.deps.boards.get(projectId).cards.map((c) => c.id));
+    return Object.keys(agreed).some((id) => !ids.has(id)) || this.unsentCards(projectId).length > 0;
+  }
+
+  /** Cards with something on them that wasn't read back from a relay yet. */
+  private unsentCards(projectId: string): string[] {
+    const { agreed } = this.state(projectId);
     const me = this.deps.projects.accountOf(projectId);
-    const cards = this.deps.boards.get(projectId).cards;
-    const ids = new Set(cards.map((c) => c.id));
-    return (
-      Object.keys(agreed).some((id) => !ids.has(id)) ||
-      cards.some((card) => {
+    return this.deps.boards
+      .get(projectId)
+      .cards.filter((card) => {
         const a = agreed[card.id];
         if (!a) return true;
         const fields = fieldsOf(card);
@@ -527,6 +546,21 @@ export class TeamBoards {
           )
         );
       })
+      .map((c) => c.id);
+  }
+
+  /**
+   * The cards of a shared project that aren't, or not wholly, on a relay yet.
+   * Undefined if it isn't shared: then there's nothing to say about any card.
+   */
+  unpublished(projectId: string): Record<string, Unpublished> | undefined {
+    const run = this.running.get(projectId);
+    if (!this.deps.projects.find(projectId).shared || run?.status.removed) return undefined;
+    return Object.fromEntries(
+      this.unsentCards(projectId).map((id): [string, Unpublished] => {
+        const problem = run?.refused.get(id);
+        return [id, problem ? { state: "failed", problem } : { state: "waiting" }];
+      }),
     );
   }
 
@@ -540,7 +574,7 @@ export class TeamBoards {
         main: mainRelays(urls),
       });
       const sdk = new KanbanSDK({ signer: this.signer(projectId), runtime: relays, relays: urls });
-      run = { sdk, relays, again: false, status: { waiting: true } };
+      run = { sdk, relays, again: false, refused: new Map(), status: { waiting: true } };
       this.running.set(projectId, run);
     }
     return run;

@@ -190,6 +190,21 @@ describe("cards worked on by agents", () => {
     expect(t.hub.mcp("made-up", call("list_cards", {}))).toBeUndefined();
   });
 
+  it("keeps the board after the person writes in the conversation", async () => {
+    const t = setup();
+    const card = await t.addCard();
+    const meta = { karm: { project: t.p.projectId } };
+    const started = await t.request("session/new", { cwd: t.dir, mcpServers: [], _meta: meta });
+    const sessionId = started?.result.sessionId as string;
+    const cards = () => said(t.hub.mcp(t.token(), call("list_cards", {})))?.content[0].text;
+    expect(cards()).toContain(card.id);
+    const prompt = [{ type: "text", text: "What's on the board?" }];
+    await t.request("session/prompt", { sessionId, prompt });
+    expect(cards()).toContain(card.id);
+    // Only opening a conversation hands out tools.
+    expect(t.sent("session/prompt")[0].params).not.toHaveProperty("mcpServers");
+  });
+
   it("sends changes back to the same conversation, reopening it if needed", async () => {
     const t = setup();
     const card = await t.addCard();

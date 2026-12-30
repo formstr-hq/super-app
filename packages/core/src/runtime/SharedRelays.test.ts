@@ -138,6 +138,33 @@ describe("SharedRelays", () => {
     expect(a.connections).toBe(1);
   });
 
+  // It used to close its own subscription over and over, and then nothing using it ever finished.
+  it.each(["works", "closes"] as const)(
+    "goes on with a relay that's back after failing, when it %s",
+    async (mode) => {
+      const [a, b] = [await relay(), await relay("refuses")];
+      a.events.push(event());
+      b.events.push(event(0));
+      const relays = shared({ relays: [a.url, b.url] });
+      const read = () => relays.querySync([a.url, b.url], { kinds: [1] });
+      await read();
+      b.mode = mode;
+      // Its rest is over: this connects again on the side, and asks whether it answers.
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now + 6000);
+      cleanup.push(() => vi.restoreAllMocks());
+      await read();
+      await vi.waitFor(() => expect(b.connections).toBe(1));
+      relays.wake();
+      const answer = Promise.race([
+        read(),
+        new Promise((_, fail) => setTimeout(() => fail(new Error("never finished")), 1000)),
+      ]);
+      await expect(answer).resolves.toHaveLength(1);
+      expect(b.connections).toBe(1);
+    },
+  );
+
   it("gives up on a silent relay instead of calling it empty", async () => {
     const a = await relay("silent");
     const relays = shared({ relays: [a.url], copied: [7] });
