@@ -141,13 +141,18 @@ const quietly = (timer: ReturnType<typeof setTimeout>) => {
 const answers = (relay: Relay) =>
   new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(SILENT)), ANSWER_MS);
+    let over = false;
     const done = () => {
+      // Closing says it's closed, which comes back here.
+      if (over) return;
+      over = true;
       clearTimeout(timer);
-      sub.close();
       resolve();
+      sub.close();
     };
     const sub = relay.subscribe([{ kinds: [0], limit: 1 }], {
       eoseTimeout: LONGEST_MS,
+      onevent: () => {},
       oneose: done,
       onclose: done,
     });
