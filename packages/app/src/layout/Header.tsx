@@ -10,6 +10,7 @@ import { useAuthStore, useSettingsStore } from "../stores";
 import { MONO_FONT } from "../theme";
 
 const NAV_ITEMS = [
+  { label: "Overview", path: "/overview" },
   { label: "Conversations", path: "/agent" },
   { label: "Projects", path: "/projects" },
   { label: "Scheduled", path: "/scheduled" },
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
 ] as const;
 
 const ROUTE_LABELS: Record<string, string> = {
+  "/overview": "Overview",
   "/agent": "Karm",
   "/projects": "Projects",
   "/scheduled": "Scheduled",
@@ -145,6 +147,7 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
             <IconButton
               size="small"
               onClick={onOpenCommandPalette}
+              aria-label="Search"
               sx={{ display: { xs: "flex", md: "none" }, color: "text.secondary" }}
             >
               <Search size={18} />

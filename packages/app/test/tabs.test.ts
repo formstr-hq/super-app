@@ -125,4 +125,64 @@ describe("conversation tabs", () => {
     expect(state().tabs.find((t) => t.key === secondKey)?.draft).toBe("draft two");
     expect(state().sessionId).toBe("s2");
   });
+
+  it("remembers replies in conversations that aren't open as tabs, also over a restart", async () => {
+    const { computer, phone } = await connected();
+    computer.busy = true;
+    state().send("slow job");
+    await until(() => computer.prompts.length === 1);
+    await state().newConversation();
+    await until(() => state().sessionId === "s2", 5000);
+    await state().closeTab(state().tabs.find((t) => t.sessionId === "s1")!.key);
+    expect(state().replied).toEqual([]);
+    computer.finishTurn("s1");
+    await until(() => state().replied.length === 1, 5000);
+    expect(state().replied).toEqual([{ sessionId: "s1", agent: "claude" }]);
+
+    phone.close();
+    await openApp();
+    expect(state().replied.map((r) => r.sessionId)).toEqual(["s1"]);
+    void state().connect();
+    await ready();
+    // Opening it is reading it.
+    await state().openConversation("s1", undefined, "claude");
+    expect(state().replied).toEqual([]);
+    expect(state().tabs.some((t) => t.unread)).toBe(false);
+  });
+
+  it("knows of replies from while Karm was closed, and marks them read", async () => {
+    const { computer } = await connected();
+    const { notificationsReady } = await import("../src/karm/notifications");
+    await until(() => notificationsReady(computer.npub), 5000);
+    state().disconnect({ keepSession: true });
+    await until(() => computer.hub!.live().length === 0, 5000);
+    for (const sessionId of ["s7", "s8"])
+      computer.hub!.notify({ title: "Claude finished", kind: "turn_done", sessionId });
+    computer.hub!.notify({ title: "Needs your approval", kind: "permission", sessionId: "s9" });
+    void state().connect();
+    await until(() => state().replied.length === 2, 10_000);
+    expect(state().replied.map((r) => r.sessionId)).toEqual(["s8", "s7"]);
+    state().markRead(["s8"]);
+    expect(state().replied.map((r) => r.sessionId)).toEqual(["s7"]);
+    state().markRead();
+    expect(state().replied).toEqual([]);
+  });
+
+  it("counts a reply in the open conversation as unseen while you're on another page", async () => {
+    const { computer } = await connected();
+    computer.busy = true;
+    const ask = async (n: number) => {
+      state().send("job");
+      await until(() => computer.prompts.length === n);
+      computer.finishTurn();
+      await until(() => state().live.every((l) => !l.busy), 5000);
+    };
+    window.history.pushState({}, "", "/agent");
+    await ask(1);
+    expect(state().tabs[0].unread).toBe(false);
+    window.history.pushState({}, "", "/overview");
+    await ask(2);
+    await until(() => state().tabs[0].unread, 5000);
+    window.history.pushState({}, "", "/");
+  });
 });

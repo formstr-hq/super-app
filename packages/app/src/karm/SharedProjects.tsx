@@ -8,7 +8,8 @@ import { useNavigate } from "react-router-dom";
 import { useAuthStore } from "../stores";
 
 import { isDesktopApp } from "./platform";
-import { message, Problem } from "./projectParts";
+import { message, Problem, SearchField } from "./projectParts";
+import { matches } from "./projects";
 import { cachedSdk, coordinateOf, mySharedProjects, teamRelays } from "./sharing";
 
 /**
@@ -59,7 +60,9 @@ export function useSharedProjects() {
 
   const canLook = !!(pubkey && !locked && signerManager.getSignerIfAvailable());
   const pending = canLook && boards === null && !problem;
-  return { boards, busy, problem, missed, locked, look, pending };
+  /** There may be more than `boards`. */
+  const incomplete = busy || pending || !!problem || missed || locked;
+  return { boards, busy, problem, missed, locked, look, pending, incomplete };
 }
 
 /** The list of shared projects, for a page that also shows other things. */
@@ -67,15 +70,21 @@ export function SharedProjectsList({
   state,
   unpaired = false,
   exclude,
+  query = "",
 }: {
   state: ReturnType<typeof useSharedProjects>;
   unpaired?: boolean;
   /** Boards already shown as local projects on this computer. */
   exclude?: ReadonlySet<string>;
+  /** Only the ones matching this search. */
+  query?: string;
 }) {
   const { boards, busy, problem, missed, locked, look, pending } = state;
   const navigate = useNavigate();
-  const shown = boards?.filter((b) => !exclude?.has(coordinateOf(b))) ?? null;
+  const shown =
+    boards?.filter(
+      (b) => !exclude?.has(coordinateOf(b)) && matches(query.trim(), b.title, b.description),
+    ) ?? null;
 
   return (
     <>
@@ -112,8 +121,10 @@ export function SharedProjectsList({
           ))}
         </Box>
       )}
-      {shown?.length === 0 && (
-        <Typography color="text.secondary">No shared projects found for this account.</Typography>
+      {shown?.length === 0 && !(query.trim() && busy) && (
+        <Typography color="text.secondary">
+          {query.trim() ? "Nothing matches." : "No shared projects found for this account."}
+        </Typography>
       )}
       {!shown && (busy || pending) && (
         <CircularProgress size={22} aria-label="Looking for shared projects" />
@@ -164,12 +175,16 @@ export function SharedProjectsList({
 /** The account's shared projects, for a device that can't reach a computer. */
 export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
   const state = useSharedProjects();
+  const [query, setQuery] = useState("");
   return (
     <>
       <Typography component="h1" variant="h5" sx={{ fontWeight: 600, mb: 2.5 }}>
         Shared projects
       </Typography>
-      <SharedProjectsList state={state} unpaired={unpaired} />
+      {(state.boards?.length ?? 0) > 1 && (
+        <SearchField label="Find a project" value={query} onChange={setQuery} />
+      )}
+      <SharedProjectsList state={state} unpaired={unpaired} query={query} />
     </>
   );
 }

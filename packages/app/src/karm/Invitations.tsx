@@ -20,14 +20,8 @@ import {
 
 const idOf = (i: ProjectInvitation) => i.invitation.wrapId;
 
-/** Shared projects you've been invited to. Asks nobody to sign in until they look for one. */
-export function Invitations({
-  projects,
-  onOpen,
-}: {
-  projects: Project[];
-  onOpen: (projectId: string) => void;
-}) {
+/** Looks for shared projects you've been invited to, by itself only if that needs no sign-in. */
+export function useInvitations(projects: Project[]) {
   const pubkey = useAuthStore((s) => s.pubkey);
   const locked = useAuthStore((s) => s.locked);
   const [found, setFound] = useState<ProjectInvitation[]>([]);
@@ -86,33 +80,61 @@ export function Invitations({
     return () => void latest.current++;
   }, [pubkey, locked, look]);
 
+  return {
+    signedIn: !!pubkey,
+    found,
+    looking,
+    looked,
+    problem,
+    check: () => {
+      teamRelays.wake();
+      void look();
+    },
+    onJoining: (i: ProjectInvitation) => void kept.current.add(idOf(i)),
+    onDeclined: (i: ProjectInvitation) => {
+      declined.current.add(idOf(i));
+      setFound((all) => all.filter((x) => idOf(x) !== idOf(i)));
+    },
+  };
+}
+
+export function InvitationRows({
+  invitations: { found, onJoining, onDeclined },
+  onOpen,
+}: {
+  invitations: ReturnType<typeof useInvitations>;
+  onOpen: (projectId: string) => void;
+}) {
+  return found.map((i) => (
+    <InvitationRow
+      key={idOf(i)}
+      invitation={i}
+      onJoining={() => onJoining(i)}
+      onDeclined={() => onDeclined(i)}
+      onOpen={onOpen}
+    />
+  ));
+}
+
+/** Shared projects you've been invited to, and looking for them. */
+export function Invitations({
+  projects,
+  onOpen,
+}: {
+  projects: Project[];
+  onOpen: (projectId: string) => void;
+}) {
+  const invitations = useInvitations(projects);
+  const { found, looking, looked, problem, check } = invitations;
   return (
     <Box sx={{ mb: 2 }}>
-      {found.map((i) => (
-        <InvitationRow
-          key={idOf(i)}
-          invitation={i}
-          onJoining={() => kept.current.add(idOf(i))}
-          onDeclined={() => {
-            declined.current.add(idOf(i));
-            setFound((all) => all.filter((x) => idOf(x) !== idOf(i)));
-          }}
-          onOpen={onOpen}
-        />
-      ))}
+      <InvitationRows invitations={invitations} onOpen={onOpen} />
       {looking ? (
         <Typography role="status" sx={{ fontSize: 13, color: "text.secondary" }}>
           Looking for invitations…
         </Typography>
       ) : (
-        <Button
-          size="small"
-          color="inherit"
-          onClick={() => {
-            teamRelays.wake();
-            void look();
-          }}
-        >
+        <Button size="small" color="inherit" onClick={check}>
           Check for invitations
         </Button>
       )}

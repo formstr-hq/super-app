@@ -1,6 +1,7 @@
 /** Pieces the project's pages are made of. */
 import { NotSentError } from "@formstr/core";
-import { Box, Button, TextField, Typography } from "@mui/material";
+import { Box, Button, InputAdornment, TextField, Typography } from "@mui/material";
+import { Search } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { ConnectionLost } from "../ai/acp/jsonrpc";
@@ -42,6 +43,38 @@ export function Section({
       </Box>
       {children}
     </Box>
+  );
+}
+
+export function SearchField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <TextField
+      size="small"
+      fullWidth
+      type="search"
+      placeholder={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      sx={{ mb: 2 }}
+      slotProps={{
+        htmlInput: { "aria-label": label },
+        input: {
+          startAdornment: (
+            <InputAdornment position="start">
+              <Search size={15} />
+            </InputAdornment>
+          ),
+        },
+      }}
+    />
   );
 }
 

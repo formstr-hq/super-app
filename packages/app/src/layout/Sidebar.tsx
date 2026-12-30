@@ -14,6 +14,7 @@ import {
   CalendarClock,
   Folder,
   FolderKanban,
+  Inbox,
   LogIn,
   MonitorSmartphone,
   Plug,
@@ -29,6 +30,7 @@ export const SIDEBAR_WIDTH = 240;
 export const SIDEBAR_COLLAPSED_WIDTH = 56;
 
 const NAV_ITEMS = [
+  { label: "Overview", path: "/overview", icon: Inbox },
   { label: "Conversations", path: "/agent", icon: Sparkles },
   { label: "Projects", path: "/projects", icon: FolderKanban },
   { label: "Scheduled", path: "/scheduled", icon: CalendarClock },

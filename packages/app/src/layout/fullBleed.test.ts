@@ -4,6 +4,7 @@ import { isFullBleedRoute } from "./fullBleed";
 
 describe("isFullBleedRoute", () => {
   it("treats Karm's main routes as full-bleed", () => {
+    expect(isFullBleedRoute("/overview")).toBe(true);
     expect(isFullBleedRoute("/agent")).toBe(true);
     expect(isFullBleedRoute("/projects")).toBe(true);
     expect(isFullBleedRoute("/projects/p1/board")).toBe(true);

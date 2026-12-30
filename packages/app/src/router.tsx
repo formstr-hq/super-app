@@ -12,6 +12,9 @@ const ConnectionsPage = lazy(() =>
 const DevicesPage = lazy(() =>
   import("./karm/DevicesPage").then((m) => ({ default: m.DevicesPage })),
 );
+const OverviewPage = lazy(() =>
+  import("./karm/OverviewPage").then((m) => ({ default: m.OverviewPage })),
+);
 const PairPage = lazy(() => import("./karm/PairPage").then((m) => ({ default: m.PairPage })));
 const ProjectsPage = lazy(() =>
   import("./karm/ProjectsPage").then((m) => ({ default: m.ProjectsPage })),
@@ -80,6 +83,14 @@ export const routes: RouteObject[] = [
     element: <AppShell />,
     children: [
       { index: true, element: <Navigate to={homeRoute()} replace /> },
+      {
+        path: "overview",
+        element: (
+          <LazyRoute>
+            <OverviewPage />
+          </LazyRoute>
+        ),
+      },
       {
         path: "agent",
         element: (

@@ -38,7 +38,7 @@ const renderAt = (path: string) =>
 describe("Header navigation", () => {
   it("renders only Karm tabs, not the removed standalone apps", () => {
     renderAt("/projects");
-    ["Conversations", "Projects", "Scheduled", "Devices"].forEach((label) =>
+    ["Overview", "Conversations", "Projects", "Scheduled", "Devices"].forEach((label) =>
       expect(screen.getByRole("link", { name: label })).toBeInTheDocument(),
     );
     ["Forms", "Calendar", "Kanban", "Drive", "Pages", "Polls"].forEach((label) =>

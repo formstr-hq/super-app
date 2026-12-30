@@ -53,6 +53,7 @@ import { NotificationStore, type Notification, type NotificationInput } from "./
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import { listFolders, type Project, type ProjectStore } from "./projects.js";
 import { ScheduledTasks, type TaskNews } from "./scheduled.js";
+import { searchCards, wordsOf, type ClaudeMessages } from "./search.js";
 import { allowedUnasked } from "./taskAccess.js";
 import type { TeamBoards } from "./teamBoards.js";
 
@@ -213,6 +214,8 @@ export interface HubOptions {
    * adapter: the hub removes its transcript file). Resolves false if unknown.
    */
   deleteTranscript?(agentId: string, sessionId: string): Promise<boolean>;
+  /** What was said in Claude Code's conversations, for `_karm/search`. */
+  messages?: ClaudeMessages;
   /** Projects shared by every device (`_karm/projects/*`). */
   projects?: ProjectStore;
   /** Their boards (`_karm/board/*`). Needs `projects`. */
@@ -661,6 +664,16 @@ export class AgentHub {
         this.opts.files?.request(method, msg.params ?? {}) ??
         Promise.reject(new Error("Files can't be browsed on this computer."))
       ).then(
+        (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
+    if (method === "_karm/search")
+      return void this.search(msg.params?.query).then(
         (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
         (e: Error) =>
           client.device.send({
@@ -1220,6 +1233,20 @@ export class AgentHub {
     this.scheduled?.forgetConversation(sessionId);
     if (this.opts.projects?.forgetConversation(sessionId)) this.announceProjects();
     this.announce();
+  }
+
+  /** Cards and messages with these words in them. */
+  private async search(query: unknown) {
+    const words = wordsOf(query);
+    const { projects, boards, messages } = this.opts;
+    const claude = this.opts.agents().find((a) => a.id.startsWith("claude-code"))?.id;
+    return {
+      cards: projects && boards ? searchCards(projects.list(), boards, words) : [],
+      messages: ((claude && (await messages?.search(words))) || []).map((hit) => ({
+        ...hit,
+        agent: this.knownOwner.get(hit.sessionId) ?? claude,
+      })),
+    };
   }
 
   /** Projects: read, or change and tell every device. */
