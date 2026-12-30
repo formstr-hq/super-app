@@ -64,6 +64,7 @@ import {
 } from "./notifications";
 import { addUnsent, changeUnsent, removeUnsent, unsentFor, type Unsent } from "./outbox";
 import type { Project } from "./projects";
+import { loadReplied, saveReplied, withReply, type Replied } from "./replied";
 import { playReplyPop } from "./replySound";
 import { applyNews, type ScheduledTask } from "./taskNews";
 import { diagnose, troubleText, type Trouble } from "./trouble";
@@ -154,6 +155,10 @@ interface AgentState {
   tabs: ConversationTab[];
   /** The tab on screen. */
   activeTabKey: string | null;
+  /** Conversations not open as tabs that have a reply you haven't seen, the latest first. */
+  replied: Replied[];
+  /** You've seen the replies in these conversations; without any, in all of them. */
+  markRead(sessionIds?: string[]): void;
   connect(): Promise<void>;
   /** Check the connection, or try again, right now. */
   retryNow(): void;
@@ -277,6 +282,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const applyTabs = (next: ConversationTabsState, nodeNpub?: string | null) => {
     saveConversationTabs(nodeNpub ?? savedHomeNode()?.npub ?? null, next);
     set({ tabs: next.tabs, activeTabKey: next.activeKey });
+    // From here on its tab knows.
+    setReplied(get().replied.filter((r) => !tabForSession(next, r.sessionId)));
+  };
+  const setReplied = (replied: Replied[]) => {
+    if (replied.length === get().replied.length && !replied.some((r, i) => r !== get().replied[i]))
+      return;
+    saveReplied(savedHomeNode()?.npub, replied);
+    set({ replied });
   };
   const updateTab = (key: string, patch: Partial<Omit<ConversationTab, "key">>) => {
     const current = tabsNow();
@@ -535,6 +548,16 @@ export const useAgentStore = create<AgentState>((set, get) => {
     get().sessionId === n.sessionId &&
     document.visibilityState !== "hidden";
 
+  /** There's a reply in this conversation; remember it unless you're looking at it. */
+  const gotReply = (sessionId: string, agent?: string) => {
+    const tab = tabForSession(tabsNow(), sessionId);
+    if (!tab) {
+      const from = agent ?? get().live.find((l) => l.sessionId === sessionId)?.agent;
+      setReplied(withReply(get().replied, { sessionId, ...(from ? { agent: from } : {}) }));
+    } else if (tab.key !== get().activeTabKey || !onConversationPage())
+      updateTab(tab.key, { unread: true });
+  };
+
   /** A notification arrived live; every visible tab shows its toast, one shows the system one. */
   const receiveNotification = (n: KarmNotification) => {
     const node = savedHomeNode();
@@ -562,8 +585,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
       const seen = seenNotificationIds(nodeNpub);
       const missed = notifications.filter((n) => !seen.has(n.id)).sort((a, b) => a.at - b.at);
       if (!missed.length || client !== c) return;
-      for (const n of missed) rememberNotification(nodeNpub, n.id);
-      if (client !== c) return;
+      for (const n of missed) {
+        rememberNotification(nodeNpub, n.id);
+        // An agent that told you something itself doesn't also say it finished.
+        if (n.sessionId && (n.kind === "turn_done" || n.kind === "agent"))
+          gotReply(n.sessionId, n.agent);
+      }
       if (missed.length === 1) {
         void deliverNotification(missed[0], { viewing: false, hideSystemWhenVisible: true });
         return;
@@ -638,6 +665,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     about: null,
     tabs: initialTabs?.tabs ?? [],
     activeTabKey: initialTabs?.activeKey ?? null,
+    replied: loadReplied(initialNode),
 
     connect() {
       if (client) return Promise.resolve();
@@ -654,6 +682,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         set({
           tabs: loaded?.tabs ?? [],
           activeTabKey: loaded?.activeKey ?? null,
+          replied: loadReplied(node.npub),
           items: [],
           usage: null,
           sessionId: null,
@@ -740,11 +769,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             onLive(live) {
               set({ live });
             },
-            onTurnDone({ sessionId }) {
-              const tab = tabForSession(tabsNow(), sessionId);
-              if (!tab) return;
-              if (tab.key !== get().activeTabKey) updateTab(tab.key, { unread: true });
-              playReplyPop();
+            onTurnDone({ sessionId, stopReason }) {
+              // Someone stopped it: that's no reply.
+              if (stopReason !== "cancelled") gotReply(sessionId);
+              if (tabForSession(tabsNow(), sessionId)) playReplyPop();
             },
             onProjects(projects) {
               projectsTold = true;
@@ -774,6 +802,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
               // Deleted on another device: remove its tab, and only replace the
               // view if that was the conversation on screen.
               if (/deleted/i.test(reason)) {
+                setReplied(state.replied.filter((r) => r.sessionId !== sessionId));
                 if (tab) {
                   const wasActive = tab.key === state.activeTabKey;
                   const next = removeTabState(tabsNow(state), tab.key);
@@ -1181,6 +1210,17 @@ export const useAgentStore = create<AgentState>((set, get) => {
       await openTab(client, target);
     },
 
+    markRead(sessionIds) {
+      const read = (id: string | null) => !sessionIds || (!!id && sessionIds.includes(id));
+      const { tabs, activeKey } = tabsNow();
+      if (tabs.some((t) => t.unread && read(t.sessionId)))
+        applyTabs({
+          tabs: tabs.map((t) => (t.unread && read(t.sessionId) ? { ...t, unread: false } : t)),
+          activeKey,
+        });
+      setReplied(get().replied.filter((r) => !read(r.sessionId)));
+    },
+
     setDraft(text) {
       const key = get().activeTabKey;
       if (!key) return;
@@ -1191,6 +1231,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (!client) throw new Error("Not connected");
       await client.deleteSession(sessionId, agent);
       set((s) => ({ sessions: s.sessions?.filter((x) => x.sessionId !== sessionId) ?? null }));
+      setReplied(get().replied.filter((r) => r.sessionId !== sessionId));
       const state = get();
       const tab = tabForSession(tabsNow(state), sessionId);
       if (!tab) {
@@ -1260,6 +1301,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       tabsNode = null;
       if (!opts?.keepSession) {
         clearConversationTabs(savedHomeNode()?.npub ?? null);
+        saveReplied(savedHomeNode()?.npub, []);
         set({ tabs: [], activeTabKey: null });
       }
       set({
@@ -1274,6 +1316,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         scheduled: null,
         about: null,
         live: [],
+        replied: [],
       });
       syncBackgroundWatching();
     },

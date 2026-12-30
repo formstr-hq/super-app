@@ -10,7 +10,8 @@ import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { ProjectDialog } from "./ProjectDialog";
-import type { Project } from "./projects";
+import { SearchField } from "./projectParts";
+import { matches, type Project } from "./projects";
 import { SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
 import { coordinateOf } from "./sharing";
 
@@ -73,6 +74,8 @@ export function ProjectsPage() {
 /** Projects on this computer, plus the account's shared ones it doesn't have. */
 function ProjectsView({ projects }: { projects: Project[] }) {
   const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
+  const q = query.trim();
   const navigate = useNavigate();
   const shared = useSharedProjects();
   // A shared project this computer already has is shown once, as a local project.
@@ -84,6 +87,10 @@ function ProjectsView({ projects }: { projects: Project[] }) {
     !!shared.problem ||
     shared.missed ||
     (projects.length === 0 && (shared.pending || shared.locked));
+  const shown = projects
+    .filter((p) => matches(q, p.name, p.goal, p.status, p.folderLabel ?? p.folder))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const sharedMatch = !!extraShared?.some((b) => matches(q, b.title, b.description));
 
   const newButton = (
     <Button
@@ -105,6 +112,14 @@ function ProjectsView({ projects }: { projects: Project[] }) {
         {(projects.length > 0 || showShared) && newButton}
       </Box>
       <Invitations projects={projects} onOpen={(id) => navigate(`/projects/${id}`)} />
+      {projects.length + (extraShared?.length ?? 0) > 1 && (
+        <SearchField label="Find a project" value={query} onChange={setQuery} />
+      )}
+      {q && !shown.length && !sharedMatch && !shared.incomplete && (
+        <Typography role="status" color="text.secondary" sx={{ py: 2 }}>
+          No project matches. To find cards and conversations, use Search at the top.
+        </Typography>
+      )}
       {projects.length === 0 && !showShared ? (
         <Box sx={{ textAlign: "center", py: 6 }}>
           <Typography sx={{ fontWeight: 600, mb: 0.5 }}>No projects yet</Typography>
@@ -114,48 +129,46 @@ function ProjectsView({ projects }: { projects: Project[] }) {
           </Typography>
           {newButton}
         </Box>
-      ) : projects.length > 0 ? (
+      ) : shown.length > 0 ? (
         <Box sx={{ borderTop: 1, borderColor: "divider" }}>
-          {[...projects]
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-            .map((p) => (
-              <ButtonBase
-                key={p.id}
-                onClick={() => navigate(`/projects/${p.id}`)}
-                sx={{
-                  display: "flex",
-                  width: "100%",
-                  textAlign: "left",
-                  gap: 1,
-                  px: 1,
-                  py: 1.5,
-                  borderBottom: 1,
-                  borderColor: "divider",
-                  "&:hover": { bgcolor: "action.hover" },
-                }}
-              >
-                <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography noWrap sx={{ fontWeight: 600 }}>
-                    {p.name}
-                  </Typography>
-                  {(p.status || p.goal) && (
-                    <Typography noWrap sx={{ fontSize: 14, color: "text.secondary" }}>
-                      {p.status || p.goal}
-                    </Typography>
-                  )}
-                </Box>
-                {!!p.cards?.review && (
-                  <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
-                    {p.cards.review} to review
+          {shown.map((p) => (
+            <ButtonBase
+              key={p.id}
+              onClick={() => navigate(`/projects/${p.id}`)}
+              sx={{
+                display: "flex",
+                width: "100%",
+                textAlign: "left",
+                gap: 1,
+                px: 1,
+                py: 1.5,
+                borderBottom: 1,
+                borderColor: "divider",
+                "&:hover": { bgcolor: "action.hover" },
+              }}
+            >
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography noWrap sx={{ fontWeight: 600 }}>
+                  {p.name}
+                </Typography>
+                {(p.status || p.goal) && (
+                  <Typography noWrap sx={{ fontSize: 14, color: "text.secondary" }}>
+                    {p.status || p.goal}
                   </Typography>
                 )}
-                <ChevronRight size={16} />
-              </ButtonBase>
-            ))}
+              </Box>
+              {!!p.cards?.review && (
+                <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
+                  {p.cards.review} to review
+                </Typography>
+              )}
+              <ChevronRight size={16} />
+            </ButtonBase>
+          ))}
         </Box>
       ) : null}
-      {showShared && (
-        <Box sx={{ mt: projects.length > 0 ? 4 : 0 }}>
+      {(q ? sharedMatch || shared.incomplete : showShared) && (
+        <Box sx={{ mt: shown.length > 0 ? 4 : 0 }}>
           <Typography
             component="h2"
             variant="subtitle1"
@@ -163,7 +176,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
           >
             Shared projects
           </Typography>
-          <SharedProjectsList state={shared} exclude={localShared} />
+          <SharedProjectsList state={shared} exclude={localShared} query={query} />
         </Box>
       )}
       {creating && (

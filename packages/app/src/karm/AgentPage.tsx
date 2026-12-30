@@ -598,6 +598,15 @@ export function AgentPage() {
   // Never taking down what you say where you can't see it.
   useEffect(() => () => useVoiceStore.getState().leave(), []);
 
+  // It replied while you were on another page; now you see it.
+  const unseen = useAgentStore((s) => {
+    const tab = s.tabs.find((t) => t.key === s.activeTabKey);
+    return tab?.unread ? tab.sessionId : null;
+  });
+  useEffect(() => {
+    if (unseen) useAgentStore.getState().markRead([unseen]);
+  }, [unseen]);
+
   // Each tab keeps its own unsent text.
   useEffect(() => {
     const state = useAgentStore.getState();

@@ -3,7 +3,7 @@
  * boards.ts and docs.ts); the app fetches the board it's showing and fetches
  * it again whenever any device or agent changes it.
  */
-import { createContext, useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
@@ -359,5 +359,65 @@ export function useBoard(projectId: string) {
     problem,
     move,
     reload,
+  };
+}
+
+/**
+ * Several boards at once, kept up to date, for what's shown across projects.
+ * A board is only fetched again when it changed or the connection was lost.
+ */
+export function useBoards(projectIds: string[]) {
+  const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const ids = projectIds.join(" ");
+  /** "id:changes" of each. */
+  const versions = useAgentStore((s) =>
+    ids
+      .split(" ")
+      .filter(Boolean)
+      .map((id) => `${id}:${s.boardChanges[id] ?? 0}`)
+      .join(" "),
+  );
+  const [boards, setBoards] = useState<Record<string, Seen>>(() => Object.fromEntries(seen));
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const [asked, setAsked] = useState(0);
+  /** The version last asked for, so a slow older answer doesn't replace a newer one. */
+  const fetched = useRef(new Map<string, string>());
+
+  useEffect(() => {
+    const latest = fetched.current;
+    if (!connected) return latest.clear();
+    for (const version of versions.split(" ").filter(Boolean)) {
+      const id = version.slice(0, version.lastIndexOf(":"));
+      if (latest.get(id) === version) continue;
+      latest.set(id, version);
+      const done = (ok: boolean) =>
+        setFailed((all) => {
+          const next = new Set(all);
+          if (ok) next.delete(id);
+          else next.add(id);
+          return next;
+        });
+      karmRequest<Seen>("board/get", { projectId: id }).then(
+        (res) => {
+          if (latest.get(id) !== version) return;
+          seen.set(id, res);
+          setBoards((all) => ({ ...all, [id]: res }));
+          done(true);
+        },
+        () => {
+          if (latest.get(id) !== version) return;
+          latest.delete(id);
+          done(false);
+        },
+      );
+    }
+  }, [versions, connected, asked]);
+
+  return {
+    /** By project; missing until it's known. */
+    boards,
+    failed: projectIds.filter((id) => failed.has(id)),
+    loading: projectIds.some((id) => !boards[id] && !failed.has(id)),
+    retry: useCallback(() => setAsked((n) => n + 1), []),
   };
 }

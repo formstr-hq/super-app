@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-const SESSION_ID = /^[0-9a-f-]{8,64}$/i;
+export const SESSION_ID = /^[0-9a-f-]{8,64}$/i;
 
 export function claudeProjectsDir(): string {
   return join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");

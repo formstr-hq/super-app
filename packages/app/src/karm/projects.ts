@@ -66,6 +66,15 @@ export interface FolderListing {
   truncated?: boolean;
 }
 
+/** Does what someone typed in a search match these texts? Every word has to be somewhere in them. */
+export function matches(query: string, ...texts: (string | undefined)[]): boolean {
+  const text = texts.join(" ").toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => text.includes(word));
+}
+
 /** Folders on the home node, for the folder picker. Empty path starts at its work folder/home. */
 export const listFolders = (path?: string) =>
   karmRequest<FolderListing>("projects/folders", path ? { path } : {});

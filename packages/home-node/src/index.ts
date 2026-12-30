@@ -34,6 +34,7 @@ import { ProjectStore } from "./projects.js";
 import { startEmbeddedRelay } from "./relay.js";
 import { RunAccess } from "./runAccess.js";
 import { createNodeRuntime } from "./runtime.js";
+import { ClaudeMessages } from "./search.js";
 import { HomeNodeState } from "./state.js";
 import { TeamBoards } from "./teamBoards.js";
 import { TeamRuns } from "./teamRuns.js";
@@ -253,6 +254,7 @@ function main(): void {
     deleteTranscript: async (id, sessionId) =>
       id.startsWith("claude-code") &&
       trashClaudeTranscript(sessionId, join(dirname(cfg.path), "deleted-conversations")),
+    messages: new ClaudeMessages(),
   });
   const runAccess = new RunAccess(join(dirname(cfg.path), "run-access.json"), (line) =>
     console.error(line),

@@ -11,10 +11,24 @@ import {
   Typography,
 } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { Keyboard, LogOut, Moon, Search, Sparkles, Sun } from "lucide-react";
+import {
+  FolderKanban,
+  Keyboard,
+  LogOut,
+  MessagesSquare,
+  Moon,
+  Search,
+  Sparkles,
+  SquareKanban,
+  Sun,
+} from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { useAgentStore } from "../karm/agentStore";
+import { folderName } from "../karm/ConversationList";
+import { matches } from "../karm/projects";
+import { useSearch } from "../karm/search";
 import { useAuthStore, useSettingsStore } from "../stores";
 
 interface CommandPaletteProps {
@@ -28,11 +42,15 @@ type CommandItem = {
   id: string;
   group: string;
   label: string;
+  /** Where it is, or the words around what was found. */
+  detail?: string;
   shortcut?: string;
   icon: React.ElementType;
   action: () => void;
   danger?: boolean;
 };
+
+const MAX_TITLES = 10;
 
 export function CommandPalette({
   open,
@@ -43,10 +61,18 @@ export function CommandPalette({
   const navigate = useNavigate();
   const { isLoggedIn, openAuthModal } = useAuthStore();
   const { themeMode, toggleTheme } = useSettingsStore();
+  const projects = useAgentStore((s) => s.projects);
+  const sessions = useAgentStore((s) => s.sessions);
+  const refreshSessions = useAgentStore((s) => s.refreshSessions);
+  const openConversation = useAgentStore((s) => s.openConversation);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const theme = useTheme();
+  const { found, searching, problem } = useSearch(open ? query : "");
+  useEffect(() => {
+    if (open) void refreshSessions();
+  }, [open, refreshSessions]);
 
   const close = () => {
     onOpenChange(false);
@@ -58,6 +84,13 @@ export function CommandPalette({
   };
 
   const allItems: CommandItem[] = [
+    {
+      id: "nav-overview",
+      group: "Navigate",
+      label: "Overview",
+      icon: Sparkles,
+      action: () => run(() => navigate("/overview")),
+    },
     {
       id: "nav-agent",
       group: "Navigate",
@@ -147,8 +180,77 @@ export function CommandPalette({
         : []),
   ];
 
+  // Only once you search: there can be many.
+  const projectItems = (projects ?? [])
+    .filter((p) => matches(query.trim(), p.name))
+    .map(
+      (p): CommandItem => ({
+        id: `project-${p.id}`,
+        group: "Projects",
+        label: p.name,
+        icon: FolderKanban,
+        action: () => run(() => navigate(`/projects/${p.id}`)),
+      }),
+    );
+  const conversation = (
+    c: { sessionId: string; cwd?: string; agent?: string },
+    more: Pick<CommandItem, "group" | "label" | "detail">,
+  ): CommandItem => ({
+    id: `${more.group}-${c.sessionId}`,
+    icon: MessagesSquare,
+    action: () =>
+      run(() => {
+        navigate("/agent");
+        void openConversation(c.sessionId, c.cwd, c.agent);
+      }),
+    ...more,
+  });
+  const byTitle = (sessions ?? [])
+    .filter((s) => s.title && matches(query.trim(), s.title))
+    .slice(0, MAX_TITLES);
+  const conversationItems = byTitle.map((s) =>
+    conversation(s, {
+      group: "Conversations",
+      label: s.title!,
+      detail: s.cwd && folderName(s.cwd),
+    }),
+  );
+  // These come from the computer a moment later, so they're last: nothing moves under your cursor.
+  const cardItems = found.cards.map((c): CommandItem => {
+    const project = projects?.find((p) => p.id === c.projectId)?.name;
+    return {
+      id: `card-${c.projectId}-${c.cardId}`,
+      group: "Cards",
+      label: c.title,
+      detail: [project, c.text].filter(Boolean).join(" · "),
+      icon: SquareKanban,
+      action: () =>
+        run(() =>
+          navigate(`/projects/${c.projectId}?tab=board&card=${encodeURIComponent(c.cardId)}`),
+        ),
+    };
+  });
+  const messageItems = found.messages
+    .filter((m) => !byTitle.some((s) => s.sessionId === m.sessionId))
+    .map((m) => {
+      const known = sessions?.find((s) => s.sessionId === m.sessionId);
+      return conversation(
+        { ...m, cwd: known?.cwd ?? m.cwd, agent: known?.agent ?? m.agent },
+        {
+          group: "Said in conversations",
+          label: known?.title || "Untitled conversation",
+          detail: m.text,
+        },
+      );
+    });
   const filtered = query.trim()
-    ? allItems.filter((i) => i.label.toLowerCase().includes(query.toLowerCase()))
+    ? [
+        ...allItems.filter((i) => i.label.toLowerCase().includes(query.trim().toLowerCase())),
+        ...projectItems,
+        ...conversationItems,
+        ...cardItems,
+        ...messageItems,
+      ]
     : allItems;
 
   const groups = [...new Set(filtered.map((i) => i.group))];
@@ -210,7 +312,7 @@ export function CommandPalette({
         <InputBase
           inputRef={inputRef}
           fullWidth
-          placeholder="Type a command or search…"
+          placeholder="Search projects, cards and conversations…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -222,8 +324,8 @@ export function CommandPalette({
       <Box sx={{ maxHeight: 400, overflowY: "auto" }}>
         {filtered.length === 0 ? (
           <Box sx={{ py: 4, textAlign: "center" }}>
-            <Typography variant="body2" sx={{ color: "text.secondary" }}>
-              No results.
+            <Typography role="status" variant="body2" sx={{ color: "text.secondary" }}>
+              {searching ? "Searching…" : "No results."}
             </Typography>
           </Box>
         ) : (
@@ -256,6 +358,7 @@ export function CommandPalette({
                       <ListItemButton
                         key={item.id}
                         selected={activeIndex === idx}
+                        ref={activeIndex === idx ? showSelected : undefined}
                         onClick={item.action}
                         onMouseEnter={() => setActiveIndex(idx)}
                         sx={{
@@ -275,7 +378,12 @@ export function CommandPalette({
                         </ListItemIcon>
                         <ListItemText
                           primary={item.label}
+                          secondary={item.detail}
                           primaryTypographyProps={{ variant: "body2" }}
+                          secondaryTypographyProps={{
+                            variant: "caption",
+                            sx: { display: "block", overflowWrap: "anywhere" },
+                          }}
                         />
                         {item.shortcut && (
                           <Typography
@@ -301,10 +409,18 @@ export function CommandPalette({
             })}
           </List>
         )}
+        {problem && (
+          <Typography role="status" sx={{ px: 2, py: 1.5, fontSize: 13, color: "text.secondary" }}>
+            {problem}
+          </Typography>
+        )}
       </Box>
     </Dialog>
   );
 }
+
+/** Keeps it in view when going through the list with the arrow keys. */
+const showSelected = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
 export function useCommandPaletteHotkey(open: boolean, onOpenChange: (open: boolean) => void) {
   useEffect(() => {

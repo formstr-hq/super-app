@@ -822,3 +822,22 @@ app, so nobody downloads anything**, even if that means only English.
   prevents accidents; it isn't a wall, because a paired device can have an agent read anything.
 - **Saving:** browsers do it themselves. The desktop (`saving.rs`) and Android (`KarmFilesPlugin.java`) apps write to
   Downloads piece by piece, and never over an existing file.
+
+### Overview and finding projects (branch `feat/karm-overview`, 31 Dec)
+
+- **Overview** (`/overview`, the first tab) gathers what needs you across projects: invitations, agents waiting for an
+  answer, new replies, cards to review, cards assigned to you, sharing problems and scheduled tasks whose last run
+  failed. What's being worked on is at the end. Each thing is listed once and opens where you deal with it.
+- It only fetches boards that can have something for you: shared ones and ones with cards in Review (`useBoards`). If
+  one can't be fetched, or invitations couldn't be checked (a locked account), it says so, and never "Nothing needs you".
+- **New replies** are of any conversation on the computer, also from while Karm was closed (from the last 50 notifications the
+  home node keeps). Tabs keep their own `unread`; other conversations are in `replied.ts`. It's per device: what you read
+  on another one still shows, hence "Mark all as read".
+- It covers the connected computer only. Karm still opens on Conversations.
+- **Search** is on Projects (name, goal, status, folder; also shared ones) once there are two or more, and the search
+  at the top (⌘K) finds projects by name.
+- **The search at the top also finds** conversations by title, cards (title, description, links, comments) and what was said
+  in Claude Code conversations. The computer looks (`_karm/search`, `home-node/src/search.ts`) and answers with at most 20
+  of each and the words around them. Messages come from Claude Code's transcripts, kept in memory once read (387 MB took
+  0.9 s, then 5 ms); tool steps and thinking aren't searched. **Not yet:** messages of other agents (only their titles),
+  docs, and cards of shared projects that aren't on the computer.
