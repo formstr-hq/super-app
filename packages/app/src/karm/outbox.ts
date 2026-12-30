@@ -13,6 +13,8 @@ export interface Unsent {
   sessionId: string | null;
   text: string;
   about?: AboutProject | null;
+  /** Spoken in conversation mode: the reply will be read aloud. */
+  voice?: boolean;
   at: number;
   /** It has been on its way at least once, so it may have arrived. */
   tried?: boolean;

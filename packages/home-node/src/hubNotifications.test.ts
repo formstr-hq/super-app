@@ -193,6 +193,26 @@ describe("notifications", () => {
     }
   });
 
+  it("previews what's read aloud in conversation mode", async () => {
+    const t = await setup();
+    const { sessionId } = await t.newConversation();
+    const reqId = await t.prompt(sessionId, "check tests");
+    t.fake.say({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "| a | b |\n<spoken>All tests\npass.</spoken>" },
+        },
+      },
+    });
+    t.fake.say({ jsonrpc: "2.0", id: reqId, result: { stopReason: "end_turn" } });
+    await tick();
+    expect(t.notifications(t.phone)).toMatchObject([{ body: "All tests pass." }]);
+  });
+
   it("still tells devices when a turn fails or stops early after notify_user", async () => {
     const t = await setup();
     const { sessionId, token } = await t.newConversation();

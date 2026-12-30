@@ -68,6 +68,13 @@ fn home_node_info(app: tauri::AppHandle) -> Option<HomeNodeInfo> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let builder = tauri::Builder::default();
+  // Conversation mode. The window only shows Karm itself, which opens the microphone
+  // when the person taps its button; macOS and Windows still ask them first.
+  #[cfg(desktop)]
+  let builder = builder.on_permission_request(|_, kind| match kind {
+    tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+    _ => tauri::webview::PermissionResponse::Default,
+  });
   #[cfg(desktop)]
   let builder = builder
     .plugin(tauri_plugin_updater::Builder::new().build())
@@ -96,6 +103,8 @@ pub fn run() {
     .setup(|app| {
       #[cfg(desktop)]
       notifications::setup(app.handle());
+      #[cfg(target_os = "linux")]
+      allow_microphone(app.handle());
       #[cfg(desktop)]
       if let Err(err) = start_home_node(app.handle()) {
         // The app is still useful without it; the setup screen will say so.
@@ -116,6 +125,21 @@ pub fn run() {
         }
       }
     });
+}
+
+/// WebKitGTK has no microphone for web pages unless it's turned on.
+#[cfg(target_os = "linux")]
+fn allow_microphone(app: &tauri::AppHandle) {
+  let Some(window) = app.get_webview_window("main") else { return };
+  let done = window.with_webview(|webview| {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    if let Some(settings) = webview.inner().settings() {
+      settings.set_enable_media_stream(true);
+    }
+  });
+  if let Err(err) = done {
+    log::warn!("conversation mode won't work: {err}");
+  }
 }
 
 /// Start the home node with its config in the app's data folder. On first run

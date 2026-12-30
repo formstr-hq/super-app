@@ -6,6 +6,7 @@ import { useSettingsStore } from "../../stores/settingsStore";
 import { NotificationSettings } from "./NotificationSettings";
 import { Row } from "./Row";
 import { UpdateSettings } from "./UpdateSettings";
+import { VoiceSettings } from "./VoiceSettings";
 
 export function GeneralSettings() {
   const { themeMode, toggleTheme } = useSettingsStore();
@@ -33,6 +34,8 @@ export function GeneralSettings() {
             </ToggleButton>
           </ToggleButtonGroup>
         </Row>
+
+        <VoiceSettings />
 
         <NotificationSettings />
 
