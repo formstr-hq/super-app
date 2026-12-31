@@ -246,6 +246,7 @@ export async function openConcord(
       id: community.communityId,
       name: metadata?.name ?? material.name,
       people: [...members].filter((p) => p !== me && !outOf(community).includes(p)).sort(),
+      out: outOf(community),
       channels: channels
         .filter((c) => f.channels.has(c.channel_id))
         .map((c) => ({ id: c.channel_id, name: c.name, unread: f.unread.get(c.channel_id) ?? 0 })),

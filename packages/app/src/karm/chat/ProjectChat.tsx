@@ -49,6 +49,12 @@ export function ProjectChat({ room: key, account }: { room: string; account?: st
   const room = rooms.find((r) => r.key === key);
   const owner = room?.owner ?? key.split(":")[1];
 
+  // Just joined, perhaps: the next look could be minutes away.
+  const unknown = !!pubkey && !locked && (account ?? pubkey) === pubkey && !room;
+  useEffect(() => {
+    if (unknown) void look();
+  }, [unknown, key, look]);
+
   if (!pubkey || locked)
     return (
       <Note>
@@ -68,7 +74,13 @@ export function ProjectChat({ room: key, account }: { room: string; account?: st
     );
   // Before that, there may be chats already, but nothing to read them with.
   if (chat && status === "on")
-    return <Thread key={chat.id} chat={chat} everyone={room?.people ?? []} />;
+    return (
+      <Thread
+        key={chat.id}
+        chat={chat}
+        everyone={room?.people.filter((p) => !chat.out.includes(p)) ?? []}
+      />
+    );
   if (problem)
     return (
       <Note>

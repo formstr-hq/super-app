@@ -39,6 +39,8 @@ export interface Chat {
   name: string;
   /** Everyone in it but you. */
   people: string[];
+  /** Taken off the project. Its people, as known here, can be minutes behind. */
+  out: string[];
   /** One, unless more were made in another app. */
   channels: { id: string; name: string; unread: number }[];
   unread: number;

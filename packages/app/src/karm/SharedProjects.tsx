@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { useChatStore } from "./chat/chatStore";
 import { EveryoneChats, Unread } from "./chat/EveryoneChat";
 import { isDesktopApp } from "./platform";
 import { message, Problem, SearchField } from "./projectParts";
@@ -151,6 +152,7 @@ export function SharedProjectsList({
           onClick={() => {
             teamRelays.wake();
             void look();
+            if (!locked) void useChatStore.getState().look();
           }}
         >
           {locked ? "Unlock to see them" : "Look again"}
