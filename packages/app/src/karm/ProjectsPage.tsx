@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuthStore } from "../stores";
 
 import { useAgentStore } from "./agentStore";
+import { EveryoneChats, Unread } from "./chat/EveryoneChat";
 import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
@@ -112,6 +113,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
         {(projects.length > 0 || showShared) && newButton}
       </Box>
       <Invitations projects={projects} onOpen={(id) => navigate(`/projects/${id}`)} />
+      <EveryoneChats />
       {projects.length + (extraShared?.length ?? 0) > 1 && (
         <SearchField label="Find a project" value={query} onChange={setQuery} />
       )}
@@ -157,6 +159,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
                   </Typography>
                 )}
               </Box>
+              <Unread room={p.shared?.coordinate} />
               {!!p.cards?.review && (
                 <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
                   {p.cards.review} to review

@@ -39,6 +39,7 @@ import {
   type Column,
 } from "./columns";
 import { saveProject, type Project } from "./projects";
+import { teamChanged } from "./teamChange";
 
 export const signer = {
   getPublicKey: async () => (await signerManager.getSigner()).getPublicKey(),
@@ -278,6 +279,7 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
     board = await teamSdk.changeTeam(board, { columns: inOrder(columns) });
   board = await connectComputer(project.id, board);
   unfinished.done(project.id);
+  teamChanged(board);
   return board;
 }
 
@@ -421,6 +423,7 @@ export async function changePeople(
 ): Promise<KanbanBoard> {
   await meIn(project);
   const next = await teamSdk.changeTeam(board, change);
+  teamChanged(next);
   // It hears by itself too; this is only sooner.
   void karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
   return next;
@@ -475,6 +478,7 @@ export async function leaveProject(project: Project, board: KanbanBoard): Promis
   const me = await meIn(project);
   await teamSdk.changeTeam(board, { remove: [me] });
   await teamSdk.leaveBoard(board);
+  teamChanged(board, true);
   await karmRequest("share/stop", { projectId: project.id });
 }
 
@@ -562,6 +566,7 @@ async function join({ name, invitation }: ProjectInvitation, folder?: string): P
   await connectComputer(id, board);
   await teamSdk.acceptInvitation(invitation);
   unfinished.done(invitation.coordinate);
+  teamChanged(board);
   return id;
 }
 

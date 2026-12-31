@@ -32,16 +32,7 @@ import {
 const ROLE: Record<Role, string> = { owner: "Owner", admin: "Admin", participant: "Member" };
 
 /** Share a project, and see and change who is on it. */
-export function PeopleDialog({
-  project,
-  onClose,
-  onMessage,
-}: {
-  project: Project;
-  onClose: () => void;
-  /** Open a private chat with them. */
-  onMessage?: (pubkey: string) => void;
-}) {
+export function PeopleDialog({ project, onClose }: { project: Project; onClose: () => void }) {
   const [board, setBoard] = useState<KanbanBoard | null>(null);
   const [me, setMe] = useState("");
   const [busy, setBusy] = useState(!!project.shared);
@@ -106,7 +97,7 @@ export function PeopleDialog({
           <Typography>
             {leaving
               ? "You stop getting changes, and need a new invitation to come back. The cards stay on this computer as they are now."
-              : "They can’t change anything or read new cards from now on. They can still read what was on the board until now, and keep what they’ve copied. Their cards and comments stay."}
+              : "They can’t change anything, or read new cards and chat messages, from now on. They can still read what was on the board until now, and keep what they’ve copied. Their cards, comments and messages stay."}
           </Typography>
           <Problem text={problem} />
         </DialogContent>
@@ -186,11 +177,6 @@ export function PeopleDialog({
                     : p.pubkey !== me && " · hasn’t joined yet"}
                 </Typography>
               </Box>
-              {onMessage && p.pubkey !== me && (
-                <Button size="small" color="inherit" onClick={() => onMessage(p.pubkey)}>
-                  Message
-                </Button>
-              )}
               {mine === "owner" && p.role !== "owner" && (
                 <Button
                   size="small"
@@ -279,8 +265,8 @@ export function PeopleDialog({
         )}
         {manages && (
           <Typography sx={{ mt: 1.5, fontSize: 13, color: "text.secondary" }}>
-            Everyone sees all cards and can change them. Admins can also invite people, and remove
-            anyone but the owner.
+            Everyone sees all cards and can change them, and is in the project’s chat. Admins can
+            also invite people, and remove anyone but the owner.
           </Typography>
         )}
         <Problem text={problem} />

@@ -1,13 +1,12 @@
 import { relayManager } from "@formstr/core";
 import { Box, Drawer } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
-import { ChatNews } from "../karm/chat/ChatNews";
 import { CallBar } from "../karm/meet/CallBar";
 import { NotificationToasts } from "../karm/NotificationToasts";
 import { UpdateBar } from "../karm/UpdateBar";
@@ -17,6 +16,8 @@ import { useAuthStore, useSettingsStore } from "../stores";
 import { isFullBleedRoute } from "./fullBleed";
 import { Header } from "./Header";
 import { Sidebar, SIDEBAR_WIDTH } from "./Sidebar";
+
+const ChatNews = lazy(() => import("../karm/chat/ChatNews").then((m) => ({ default: m.ChatNews })));
 
 export function AppShell() {
   const { sidebarOpen, setSidebarOpen } = useSettingsStore();
@@ -153,7 +154,9 @@ export function AppShell() {
       </Box>
 
       <NotificationToasts />
-      <ChatNews />
+      <Suspense>
+        <ChatNews />
+      </Suspense>
       <MigrationDialog />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <CommandPalette

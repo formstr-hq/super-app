@@ -505,16 +505,24 @@ and without the list of who's on the board every card signed by a computer looks
 
 ### Chat and Meet (branch `feat/karm-meet-chat`, 31 Dec)
 
-- **Chat** (`karm/chat/`): private messages with people, in twos or groups of up to 10. Ordinary Nostr private messages
-  (NIP-17), so they wait on relays while someone is offline and other Nostr apps can read and answer them.
-  - Off until the person turns it on: then Karm publishes where to write to them (kind 10050), only if they have no such
-    list and enough relays answered to know that.
-  - Not core's `wrapEvent`: it can date a wrap in the future, which relays refuse, and `unwrapEvent` doesn't check that
-    a message is from who it says.
-  - Not `relay.formstr.app`: it refuses anything signed over an hour ago, and wraps are dated back up to two days.
-  - Kept on the device encrypted, with a key only the account can open; gone at sign-out. Strangers' messages are requests
-    and never pop up.
-  - **Who's in a group is fixed** (NIP-17 has no member list). Adding someone starts another group. No files yet.
+- **Chat** (`karm/chat/`): every shared project has a group chat, made by itself, on the project's Chat tab. There's no page
+  of chats and nobody makes groups. New messages show in Overview, the project list and a toast.
+  - Over **Concord** (concordprotocol.org) with `@applesauce/concord` (MIT). Armada is a reference only: it's AGPL, so none
+    of its code is here. The chats also open in Armada.
+  - **Who's in it is who's on the project** (`rooms.ts`, `keepPeople` in `concord.ts`). The owner's app makes the community
+    and invites; the members' apps accept by themselves. The project's address is in the community's description, and counts
+    only if the project's owner also owns the community, and the invitation is from the owner or an admin.
+  - **Taking someone off the project** gives the others a new key at once, also when an admin does it while the owner is away.
+    Other managers' apps wait 20 to 40 seconds before they do the same: two new keys at once split the chat.
+  - Not banned: a ban hides everything the person wrote. Concord goes on listing whoever wrote something, so who is out is
+    in the community's metadata (`karm_out`).
+  - An invitation from before a new key opens nothing, so everyone who hasn't joined is invited again.
+  - Someone new reads what was written since the last new key.
+  - **Everyone on your projects**: one chat, only when the owner asks for it, because people of separate projects then see
+    each other. After that it's kept in step the same way.
+  - The library is big (about 470 kB compressed), so it's only loaded once a project is shared with someone.
+  - Keys are kept on the device encrypted, with a key only the account can open; messages only in memory. Gone at sign-out.
+  - No files yet.
 - **Meet** (`karm/meet/`): Formstr Meet's own protocol, so a Karm call and nostr-meet.vercel.app are the same room. The link
   shared is the standalone app's, which works without Karm. The call lives in `meetStore`, not the page, so it goes on
   while you use the rest of Karm (`CallBar`).
@@ -522,7 +530,7 @@ and without the list of who's on the board every card signed by a computer looks
     networks can't connect. Not taken over from the standalone app: captions, recording and reactions.
   - Where the web view can't make calls (usually Linux's), the page offers the same meeting in a browser.
 - **`keepListening`** instead of the pool's `enableReconnect`, which after a drop asks only for events dated after the last
-  one, and so misses private messages.
+  one, and so misses some.
 
 ## 4. Plan
 

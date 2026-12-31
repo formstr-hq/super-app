@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { EveryoneChats, Unread } from "./chat/EveryoneChat";
 import { isDesktopApp } from "./platform";
 import { message, Problem, SearchField } from "./projectParts";
 import { matches } from "./projects";
@@ -116,6 +117,7 @@ export function SharedProjectsList({
                   </Typography>
                 )}
               </Box>
+              <Unread room={coordinateOf(b)} />
               <ChevronRight size={16} />
             </ButtonBase>
           ))}
@@ -181,6 +183,7 @@ export function SharedProjects({ unpaired = false }: { unpaired?: boolean }) {
       <Typography component="h1" variant="h5" sx={{ fontWeight: 600, mb: 2.5 }}>
         Shared projects
       </Typography>
+      <EveryoneChats />
       {(state.boards?.length ?? 0) > 1 && (
         <SearchField label="Find a project" value={query} onChange={setQuery} />
       )}

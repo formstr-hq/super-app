@@ -1,387 +1,254 @@
 /**
- * Private messages with people, one to one or in small groups.
- *
- * They're ordinary Nostr private messages (NIP-17), so they wait on relays
- * while someone is offline and work with other Nostr apps. What was read is
- * kept on this device, encrypted with a key only the account can open.
+ * The chats of your shared projects, as Karm shows them. Which there are is in
+ * rooms.ts; how they travel, in concord.ts; what stays on this device, in vault.ts.
  */
-import {
-  aesGcmDecrypt,
-  aesGcmEncrypt,
-  relayManager,
-  signerManager,
-  type NostrSigner,
-} from "@formstr/core";
-import type { Event } from "nostr-tools";
-import { SimplePool } from "nostr-tools/pool";
-import { bytesToHex, hexToBytes } from "nostr-tools/utils";
+import { signerManager } from "@formstr/core";
+import type { KanbanBoard } from "@formstr/kanban-team";
 import { create } from "zustand";
 
 import { useAuthStore } from "../../stores/authStore";
-import { keepListening } from "../keepListening";
+import { coordinateOf, mySharedProjects } from "../sharing";
+import { onTeamChange } from "../teamChange";
 
-import {
-  BACKDATED_SECONDS,
-  newMessage,
-  unwrap,
-  WRAP_KIND,
-  wrapFor,
-  type PlainMessage,
-} from "./giftWrap";
+import type { ConcordSession } from "./concord";
+import { roomsFor, type Room } from "./rooms";
+import { emptyVault, openVault } from "./vault";
 
-/** Not relay.formstr.app: it refuses the moved-back times private messages have. */
-const CHAT_RELAYS = ["wss://relay.primal.net", "wss://nos.lol", "wss://relay.damus.io"];
-const LOOKUP_RELAYS = [...CHAT_RELAYS, "wss://purplepag.es", "wss://relay.formstr.app"];
-/** Where someone wants their private messages (NIP-17). */
-const INBOX_KIND = 10050;
-const KEEP_MESSAGES = 2_000;
-const KEEP_SEEN = 4_000;
 const MAX_TEXT = 10_000;
-export const MAX_PEOPLE = 9;
-const fileOf = (account: string) => `karm:chat:${account}`;
+/** Others may have changed who's on a project. */
+const LOOK_EVERY_MS = 5 * 60_000;
 
-export interface ChatMessage extends PlainMessage {
-  /** Not given: sent, or received. */
-  state?: "sending" | "failed";
-}
-
-/** What is kept on this device. */
-interface Kept {
-  messages: ChatMessage[];
-  /** Wraps opened before, so the signer isn't asked again. */
-  seen: string[];
-  /** Conversations from strangers that you accepted. */
-  accepted: string[];
-  blocked: string[];
-  /** Messages you haven’t looked at. By id: the times on them are from others’ clocks. */
-  unread: string[];
-  /** When each relay had given everything it had. */
-  synced: Record<string, number>;
-}
-const nothing = (): Kept => ({
-  messages: [],
-  seen: [],
-  accepted: [],
-  blocked: [],
-  unread: [],
-  synced: {},
-});
-
-export interface Conversation {
-  /** The others' keys, sorted, with commas. */
+export interface ChatMessage {
   id: string;
+  from: string;
+  /** Seconds. */
+  at: number;
+  text: string;
+}
+/** Written here, and not on the relays yet. */
+export interface Outgoing extends ChatMessage {
+  chat: string;
+  channel: string;
+  state: "sending" | "failed";
+}
+export interface Chat {
+  /** Which project it's for: see rooms.ts. */
+  key: string;
+  /** In Concord. */
+  id: string;
+  name: string;
+  /** Everyone in it but you. */
   people: string[];
-  /** A group's, if it has one. */
-  name?: string;
-  messages: ChatMessage[];
+  /** One, unless more were made in another app. */
+  channels: { id: string; name: string; unread: number }[];
   unread: number;
-  /** From someone you never wrote to. */
-  request: boolean;
+  last?: ChatMessage;
 }
 
-/** Everyone in it except you; only yourself if there's nobody else. */
-export function conversationOf({ from, to }: Pick<PlainMessage, "from" | "to">, me: string) {
-  const others = [...new Set([from, ...to])].filter((p) => p !== me).sort();
-  return (others.length ? others : [me]).join(",");
-}
-
-export function conversationsIn(kept: Kept, me: string): Conversation[] {
-  const all = new Map<string, ChatMessage[]>();
-  const unread = new Set(kept.unread);
-  for (const m of kept.messages) {
-    if (kept.blocked.includes(m.from)) continue;
-    const id = conversationOf(m, me);
-    all.set(id, [...(all.get(id) ?? []), m]);
-  }
-  return [...all]
-    .map(([id, messages]) => ({
-      ...{ id, people: id.split(","), messages },
-      name: messages.filter((m) => m.subject).at(-1)?.subject,
-      unread: messages.filter((m) => unread.has(m.id)).length,
-      request: !kept.accepted.includes(id) && !messages.some((m) => m.from === me),
-    }))
-    .sort((a, b) => b.messages.at(-1)!.at - a.messages.at(-1)!.at);
-}
-
-interface ChatStore extends Kept {
+interface ChatStore {
   me: string | null;
   status: "off" | "starting" | "on";
   problem: string | null;
-  /** Turn chat on for the account. Asks to unlock it if needed. */
-  start(): Promise<void>;
+  /** What there should be. A chat may still be missing: whoever owns the project makes it. */
+  rooms: Room[];
+  chats: Chat[];
+  /** Of the chat on the screen. */
+  messages: ChatMessage[];
+  outgoing: Outgoing[];
+
+  /** Look which projects are shared with whom, and start chat if any are. */
+  look(): Promise<void>;
   stop(): void;
-  send(people: string[], text: string, groupName?: string): Promise<void>;
+  startEveryone(key: string): Promise<void>;
+  end(key: string): Promise<void>;
+  show(chat: string, channel: string): () => void;
+  send(chat: string, channel: string, text: string): Promise<void>;
   again(id: string): Promise<void>;
-  markRead(conversation: string): void;
-  accept(conversation: string): void;
-  block(person: string): void;
+  markRead(chat: string, channel: string): void;
 }
 
-/** One account's chat while it's on. */
-interface Session {
-  me: string;
-  signer: NostrSigner;
-  pool: SimplePool;
-  key: Uint8Array;
-  inboxes: Map<string, string[]>;
-  /** Stop listening. */
-  hush?: () => void;
-}
-let session: Session | null = null;
+let session: ConcordSession | null = null;
+/** Changes when the account does: whatever is still under way for the last one is dropped. */
 let turn = 0;
-let saving: ReturnType<typeof setTimeout> | undefined;
+/** The shared projects, as last seen. */
+const boards = new Map<string, KanbanBoard>();
+/** Those are all of them. */
+let complete = false;
 
-type Listener = (message: ChatMessage, conversation: string) => void;
-const listeners = new Set<Listener>();
-/** Messages arriving now, in conversations you're part of. */
-export function onNewMessage(listener: Listener): () => void {
+export interface News {
+  chat: Chat;
+  message: ChatMessage;
+}
+const listeners = new Set<(news: News) => void>();
+export function onNews(listener: (news: News) => void): () => void {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 }
 
-/** Chat was turned on for this account on this device. */
-export const chatIsOn = (account: string) => localStorage.getItem(fileOf(account)) !== null;
-
-async function readKept(me: string, signer: NostrSigner): Promise<{ key: Uint8Array; kept: Kept }> {
-  if (!signer.nip44Encrypt || !signer.nip44Decrypt)
-    throw new Error("This way of signing in can’t open private messages.");
-  const raw = localStorage.getItem(fileOf(me));
-  if (raw) {
-    const { key: locked, data } = JSON.parse(raw) as { key: string; data: string };
-    const key = hexToBytes(await signer.nip44Decrypt(me, locked));
-    return { key, kept: { ...nothing(), ...(JSON.parse(await aesGcmDecrypt(data, key)) as Kept) } };
-  }
-  const key = crypto.getRandomValues(new Uint8Array(32));
-  const locked = await signer.nip44Encrypt(me, bytesToHex(key));
-  const data = await aesGcmEncrypt(JSON.stringify(nothing()), key);
-  localStorage.setItem(fileOf(me), JSON.stringify({ key: locked, data }));
-  return { key, kept: nothing() };
-}
-
-async function writeKept(s: Session, kept: Kept): Promise<void> {
-  const data = await aesGcmEncrypt(JSON.stringify(kept), s.key);
-  const raw = localStorage.getItem(fileOf(s.me));
-  if (!raw) return; // signed out meanwhile
-  try {
-    const { key } = JSON.parse(raw) as { key: string };
-    localStorage.setItem(fileOf(s.me), JSON.stringify({ key, data }));
-  } catch {
-    /* full: the relays still have them */
-  }
-}
-
-const cleanRelays = (event: Event | undefined) =>
-  [
-    ...new Set(
-      (event?.tags ?? [])
-        .filter((t) => t[0] === "relay" && /^wss:\/\/[^\s]+$/.test(t[1] ?? ""))
-        .map((t) => t[1].replace(/\/+$/, "")),
-    ),
-  ].slice(0, 5);
-
-/** Someone's own choice of relays, or none if they haven't made one. */
-async function inboxOf(s: Session, person: string): Promise<string[]> {
-  const known = s.inboxes.get(person);
-  if (known) return known;
-  const relays = [...new Set([...LOOKUP_RELAYS, ...relayManager.getAllRelays()])];
-  const found = await s.pool.querySync(
-    relays,
-    { kinds: [INBOX_KIND], authors: [person] },
-    { maxWait: 5_000 },
-  );
-  const inbox = cleanRelays(found.sort((a, b) => b.created_at - a.created_at)[0]);
-  if (inbox.length) s.inboxes.set(person, inbox);
-  return inbox;
-}
+const nothing = {
+  ...{ me: null, status: "off" as const, problem: null, rooms: [], chats: [] },
+  ...{ messages: [], outgoing: [] },
+};
+const need = (): ConcordSession => {
+  if (!session) throw new Error("Chat isn’t ready yet. Try again in a moment.");
+  return session;
+};
+const keepBoard = (board: KanbanBoard) => {
+  const known = boards.get(coordinateOf(board));
+  // A relay that's behind mustn't bring back or put out anyone.
+  if (!known || (board.team?.lastChange ?? 0) >= (known.team?.lastChange ?? 0))
+    boards.set(coordinateOf(board), board);
+};
 
 export const useChatStore = create<ChatStore>((set, get) => {
-  const save = () => {
-    clearTimeout(saving);
-    saving = setTimeout(() => {
-      if (!session) return;
-      const { messages, seen, accepted, blocked, unread, synced } = get();
-      void writeKept(session, { messages, seen, accepted, blocked, unread, synced });
-    }, 50);
-  };
-  const keep = (change: Partial<Kept>) => {
-    set(change);
-    save();
-  };
-  const put = (message: ChatMessage) => {
-    const others = get().messages.filter((m) => m.id !== message.id);
-    keep({
-      messages: [...others, message]
-        .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
-        .slice(-KEEP_MESSAGES),
-    });
+  /** The rooms from the projects known now, and the chats after them. */
+  const keep = async (here = false) => {
+    const mine = turn;
+    const { pubkey, locked } = useAuthStore.getState();
+    if (!pubkey || locked) return;
+    const rooms = roomsFor([...boards.values()], pubkey).map((r) =>
+      // Whoever is on a project that couldn't be read would be put out of it.
+      !complete && r.key.startsWith("everyone:") ? { ...r, people: [] } : r,
+    );
+    set({ rooms });
+    if (!rooms.some((r) => r.people.length > 1)) return;
+    if (get().status === "off") await start();
+    if (mine === turn) void session?.keep(get().rooms, here);
   };
 
-  const receive = async (s: Session, wrap: Event) => {
-    if (session !== s || get().seen.includes(wrap.id)) return;
-    let opened: PlainMessage | null;
+  const start = async () => {
+    const mine = turn;
+    const live = () => mine === turn;
+    set({ status: "starting", problem: null });
     try {
-      opened = await unwrap(wrap, s.me, s.signer);
-    } catch {
-      return; // the signer may have said no; it's asked about again next time
+      const [{ openConcord }, signer] = await Promise.all([
+        import("./concord"),
+        signerManager.getSigner(),
+      ]);
+      const me = await signer.getPublicKey();
+      const vault = await openVault(me, signer);
+      if (!live()) return;
+      const s = await openConcord(me, signer, vault, {
+        onChats: (chats) => live() && set({ chats }),
+        onMessages: (messages) => live() && set({ messages }),
+        onNew: (chat, message) => live() && listeners.forEach((l) => l({ chat, message })),
+      });
+      if (!live()) return s.close();
+      session = s;
+      set({ me, status: "on" });
+    } catch (e) {
+      if (live()) set({ status: "off", problem: (e as Error).message });
     }
-    if (session !== s) return;
-    keep({ seen: [...get().seen, wrap.id].slice(-KEEP_SEEN) });
-    if (!opened || get().messages.some((m) => m.id === opened.id)) return;
-    const { text } = opened;
-    const message = {
-      ...opened,
-      text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text,
-    };
-    put(message);
-    if (message.from !== s.me) keep({ unread: [...get().unread, message.id] });
-    const id = conversationOf(message, s.me);
-    const shown = conversationsIn(get(), s.me).find((c) => c.id === id);
-    const fresh = Date.now() / 1000 - message.at < 120;
-    if (fresh && message.from !== s.me && shown && !shown.request)
-      for (const listener of listeners) listener(message, id);
   };
 
-  const deliver = async (message: PlainMessage) => {
-    const s = session;
-    if (!s) return;
-    put({ ...message, state: "sending" });
-    const sendTo = async (person: string) => {
-      const wrap = await wrapFor(message, person, s.signer);
-      const inbox = await inboxOf(s, person);
-      const relays = inbox.length ? inbox : CHAT_RELAYS;
-      await Promise.any(s.pool.publish(relays, wrap));
-    };
+  const deliver = async (message: Outgoing) => {
+    const mine = turn;
+    const { chat, channel, text, id } = message;
+    const others = () => get().outgoing.filter((m) => m.id !== id);
+    set({ outgoing: [...others(), { ...message, state: "sending" }] });
     try {
-      for (const person of message.to) await sendTo(person);
-      if (session === s) put(message);
+      await need().send(chat, channel, text, id.split(":")[1]);
+      if (mine === turn) set({ outgoing: others() });
     } catch {
-      if (session === s) put({ ...message, state: "failed" });
-      return;
+      if (mine === turn) set({ outgoing: [...others(), { ...message, state: "failed" }] });
     }
-    // For your other devices.
-    if (!message.to.includes(s.me)) await sendTo(s.me).catch(() => {});
   };
+
+  onTeamChange((board, left) => {
+    if (left) {
+      boards.delete(coordinateOf(board));
+      void session?.leave(coordinateOf(board)).catch(() => {});
+    } else keepBoard(board);
+    void keep(true);
+  });
 
   return {
-    ...nothing(),
-    ...{ me: null, status: "off", problem: null },
+    ...nothing,
 
-    async start() {
-      if (get().status !== "off") return;
-      const mine = ++turn;
-      set({ status: "starting", problem: null });
-      const pool = new SimplePool({ enablePing: true });
+    async look() {
+      const mine = turn;
+      const { pubkey } = useAuthStore.getState();
       try {
-        const signer = await signerManager.getSigner();
-        const me = await signer.getPublicKey();
-        const { key, kept } = await readKept(me, signer);
-        if (mine !== turn) return pool.destroy();
-        const s: Session = { me, signer, pool, key, inboxes: new Map() };
-        // Only sent, being sent when the app closed: whether it arrived isn't known.
-        kept.messages = kept.messages.map((m) =>
-          m.state === "sending" ? { ...m, state: "failed" } : m,
-        );
-        session = s;
-        set({ ...kept, me, status: "on" });
-
-        const mineNow = await inboxOf(s, me);
-        if (session !== s) return;
-        const relays = [...new Set([...mineNow, ...CHAT_RELAYS])];
-        // Some relays give private messages only to whom they're for.
-        pool.automaticallyAuth = (url) =>
-          relays.includes(url.replace(/\/+$/, "")) ? (event) => signer.signEvent(event) : null;
-        // One at a time: some signers ask the person.
-        let queue = Promise.resolve();
-        s.hush = keepListening(pool, relays, {
-          filter: (relay) => {
-            const synced = get().synced[relay];
-            return {
-              ...{ kinds: [WRAP_KIND], "#p": [me], limit: 1_000 },
-              // Wraps carry times up to two days before they were sent.
-              ...(synced && { since: synced - BACKDATED_SECONDS - 60 * 60 }),
-            };
-          },
-          onauth: (event) => signer.signEvent(event),
-          onEvent: (wrap) => void (queue = queue.then(() => receive(s, wrap))),
-          onCaughtUp: (relay) => {
-            const at = Math.floor(Date.now() / 1000);
-            void (queue = queue.then(() => {
-              if (session === s) keep({ synced: { ...get().synced, [relay]: at } });
-            }));
-          },
-        });
-        // Tell others where to write, unless a relay that couldn't be asked may know better.
-        const asked = [...pool.listConnectionStatus()].filter(([, up]) => up).length;
-        if (!mineNow.length && asked >= 3) {
-          const event = await signer.signEvent({
-            ...{ kind: INBOX_KIND, created_at: Math.floor(Date.now() / 1000), content: "" },
-            tags: CHAT_RELAYS.map((url) => ["relay", url]),
-          });
-          if (session === s)
-            pool.publish(LOOKUP_RELAYS, event).forEach((p) => void p.catch(() => {}));
-        }
+        const { boards: found, missed } = await mySharedProjects();
+        if (mine !== turn) return;
+        const keys = new Set(found.map(coordinateOf));
+        // Your own can't go away: then the list is only behind.
+        for (const [key, board] of boards)
+          if (!missed && !keys.has(key) && board.pubkey !== pubkey) boards.delete(key);
+        found.forEach(keepBoard);
+        complete ||= !missed;
+        await keep();
       } catch (e) {
-        if (mine !== turn) return pool.destroy();
-        if (session) return; // on already; only telling others didn't work
-        pool.destroy();
-        set({ status: "off", problem: (e as Error).message });
+        if (mine === turn && !session) set({ problem: (e as Error).message });
       }
     },
 
     stop() {
       turn++;
-      clearTimeout(saving);
-      if (session) {
-        const { messages, seen, accepted, blocked, unread, synced } = get();
-        void writeKept(session, { messages, seen, accepted, blocked, unread, synced });
-        session.hush?.();
-        session.pool.destroy();
-      }
+      session?.close();
       session = null;
-      set({ ...nothing(), me: null, status: "off", problem: null });
+      boards.clear();
+      complete = false;
+      set(nothing);
     },
 
-    async send(people, text, groupName) {
-      if (!session || !text.trim()) return;
-      await deliver(
-        newMessage(session.me, people, text.trim().slice(0, MAX_TEXT), groupName?.trim()),
-      );
+    startEveryone: (key) => need().startEveryone(key),
+    end: (key) => need().end(key),
+
+    show(chat, channel) {
+      set({ messages: [] });
+      const s = session;
+      s?.show(chat, channel);
+      return () => {
+        if (session !== s) return;
+        s?.hide();
+        set({ messages: [] });
+      };
     },
 
+    async send(chat, channel, text) {
+      const { me } = get();
+      if (!me || !text.trim()) return;
+      await deliver({
+        ...{ id: `${me}:${crypto.randomUUID()}`, from: me, at: Math.floor(Date.now() / 1000) },
+        ...{ chat, channel, state: "sending", text: text.trim().slice(0, MAX_TEXT) },
+      });
+    },
     async again(id) {
-      const failed = get().messages.find((m) => m.id === id && m.state === "failed");
-      if (!failed) return;
-      const { state: _, ...message } = failed;
-      await deliver(message);
+      const failed = get().outgoing.find((m) => m.id === id && m.state === "failed");
+      if (failed) await deliver(failed);
     },
-
-    markRead(conversation) {
-      const { messages, me, unread } = get();
-      if (!me || !unread.length) return;
-      const waiting = new Set(unread);
-      for (const m of messages) if (conversationOf(m, me) === conversation) waiting.delete(m.id);
-      if (waiting.size < unread.length) keep({ unread: [...waiting] });
-    },
-
-    accept: (conversation) => keep({ accepted: [...get().accepted, conversation] }),
-    block: (person) => keep({ blocked: [...get().blocked, person] }),
+    markRead: (chat, channel) => void session?.markRead(chat, channel).catch(() => {}),
   };
 });
 
-/** Follow the account: another one, a locked one or none has other messages. */
+/** Follow the account: another one, a locked one or none has other chats. */
 export function followAccount(): () => void {
-  const check = () => {
+  const ready = () => {
     const { pubkey, locked } = useAuthStore.getState();
-    const chat = useChatStore.getState();
-    const me = pubkey && !locked ? pubkey : null;
-    if (chat.me && chat.me !== me) chat.stop();
-    if (me && chatIsOn(me) && useChatStore.getState().status === "off") void chat.start();
+    // The unlock dialog mustn't open by itself.
+    return !!pubkey && !locked && !!signerManager.getSignerIfAvailable();
   };
-  check();
-  return useAuthStore.subscribe((now, before) => {
-    if (now.pubkey !== before.pubkey || now.locked !== before.locked) check();
-    // Signed out here: its messages leave this device.
+  const look = () => {
+    if (ready() && document.visibilityState === "visible") void useChatStore.getState().look();
+  };
+  look();
+  const timer = setInterval(look, LOOK_EVERY_MS);
+  document.addEventListener("visibilitychange", look);
+  window.addEventListener("online", look);
+  const unfollow = useAuthStore.subscribe((now, before) => {
+    if (now.pubkey !== before.pubkey || now.locked !== before.locked) {
+      useChatStore.getState().stop();
+      look();
+    }
+    // Signed out here: its chats leave this device.
     for (const { pubkey } of before.accounts)
-      if (!now.accounts.some((a) => a.pubkey === pubkey)) localStorage.removeItem(fileOf(pubkey));
+      if (!now.accounts.some((a) => a.pubkey === pubkey)) void emptyVault(pubkey).catch(() => {});
   });
+  return () => {
+    unfollow();
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", look);
+    window.removeEventListener("online", look);
+  };
 }

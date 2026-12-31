@@ -7,8 +7,7 @@ const RETRY_MS = [2_000, 5_000, 10_000, 30_000, 60_000];
  * Listen to each relay, and again whenever its connection drops.
  *
  * Not the pool's `enableReconnect`: it then asks only for events dated after the
- * last one it saw. Private messages are dated back on purpose, and people's
- * clocks differ, so it would silently miss some.
+ * last one it saw. People's clocks differ, so it would silently miss some.
  *
  * An event comes once from each relay that has it.
  */

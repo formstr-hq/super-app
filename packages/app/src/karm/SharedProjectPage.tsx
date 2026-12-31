@@ -1,4 +1,4 @@
-import { Box, Button, CircularProgress, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, Tab, Tabs, Typography } from "@mui/material";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -6,6 +6,8 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou } from "./assignees";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
+import { useChatStore } from "./chat/chatStore";
+import { ProjectChat } from "./chat/ProjectChat";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
@@ -41,8 +43,10 @@ export function SharedProjectPage() {
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
   const onComputer = connected && hasAgents;
+  const chatting = params.get("tab") === "chat";
   const [savedFolder, setSavedFolder] = useState<string | undefined>();
   const coordinate = opened?.board ? `32301:${opened.board.pubkey}:${opened.board.id}` : undefined;
+  const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
   useEffect(() => {
     setSavedFolder(undefined);
     if (!connected || !coordinate || !pubkey || locked) return;
@@ -119,31 +123,43 @@ export function SharedProjectPage() {
               {opened.board.description}
             </Typography>
           )}
-          <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
-            Agents, docs and conversations are on your computer. Connect to it to use them.
-          </Typography>
-          <SyncLine
-            current={current}
-            saving={saving}
-            problem={problem}
-            board={opened.board}
-            onCheck={() => void shared.check()}
-            checking={shared.checking}
-            checkedAt={shared.checkedAt}
-          />
-          <Problem text={failedMove} />
-          <AssignedToYou
-            cards={opened.cards}
-            me={pubkey ?? undefined}
-            onOpen={(cardId) => setParams({ card: cardId })}
-          />
-          <ProjectBoard
-            projectId={id}
-            cards={opened.cards}
-            onMove={(cardId, column, index) => void move(cardId, column, index).catch(() => {})}
-            onOpen={(cardId) => setParams({ card: cardId })}
-            onColumns={mayChangeColumns(opened.board, pubkey) ? writes.setColumns : undefined}
-          />
+          <Tabs
+            value={chatting ? "chat" : "board"}
+            onChange={(_, tab: string) => setParams(tab === "chat" ? { tab } : {})}
+            aria-label="Project"
+            sx={{ mt: 1, mb: 1, borderBottom: 1, borderColor: "divider" }}
+          >
+            <Tab value="board" label="Board" />
+            <Tab value="chat" label={unread ? `Chat · ${unread} new` : "Chat"} />
+          </Tabs>
+          {chatting && <ProjectChat room={coordinate!} />}
+          <Box hidden={chatting}>
+            <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
+              Agents, docs and conversations are on your computer. Connect to it to use them.
+            </Typography>
+            <SyncLine
+              current={current}
+              saving={saving}
+              problem={problem}
+              board={opened.board}
+              onCheck={() => void shared.check()}
+              checking={shared.checking}
+              checkedAt={shared.checkedAt}
+            />
+            <Problem text={failedMove} />
+            <AssignedToYou
+              cards={opened.cards}
+              me={pubkey ?? undefined}
+              onOpen={(cardId) => setParams({ card: cardId })}
+            />
+            <ProjectBoard
+              projectId={id}
+              cards={opened.cards}
+              onMove={(cardId, column, index) => void move(cardId, column, index).catch(() => {})}
+              onOpen={(cardId) => setParams({ card: cardId })}
+              onColumns={mayChangeColumns(opened.board, pubkey) ? writes.setColumns : undefined}
+            />
+          </Box>
           {card && (
             <ProjectCardDialog
               key={card.id}

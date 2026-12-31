@@ -21,6 +21,8 @@ import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou, assignedTo, CardRow } from "./assignees";
 import { saveColumns, useBoard, useCardActivity, type ProjectCard } from "./boards";
+import { useChatStore } from "./chat/chatStore";
+import { ProjectChat } from "./chat/ProjectChat";
 import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { FolderField } from "./FolderPicker";
@@ -138,7 +140,7 @@ function Kept({
   );
 }
 
-type View = "overview" | "board" | "docs";
+type View = "overview" | "board" | "docs" | "chat";
 
 /** What needs you first, then the board and docs in brief. */
 function Glance({
@@ -334,6 +336,8 @@ export function ProjectPage() {
   const board = useBoard(id ?? "");
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
+  const coordinate = project?.shared?.coordinate;
+  const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
     setParams({
@@ -375,7 +379,12 @@ export function ProjectPage() {
   // A computer with an older Karm has projects but no boards or docs.
   const older = !project.cards;
   const asked = params.get("tab");
-  const view: View = !older && (asked === "board" || asked === "docs") ? asked : "overview";
+  // Every shared project has one.
+  const room = project.shared && !project.shared.removed ? project.shared.coordinate : undefined;
+  const view: View =
+    !older && (asked === "board" || asked === "docs" || (asked === "chat" && room))
+      ? (asked as View)
+      : "overview";
   const cards = board.cards ?? [];
   const card = cards.find((c) => c.id === params.get("card"));
   const doc = params.get("doc");
@@ -430,10 +439,12 @@ export function ProjectPage() {
             label={project.cards?.review ? `Board · ${project.cards.review} to review` : "Board"}
           />
           <Tab value="docs" label="Docs" />
+          {room && <Tab value="chat" label={unread ? `Chat · ${unread} new` : "Chat"} />}
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
-      {project.shared && (
+      {view === "chat" && room && <ProjectChat room={room} account={project.account?.pubkey} />}
+      {project.shared && view !== "chat" && (
         <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
       )}
 
@@ -566,13 +577,7 @@ export function ProjectPage() {
           onClose={() => go({ tab: "board" })}
         />
       )}
-      {people && (
-        <PeopleDialog
-          project={project}
-          onClose={() => setPeople(false)}
-          onMessage={(pubkey) => navigate(`/chat?with=${pubkey}`)}
-        />
-      )}
+      {people && <PeopleDialog project={project} onClose={() => setPeople(false)} />}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
       <Dialog open={deleting} onClose={() => setDeleting(false)}>
         <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>

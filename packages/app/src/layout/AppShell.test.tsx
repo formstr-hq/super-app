@@ -25,6 +25,7 @@ vi.mock("../components/CommandPalette", () => ({
   CommandPalette: () => <div />,
   useCommandPaletteHotkey: vi.fn(),
 }));
+vi.mock("../karm/chat/ChatNews", () => ({ ChatNews: () => null }));
 vi.mock("../karm/driveLogin", () => ({ allowDrive: vi.fn(), driveLogin: vi.fn() }));
 vi.mock("../components/LoginDialog", () => ({ LoginDialog: () => <div /> }));
 

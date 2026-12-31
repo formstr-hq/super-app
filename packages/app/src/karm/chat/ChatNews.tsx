@@ -4,11 +4,13 @@ import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useProfileName } from "../../lib/profileCache";
+import { useAgentStore } from "../agentStore";
 import { secretIn } from "../meet/room";
 
-import { followAccount, onNewMessage, useChatStore } from "./chatStore";
+import { followAccount, onNews } from "./chatStore";
+import { roomPath } from "./rooms";
 
-/** Looks the name up: after a reload, or in a group, it may not be known yet. */
+/** Looks the name up: after a reload it may not be known yet. */
 function News({ from, text }: { from: string; text: string }) {
   const name = useProfileName(from);
   return (
@@ -19,18 +21,20 @@ function News({ from, text }: { from: string; text: string }) {
   );
 }
 
-/** Keeps chat running wherever you are in Karm, and shows what arrives. */
+/** Keeps the projects' chats running wherever you are in Karm, and shows what arrives. */
 export function ChatNews() {
   const { enqueueSnackbar, closeSnackbar } = useSnackbar();
   const navigate = useNavigate();
   useEffect(() => followAccount(), []);
   useEffect(
     () =>
-      onNewMessage((message, conversation) => {
-        const here = new URLSearchParams(window.location.search).get("with");
-        if (window.location.pathname === "/chat" && here === conversation) return;
+      onNews(({ chat, message }) => {
+        const path = roomPath(chat.key, useAgentStore.getState().projects ?? []);
+        if (window.location.pathname + window.location.search === path) return;
         const secret = secretIn(message.text);
-        const text = secret ? " started a call" : `: ${message.text.slice(0, 80)}`;
+        const text = secret
+          ? ` started a call in ${chat.name}`
+          : ` in ${chat.name}: ${message.text.slice(0, 80)}`;
         const key = enqueueSnackbar(<News from={message.from} text={text} />, {
           autoHideDuration: secret ? 30_000 : 6_000,
           action: (
@@ -39,8 +43,7 @@ export function ChatNews() {
               color="inherit"
               onClick={() => {
                 closeSnackbar(key);
-                useChatStore.getState().markRead(conversation);
-                navigate(secret ? `/meet#${secret}` : `/chat?with=${conversation}`);
+                navigate(secret ? `/meet#${secret}` : path);
               }}
             >
               {secret ? "Join" : "Open"}
