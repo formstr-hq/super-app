@@ -9,8 +9,14 @@ Organizations as [Concord](https://concordprotocol.org) communities, written fro
 - `org.ts` creating, inviting, joining, roles, projects, removing people
 
 **Computers are members of their own.** Anyone in the organization can invite their own computer, and it's sent new
-keys like everybody else. Whose it is comes from the invitation it answered, which is its own word: good enough for
-showing it and for removing it with its person, not for giving it rights.
+keys like everybody else. It counts as somebody's only when both say so, and it leaves or is removed with them. The
+person's word is a rumor of ours in the guestbook (kind 78), and the list of members carries it in a tag of ours
+(`karm-computers`); other Concord apps skip both.
+
+**Renewing the keys** can stop anywhere and be done again. Who was sent the new keys is who's a member, so a missing
+list of members never removes anyone. When two admins do it at once, everyone moves to the lower key and whoever lost
+does their removal again on top of it, the next time their app looks. Pass `save` to `Org.open` and keep what it
+gives you: that's what lets a stopped removal go on after a restart.
 
 **Cards** are under keys made from the project's channel key. Concord hands older channel keys to people who join
 later, so they can read older cards too.
@@ -24,7 +30,10 @@ It refuses these rather than doing them halfway:
 
 Missing without a refusal:
 
-- carrying on if the app stops halfway through renewing keys
+- when two admins renew the keys at once, what others write under the losing keys before they notice can't be read
+  afterwards. Somebody removed by the losing admin can read until that admin's app looks again
+- somebody removed who was on the losing side sees nothing new, but isn't told
+- after somebody leaves, an admin's app has to call `shutOutLeavers`; until then they can read
 - invite links, the account's own list of organizations, live updates, dissolving
 - deleted roles and channels aren't treated as final forever, only by their newest edition
 

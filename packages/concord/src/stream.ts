@@ -118,3 +118,23 @@ export function open(
     return null;
   }
 }
+
+const PAGE = 100;
+/**
+ * Everything, however little of it a relay gives at once. The next page starts
+ * at the 100th newest, not at the oldest: with several relays, the oldest can
+ * come from one that has more room while another stopped earlier.
+ */
+export async function queryAll(relays: Relays, filter: Filter): Promise<Event[]> {
+  const all = new Map<string, Event>();
+  let until: number | undefined;
+  for (;;) {
+    const page = await relays.query(until === undefined ? filter : { ...filter, until });
+    const before = all.size;
+    for (const e of page) all.set(e.id, e);
+    if (page.length < PAGE) return [...all.values()];
+    const next = page.map((e) => e.created_at).sort((a, b) => b - a)[PAGE - 1];
+    if (next === until && all.size === before) until -= 1;
+    else until = next;
+  }
+}

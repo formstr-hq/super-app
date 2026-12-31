@@ -32,6 +32,7 @@ import {
   ADMIN,
   CAN,
   EVERYONE,
+  STAFF,
   foldRoster,
   readEdition,
   VSK,
@@ -42,6 +43,7 @@ import {
 import {
   now,
   open,
+  queryAll,
   PLAIN_SEAL,
   SEAL,
   seal,
@@ -68,26 +70,53 @@ export interface Membership {
   controlRoot?: string;
   relays: string[];
   name: string;
+  /** The keys before these, to settle which won when two people renewed them at once. */
+  prior?: { root: string; epoch: number; controlPk: string; members: Member[] };
+  /** Who renewed the keys, when, and which members were sent them: who's in it, whatever else got lost. */
+  given?: { by: string; at: number; members: Member[] };
+  /** We renewed them, and what comes after that isn't all sent yet. */
+  unfinished?: boolean;
+  /** People we're taking out. Done for good once everyone uses the keys we made for it. */
+  removing?: { ban: string[]; left: string[]; root?: string };
+  /** Invited by us and not in yet. New keys mean they need a new invitation. */
+  invited?: { pubkey: string; label?: string; root: string }[];
 }
 export interface Invitation {
   from: string;
-  bundle: Membership & { creator?: string; label?: string };
+  at: number;
+  bundle: Pick<
+    Membership,
+    "owner" | "salt" | "root" | "epoch" | "controlPk" | "relays" | "name"
+  > & { creator?: string; label?: string };
 }
 export interface Member {
   pubkey: string;
-  /** This is a computer, and whose. Its own word, so only for showing and for removing both. */
+  /** This is a computer, and whose. Both of them said so. */
   computerOf?: string;
   computerName?: string;
 }
 
 const COMPUTER = "karm-computer:";
 const BLOBS_PER_EVENT = 60;
+/** With whose computers they are, more don't fit in one event. */
+const MEMBERS_PER_EVENT = 100;
+/** In the guestbook, a person's word that a computer is theirs. Ours: other Concord apps skip it. */
+const MY_COMPUTER = 78;
+const COMPUTERS_TAG = "karm-computers";
 const zeroHex = bytesToHex(ZERO);
 const utf8 = (text: string, max: number) => {
   if (!text || new TextEncoder().encode(text).length > max)
     throw new Error(`Use at most ${max} letters.`);
   return text;
 };
+
+type NewKeys = Pick<Membership, "root" | "controlPk" | "controlRoot">;
+interface Blob {
+  locator: string;
+  wrapped: string;
+}
+type Base = Pick<Membership, "root" | "epoch">;
+type Save = (keys: Membership) => void | Promise<void>;
 
 export class RemovedError extends Error {
   constructor() {
@@ -100,12 +129,18 @@ export class Org {
   private me = "";
   private known?: Roster;
   private guests = new Map<string, Member>();
+  private gone = new Map<string, Member>();
+  /** False for a newcomer while whoever renewed the keys hasn't sent the list of members yet. */
+  private everyoneKnown = true;
+  private onControl = new Set<string>();
+  private finishing = false;
   removed = false;
 
   private constructor(
     private keys: Membership,
-    private readonly signer: Signer,
+    readonly signer: Signer,
     private readonly relays: Relays,
+    private readonly save: (keys: Membership) => void | Promise<void>,
   ) {
     this.cid = communityId(keys.owner, hexToBytes(keys.salt));
   }
@@ -113,7 +148,13 @@ export class Org {
   // ── Making, joining and opening ──
 
   /** `owner` signs with the organization's own key, which nobody uses day to day. */
-  static async create(name: string, owner: Signer, relays: Relays, urls: string[]): Promise<Org> {
+  static async create(
+    name: string,
+    owner: Signer,
+    relays: Relays,
+    urls: string[],
+    save?: Save,
+  ): Promise<Org> {
     const [salt, root, controlRoot] = [random32(), random32(), random32()];
     const pubkey = await owner.getPublicKey();
     const cid = communityId(pubkey, salt);
@@ -130,6 +171,7 @@ export class Org {
       },
       owner,
       relays,
+      save,
     );
     const general = bytesToHex(random32());
     const metadata = { name, relays: urls.slice(0, 5), custom: { "karm/org": { v: 1 } } };
@@ -141,23 +183,42 @@ export class Org {
     return org;
   }
 
-  static async open(keys: Membership, signer: Signer, relays: Relays): Promise<Org> {
-    const org = new Org({ ...keys }, signer, relays);
+  /** `save` gets the membership each time it changes: with it, a stopped removal goes on after a restart. */
+  static async open(
+    keys: Membership,
+    signer: Signer,
+    relays: Relays,
+    save: Save = () => {},
+  ): Promise<Org> {
+    const org = new Org({ ...keys }, signer, relays, save);
     org.me = await signer.getPublicKey();
     return org;
   }
 
   static async invitations(signer: Signer, relays: Relays): Promise<Invitation[]> {
     const me = await signer.getPublicKey();
-    const found = await relays.query({ kinds: [WRAP], "#p": [me], "#k": ["3313"] });
+    const found = await queryAll(relays, { kinds: [WRAP], "#p": [me], "#k": ["3313"] });
     const read = await Promise.all(found.map((e) => readInvitation(e, signer).catch(() => null)));
-    return read.filter((i) => i !== null);
+    // Newest keys first, and only one for each organization and sender.
+    const seen = new Set<string>();
+    return read
+      .filter((i) => i !== null)
+      .sort((a, b) => b.bundle.epoch - a.bundle.epoch || b.at - a.at)
+      .filter(({ from, bundle }) => {
+        const which = `${from}:${bundle.owner}:${bundle.salt}`;
+        return !seen.has(which) && seen.add(which);
+      });
   }
 
   /** Checks it's really that owner's organization before joining. */
-  static async join({ bundle }: Invitation, signer: Signer, relays: Relays): Promise<Org> {
+  static async join(
+    { bundle }: Invitation,
+    signer: Signer,
+    relays: Relays,
+    save?: Save,
+  ): Promise<Org> {
     const { creator, label, ...keys } = bundle;
-    const org = await Org.open(keys, signer, relays);
+    const org = await Org.open(keys, signer, relays, save);
     const editions = await org.editions();
     if (!editions.length)
       throw new Error("The organization can't be reached right now. Try again.");
@@ -166,7 +227,10 @@ export class Org {
     );
     if (!real || !editions.some((e) => e.signer === keys.owner))
       throw new Error("This invitation isn't from the organization it names.");
-    await org.sync();
+    await org.sync().catch((e: unknown) => {
+      if (!(e instanceof RemovedError) || org.roster.banned.has(org.me)) throw e;
+      throw new Error("This invitation is too old. Ask for a new one.");
+    });
     if (org.roster.banned.has(org.me)) throw new RemovedError();
     await org.say("join", creator ? [["invite", creator, label ?? ""]] : []);
     await org.sync();
@@ -189,13 +253,32 @@ export class Org {
     return this.roster.metadata()?.name ?? this.keys.name;
   }
   members = (): Member[] => [...this.guests.values()];
+  /** Left by themselves, and can read until the keys are renewed. */
+  left = (): Member[] => [...this.gone.values()];
+  can = (what: bigint, who = this.me): boolean => this.roster.can(who, what);
   projects = (): Channel[] => this.roster.channels().filter((c) => c.custom?.["karm/project"]);
 
-  /** Bring this member up to date, over every change of keys since. */
+  /** Bring this member up to date, and go on with what was interrupted. */
   async sync(): Promise<void> {
+    await this.catchUp();
+    if (this.finishing) return;
+    const { removing } = this.keys;
+    // Stopped halfway, or somebody else's keys won and those people were sent them.
+    if (removing && removing.root !== this.keys.root) await this.finishRemoving();
+    else await this.finishRenewal();
+    await this.inviteAgain();
+  }
+
+  private async catchUp(): Promise<void> {
     if (this.removed) throw new RemovedError();
+    await this.settleRace();
+    const { prior, owner } = this.keys;
+    // Just opened: what isn't under the new keys yet is still under the ones before.
+    if (!this.known && prior) this.known = foldRoster(this.cid, owner, await this.editions(prior));
     for (;;) {
-      this.known = foldRoster(this.cid, this.keys.owner, await this.editions(), this.known);
+      const editions = await this.editions();
+      this.onControl = new Set(editions.map((e) => e.id));
+      this.known = foldRoster(this.cid, this.keys.owner, editions, this.known);
       // The key may have come with a promotion.
       if (!this.keys.controlRoot) await this.takeStaffKey();
       await this.readMembers();
@@ -203,12 +286,25 @@ export class Org {
     }
   }
 
+  private async keep(changes: Partial<Membership>): Promise<void> {
+    this.keys = { ...this.keys, ...changes };
+    await this.save(this.membership());
+  }
+
   // ── Changing it ──
 
   async invite(person: string, label?: string): Promise<void> {
     // Always from the newest keys: an old one lets somebody into nothing.
     await this.sync();
-    const { controlRoot: _, salt, root, epoch, controlPk, ...rest } = this.keys;
+    if (this.roster.banned.has(person))
+      throw new Error("They were removed. Let them back in first.");
+    const others = (this.keys.invited ?? []).filter((i) => i.pubkey !== person);
+    await this.keep({ invited: [...others, { pubkey: person, label, root: this.keys.root }] });
+    await this.sendInvitation(person, label);
+  }
+
+  private async sendInvitation(person: string, label?: string): Promise<void> {
+    const { salt, root, epoch, controlPk, ...rest } = this.keys;
     const bundle = {
       community_id: bytesToHex(this.cid),
       owner: rest.owner,
@@ -260,9 +356,33 @@ export class Org {
   }
 
   /** A computer is a member of its own, so it's given new keys like everyone else. Needs nobody's permission. */
-  inviteComputer = (pubkey: string, name: string) => this.invite(pubkey, COMPUTER + name);
+  async inviteComputer(pubkey: string, name: string): Promise<void> {
+    await this.sync();
+    await this.vouch(pubkey);
+    await this.invite(pubkey, COMPUTER + name);
+  }
+  private vouch = (computer: string) => this.write(MY_COMPUTER, "", [["p", computer]]);
+
+  /** The keys changed before some of the people we invited came in: theirs let them into nothing now. */
+  private async inviteAgain(): Promise<void> {
+    const { invited = [], given, root } = this.keys;
+    const { banned } = this.roster;
+    const still = invited.filter(
+      ({ pubkey: p }) =>
+        !given?.members.some((m) => m.pubkey === p) && !banned.has(p) && !this.gone.has(p),
+    );
+    const late = still.filter((i) => i.root !== root && !this.guests.has(i.pubkey));
+    for (const { pubkey, label } of late) {
+      if (label?.startsWith(COMPUTER)) await this.vouch(pubkey);
+      await this.sendInvitation(pubkey, label);
+    }
+    if (late.length || still.length !== invited.length)
+      await this.keep({ invited: still.map((i) => ({ ...i, root })) });
+  }
 
   async addRole(name: string, rank: string, permissions: bigint): Promise<string> {
+    await this.sync();
+    this.mayGive(rank, permissions);
     const id = bytesToHex(random32());
     await this.edit(VSK.ROLE, id, {
       role_id: id,
@@ -284,19 +404,34 @@ export class Org {
     const had = this.roster.grants.get(member) ?? [];
     if (had.some((id) => !roles.includes(id)))
       throw new Error("Taking a role away isn't built yet: it has to keep what they decided.");
+    const given = roles.map((id) => {
+      const role = this.roster.roles.get(id);
+      if (!role) throw new Error("This role doesn't exist any more.");
+      this.mayGive(role.rank);
+      return role;
+    });
     const { controlRoot, epoch } = this.staffKeys();
+    // Only for those who have something to write with it.
+    const staff = !!(given.reduce((sum, x) => sum | x.permissions, this.roster.everyone) & STAFF);
     const body = base64.encode(concatBytes(u64(epoch), hexToBytes(controlRoot)));
     await this.edit(VSK.GRANT, grantAt(this.cid, member), {
       member,
       role_ids: roles,
-      control_wrap: await this.signer.nip44Encrypt(member, body),
+      ...(staff ? { control_wrap: await this.signer.nip44Encrypt(member, body) } : {}),
     });
     await this.sync();
+  }
+  /** Everyone else's app would ignore it, so say so here. */
+  private mayGive(rank: string, permissions = 0n): void {
+    if (this.me === this.keys.owner) return;
+    const held = this.roster.above(this.me, rank);
+    if (!(held & CAN.MANAGE_ROLES) || permissions & ~held)
+      throw new Error("You can only give roles below your own. An owner can give this one.");
   }
 
   async addProject(name: string, project: Record<string, unknown> = {}): Promise<Channel> {
     await this.sync();
-    if (!this.roster.can(this.me, CAN.MANAGE_CHANNELS))
+    if (!this.can(CAN.MANAGE_CHANNELS))
       throw new Error("Only an owner or an admin can add a project.");
     const id = bytesToHex(random32());
     await this.edit(VSK.CHANNEL, id, {
@@ -315,12 +450,11 @@ export class Org {
   async remove(people: string[]): Promise<string[]> {
     await this.sync();
     const { roster } = this;
-    if (!roster.can(this.me, CAN.BAN))
+    // Both: new keys also have to go on every project, or older cards can't be read any more.
+    if (!this.can(CAN.BAN | CAN.MANAGE_CHANNELS))
       throw new Error("Only an owner or an admin can remove people.");
-    const gone = this.members()
-      .filter((m) => people.includes(m.pubkey) || (m.computerOf && people.includes(m.computerOf)))
-      .map((m) => m.pubkey);
-    for (const p of new Set([...people, ...gone])) {
+    const out = this.withComputers(people);
+    for (const p of out) {
       if (!roster.outranks(this.me, p))
         throw new Error("You can't remove an owner or another admin.");
       if (roster.rankOf(p) !== undefined)
@@ -328,11 +462,82 @@ export class Org {
           "Removing someone who has a role isn't built yet: it has to keep what they decided.",
         );
     }
-    const out = [...new Set([...people, ...gone])];
-    await this.edit(VSK.BANLIST, banlistAt(this.cid), [...new Set([...roster.banned, ...out])]);
-    await this.sync();
-    await this.renewKeys();
+    const { removing } = this.keys;
+    await this.keep({
+      removing: {
+        ban: [...new Set([...(removing?.ban ?? []), ...out])],
+        left: removing?.left ?? [],
+      },
+    });
+    await this.finishRemoving();
     return out;
+  }
+  withComputers = (people: string[]): string[] => [
+    ...new Set([
+      ...people,
+      ...[...this.members(), ...this.left()]
+        .filter((m) => m.computerOf && people.includes(m.computerOf))
+        .map((m) => m.pubkey),
+    ]),
+  ];
+
+  /** Renew the keys after people left by themselves, so they can't read on. They may come back. */
+  async shutOutLeavers(): Promise<void> {
+    await this.sync();
+    if (!this.gone.size) return;
+    if (!this.can(CAN.BAN | CAN.MANAGE_CHANNELS))
+      throw new Error("Only an owner or an admin can renew the keys.");
+    const { removing } = this.keys;
+    await this.keep({ removing: { ban: removing?.ban ?? [], left: [...this.gone.keys()] } });
+    await this.finishRemoving();
+  }
+
+  /** Lift a removal. They still need a new invitation. */
+  async letBackIn(people: string[]): Promise<void> {
+    await this.sync();
+    if (!this.can(CAN.BAN)) throw new Error("Only an owner or an admin can let people back in.");
+    const { removing } = this.keys;
+    if (removing)
+      await this.keep({
+        removing: { ...removing, ban: removing.ban.filter((p) => !people.includes(p)) },
+      });
+    const banned = [...this.roster.banned].filter((p) => !people.includes(p));
+    await this.edit(VSK.BANLIST, banlistAt(this.cid), banned);
+    await this.sync();
+  }
+
+  /** Until they're all on the list and none of them was sent the keys everyone uses, whoever else was at it too. */
+  private async finishRemoving(): Promise<void> {
+    this.finishing = true;
+    try {
+      for (let round = 0; round < 8; round++) {
+        await this.catchUp();
+        const { removing, given, root } = this.keys;
+        if (!removing) return;
+        if (!this.can(CAN.BAN | CAN.MANAGE_CHANNELS))
+          return await this.keep({ removing: undefined });
+        const { banned } = this.roster;
+        const missing = removing.ban.filter((p) => !banned.has(p));
+        const out = new Set([...removing.ban, ...removing.left]);
+        if (
+          removing.root === root &&
+          !missing.length &&
+          !given?.members.some((m) => out.has(m.pubkey))
+        )
+          return await this.finishRenewal();
+        if (missing.length) {
+          await this.edit(VSK.BANLIST, banlistAt(this.cid), [...banned, ...missing]);
+          await this.catchUp();
+          // Another admin's list won: put ours on top of it.
+          if (missing.some((p) => !this.roster.banned.has(p))) continue;
+        }
+        await this.finishRenewal();
+        await this.renewKeys(out);
+      }
+    } finally {
+      this.finishing = false;
+    }
+    throw new Error("Other admins are changing the organization too. Try again in a moment.");
   }
 
   // ── A project's own keys ──
@@ -344,7 +549,7 @@ export class Org {
   }
   /** Its key now, then the earlier ones, which people who joined later are given too. */
   projectKeys(id: string): { epoch: number; key: GroupKey }[] {
-    const { history } = this.channel(id);
+    const history = this.historyOf(this.channel(id));
     const current = groupKey(
       "concord/channel",
       hexToBytes(this.keys.root),
@@ -358,6 +563,13 @@ export class Org {
         .sort((a, b) => b[0] - a[0])
         .map(([epoch, secret]) => ({ epoch, key: groupFromSecret(hexToBytes(secret)) })),
     ];
+  }
+  /** With the keys right before these, which whoever renewed them may not have added yet. */
+  private historyOf(c: Channel): [number, string][] {
+    const { prior } = this.keys;
+    if (!prior || c.private || c.history.some(([epoch]) => epoch === prior.epoch)) return c.history;
+    const old = groupKey("concord/channel", hexToBytes(prior.root), hexToBytes(c.id), prior.epoch);
+    return [...c.history, [prior.epoch, bytesToHex(old.sk)]];
   }
   /** Keys for something of ours in a project, such as its cards. Newest first. */
   secretsFor = (project: string, what: string): Uint8Array[] =>
@@ -396,14 +608,14 @@ export class Org {
     key: Pick<GroupKey, "conv">,
     form: typeof SEAL | typeof PLAIN_SEAL,
   ): Promise<Opened[]> {
-    const events = await this.relays.query({ kinds: [WRAP], authors: [address] });
+    const events = await queryAll(this.relays, { kinds: [WRAP], authors: [address] });
     return events.flatMap((e) => open(e, address, key, form) ?? []);
   }
-  private group = (label: string, epoch = this.keys.epoch) =>
-    groupKey(label, hexToBytes(this.keys.root), this.cid, epoch);
+  private group = (label: string, { root, epoch }: Base = this.keys, at = epoch) =>
+    groupKey(label, hexToBytes(root), this.cid, at);
 
-  private async editions(): Promise<Edition[]> {
-    const opened = await this.read(this.keys.controlPk, this.group("concord/control"), PLAIN_SEAL);
+  private async editions(of: Base & { controlPk: string } = this.keys): Promise<Edition[]> {
+    const opened = await this.read(of.controlPk, this.group("concord/control", of), PLAIN_SEAL);
     return opened.flatMap((o) => readEdition(o, this.cid) ?? []);
   }
 
@@ -431,41 +643,85 @@ export class Org {
 
   private async readMembers(): Promise<void> {
     const guestbook = this.group("concord/guestbook");
-    const latest = new Map<
-      string,
-      { at: number; own: boolean; id: string; here: boolean; tags: string[][] }
-    >();
-    const note = (who: string, r: Rumor, own: boolean, here: boolean) => {
-      const at = timeOf(r);
-      if (at === null || at > Date.now() + 3_600_000) return;
+    const { given, owner, epoch } = this.keys;
+    const rumors = (await this.read(guestbook.pk, guestbook, SEAL))
+      .map((o) => o.rumor)
+      .filter((r) => {
+        const at = timeOf(r);
+        return at !== null && at <= Date.now() + 3_600_000;
+      });
+
+    type State = { at: number; own: boolean; id: string; here: boolean };
+    const latest = new Map<string, State>();
+    const note = (who: string, s: State) => {
       const old = latest.get(who);
-      const newer =
-        !old || at > old.at || (at === old.at && (own === old.own ? r.id < old.id : own));
-      if (newer)
-        latest.set(who, { at, own, id: r.id, here, tags: own ? r.tags : (old?.tags ?? []) });
+      if (!old || s.at > old.at || (s.at === old.at && (s.own === old.own ? s.id < old.id : s.own)))
+        latest.set(who, s);
     };
-    for (const { rumor } of await this.read(guestbook.pk, guestbook, SEAL)) {
-      if (rumor.kind === 3306 && ["join", "leave"].includes(rumor.content))
-        note(rumor.pubkey, rumor, true, rumor.content === "join");
-      if (rumor.kind === 3312 && this.roster.can(rumor.pubkey, CAN.BAN))
-        for (const who of JSON.parse(rumor.content) as string[]) note(who, rumor, false, true);
+    const computers = new Map<string, Member>();
+    const known = (m: Member) => {
+      if (m.computerOf) computers.set(m.pubkey, m);
+    };
+
+    // Who was sent these keys, then the list whoever made them wrote for newcomers.
+    for (const m of given?.members ?? []) {
+      note(m.pubkey, { at: given!.at, own: false, id: "", here: true });
+      known(m);
     }
-    const members = new Map<string, Member>();
-    for (const [pubkey, m] of latest) {
-      if (!m.here || this.roster.banned.has(pubkey)) continue;
-      const [, by, label] = m.tags.find((t) => t[0] === "invite") ?? [];
-      const known = this.guests.get(pubkey);
-      members.set(
-        pubkey,
-        by && label?.startsWith(COMPUTER)
-          ? { pubkey, computerOf: by, computerName: label.slice(COMPUTER.length) }
-          : { ...known, pubkey },
-      );
+    const lists = rumors.filter((r) => r.kind === 3312 && this.roster.can(r.pubkey, CAN.BAN));
+    const by =
+      given?.by ??
+      lists.sort((a, b) => timeOf(a)! - timeOf(b)! || (a.pubkey < b.pubkey ? -1 : 1))[0]?.pubkey;
+    const parts = new Map<string, Set<string>>();
+    this.everyoneKnown = epoch === 0 || !!given;
+    for (const r of lists.filter((x) => x.pubkey === by)) {
+      const [, id = "", i = "", n = ""] = tag(r, "snap") ?? [];
+      const have = (parts.get(id) ?? new Set()).add(i);
+      parts.set(id, have);
+      if (have.size === Number(n)) this.everyoneKnown = true;
+      for (const who of listOf(r.content))
+        if (typeof who === "string")
+          note(who, { at: timeOf(r)!, own: false, id: r.id, here: true });
+      for (const row of listOf(tag(r, COMPUTERS_TAG)?.[1] ?? "[]"))
+        if (Array.isArray(row) && row.every((x) => typeof x === "string"))
+          known({ pubkey: row[0], computerOf: row[1], computerName: row[2] });
     }
-    // The owner and whoever has a role are in it, whatever the guestbook says.
-    for (const pubkey of [this.keys.owner, ...this.roster.grants.keys()])
-      if (!members.has(pubkey) && !this.roster.banned.has(pubkey)) members.set(pubkey, { pubkey });
-    this.guests = members;
+
+    // A computer is somebody's when both say so, or anyone could claim to be anyone's.
+    const vouched = new Set(
+      rumors.filter((r) => r.kind === MY_COMPUTER).map((r) => `${tag(r, "p")?.[1]}:${r.pubkey}`),
+    );
+    const claims = new Set<string>();
+    for (const r of rumors) {
+      if (r.kind !== 3306 || !["join", "leave"].includes(r.content)) continue;
+      note(r.pubkey, { at: timeOf(r)!, own: true, id: r.id, here: r.content === "join" });
+      const [, person, label] = tag(r, "invite") ?? [];
+      if (!person || !label?.startsWith(COMPUTER)) continue;
+      if (vouched.has(`${r.pubkey}:${person}`))
+        known({
+          pubkey: r.pubkey,
+          computerOf: person,
+          computerName: label.slice(COMPUTER.length),
+        });
+      else claims.add(r.pubkey);
+    }
+
+    const { banned, grants } = this.roster;
+    // Whoever has a role is in it, whatever the guestbook says.
+    const always = new Set([owner, ...grants.keys()]);
+    const present = (who: string) =>
+      !banned.has(who) && (always.has(who) || !!latest.get(who)?.here);
+    this.guests = new Map();
+    this.gone = new Map();
+    for (const pubkey of new Set([...always, ...latest.keys()])) {
+      if (banned.has(pubkey)) continue;
+      const member = computers.get(pubkey) ?? { pubkey };
+      if (claims.has(pubkey) && !member.computerOf) continue;
+      if (present(pubkey) && (!member.computerOf || present(member.computerOf)))
+        this.guests.set(pubkey, member);
+      // Somebody removed takes their computers along; somebody who left leaves work behind.
+      else if (!member.computerOf || !banned.has(member.computerOf)) this.gone.set(pubkey, member);
+    }
   }
 
   // ── Writing ──
@@ -504,36 +760,57 @@ export class Org {
     await this.relays.publish(wrap(s.seal, { signer, read }));
   }
 
-  private async say(content: "join" | "leave", tags: string[][] = []): Promise<void> {
+  private say = (content: "join" | "leave", tags: string[][] = []) =>
+    this.write(3306, content, tags);
+  private async write(kind: number, content: string, tags: string[][]): Promise<void> {
     const key = this.group("concord/guestbook");
     const { created_at, ms } = timed();
-    const s = await seal(
-      this.signer,
-      { kind: 3306, content, tags: [...tags, ms], created_at },
-      key,
-    );
+    const s = await seal(this.signer, { kind, content, tags: [...tags, ms], created_at }, key);
     await this.relays.publish(wrap(s.seal, streamOf(key)));
   }
 
+  /** Their computers leave with them. An admin's app then keeps their cards and renews the keys. */
   async leave(): Promise<void> {
+    await this.sync();
+    if (this.me === this.keys.owner || this.roster.grants.get(this.me)?.length)
+      throw new Error("Leaving while you have a role isn't built yet.");
     await this.say("leave");
     this.removed = true;
   }
 
   // ── New keys for everyone who stays (CORD-06) ──
 
-  private async renewKeys(): Promise<void> {
-    const { keys, roster, cid } = this;
+  /** Going on with one we started and didn't get out completely, rather than sending a second one. */
+  private async renewKeys(without: Set<string>): Promise<void> {
+    const { keys, cid } = this;
     this.staffKeys();
-    if (roster.channels().some((c) => c.private))
+    if (this.roster.channels().some((c) => c.private))
       throw new Error("Private projects aren't built yet.");
+    if (!this.everyoneKnown)
+      throw new Error("The list of members isn't complete yet. Try again in a moment.");
+    // Whoever made the keys we have now may not have got to it, and we only remember one step back.
+    await this.keepOldKeys();
+    await this.catchUp();
+    if (this.keys.root !== keys.root) return;
+    const { roster } = this;
     const epoch = keys.epoch + 1;
-    const [root, controlRoot] = [random32(), random32()];
+    const at = this.group("concord/base-rekey-pseudonym", keys, epoch);
+    const sent = (await this.rekeys(keys)).get(this.me) ?? [];
+    const locator = (who: string) => recipientLocator(this.me, who, ZERO, epoch);
+    const already = new Map(sent.flatMap(blobsOf).map((b) => [b.locator, b.wrapped]));
+    const ours = already.get(locator(this.me));
+    const old = ours ? await this.openBlob(this.me, ours, epoch) : undefined;
+    const root = old ? hexToBytes(old.root) : random32();
+    const controlRoot = old?.controlRoot ? hexToBytes(old.controlRoot) : random32();
     const control = groupKey("concord/control-signer", controlRoot, cid, epoch);
-    const stay = [...new Set([...this.guests.keys(), keys.owner, this.me])];
 
-    const blobs = [];
+    // Ourselves first: that's how we find these keys again.
+    const stay = [...new Set([this.me, keys.owner, ...this.guests.keys()])].filter(
+      (who) => !without.has(who),
+    );
+    const blobs: Blob[] = [];
     for (const who of stay) {
+      if (already.has(locator(who))) continue;
       const staff = who === keys.owner || roster.isStaff(who);
       const body = concatBytes(
         ZERO,
@@ -543,112 +820,160 @@ export class Org {
         staff ? controlRoot : new Uint8Array(),
       );
       blobs.push({
-        locator: recipientLocator(this.me, who, ZERO, epoch),
+        locator: locator(who),
         wrapped: await this.signer.nip44Encrypt(who, base64.encode(body)),
       });
     }
-    const at = this.group("concord/base-rekey-pseudonym", epoch);
+    const have = new Set(sent.map((c) => Number(tag(c, "chunk")?.[1])));
+    const declared = Math.max(0, ...sent.map((c) => Number(tag(c, "chunk")?.[2])));
+    const more = Math.ceil(blobs.length / BLOBS_PER_EVENT);
+    const total = Math.max(declared, have.size + more);
     const cites = roster.citation(this.me);
-    const n = Math.ceil(blobs.length / BLOBS_PER_EVENT);
-    for (let i = 0; i < n; i++) {
+    if (this.keys.removing)
+      await this.keep({ removing: { ...this.keys.removing, root: bytesToHex(root) } });
+    for (let i = 1; i <= total; i++) {
+      if (have.has(i)) continue;
       const tags = [
         ["scope", zeroHex],
         ["newepoch", String(epoch)],
         ["prevepoch", String(keys.epoch)],
         ["prevcommit", epochCommitment(keys.epoch, hexToBytes(keys.root))],
-        ["chunk", String(i + 1), String(n)],
+        ["chunk", String(i), String(total)],
         ...(cites ? [cites] : []),
       ];
-      const content = JSON.stringify(blobs.slice(i * BLOBS_PER_EVENT, (i + 1) * BLOBS_PER_EVENT));
+      const content = JSON.stringify(blobs.splice(0, BLOBS_PER_EVENT));
       const s = await seal(this.signer, { kind: 3303, content, tags, created_at: now() }, at);
       await this.relays.publish(wrap(s.seal, streamOf(at)));
     }
+    // Take them the way everyone does: another admin's may have won meanwhile.
+    await this.catchUp();
+    await this.finishRenewal();
+  }
 
-    // The keys are out. Now what everyone has to know, under them, signed as it was.
-    const before = roster
-      .channels()
-      .filter((c) => !c.private)
-      .map((c) => ({ c, key: this.projectKeys(c.id)[0] }));
-    this.keys = {
-      ...keys,
-      epoch,
-      root: bytesToHex(root),
-      controlRoot: bytesToHex(controlRoot),
-      controlPk: control.pk,
-    };
+  /** The keys are out. Now what everyone has to know, under them, signed as it was. */
+  private async finishRenewal(): Promise<void> {
+    const { controlRoot, epoch, unfinished, given } = this.keys;
+    if (!unfinished || !controlRoot || !given) return;
     const read = this.group("concord/control");
-    for (const head of roster.heads.values())
-      await this.relays.publish(wrap(head.opened.seal, { signer: control, read }));
-    // Without this, whoever joins later couldn't read what was there before.
-    for (const { c, key } of before) {
-      const old = JSON.parse(roster.heads.get(c.id)!.content) as Record<string, unknown>;
-      const history = [...c.history, [key.epoch, bytesToHex(key.key.sk)]].slice(-128);
-      await this.edit(VSK.CHANNEL, c.id, { ...old, history });
-    }
+    const signer = groupKey("concord/control-signer", hexToBytes(controlRoot), this.cid, epoch);
+    for (const head of this.roster.heads.values())
+      if (!this.onControl.has(head.id))
+        await this.relays.publish(wrap(head.opened.seal, { signer, read }));
+    await this.keepOldKeys();
     const guestbook = this.group("concord/guestbook");
-    const { created_at, ms } = timed();
-    const chunks = Math.ceil(stay.length / 400);
+    const created_at = Math.floor(given.at / 1000);
+    const chunks = Math.ceil(given.members.length / MEMBERS_PER_EVENT);
     const snap = bytesToHex(random32());
     for (let i = 0; i < chunks; i++) {
-      const tags = [["snap", snap, String(i + 1), String(chunks)], ms];
-      const content = JSON.stringify(stay.slice(i * 400, (i + 1) * 400));
+      const some = given.members.slice(i * MEMBERS_PER_EVENT, (i + 1) * MEMBERS_PER_EVENT);
+      const computers = some
+        .filter((m) => m.computerOf)
+        .map((m) => [m.pubkey, m.computerOf, m.computerName ?? ""]);
+      const tags = [
+        ["snap", snap, String(i + 1), String(chunks)],
+        [COMPUTERS_TAG, JSON.stringify(computers)],
+      ];
+      const content = JSON.stringify(some.map((m) => m.pubkey));
       const s = await seal(this.signer, { kind: 3312, content, tags, created_at }, guestbook);
       await this.relays.publish(wrap(s.seal, streamOf(guestbook)));
     }
-    await this.sync();
+    await this.keep({ unfinished: undefined });
+    await this.catchUp();
   }
 
-  /** Did someone renew the keys? Take ours, or learn that there's none for us. */
-  private async followRekey(): Promise<boolean> {
-    const { keys, roster, me } = this;
-    const epoch = keys.epoch + 1;
-    const at = this.group("concord/base-rekey-pseudonym", epoch);
+  /** Without the earlier keys on it, whoever joins later couldn't read what was there before. */
+  private async keepOldKeys(): Promise<void> {
+    for (const c of this.roster.channels()) {
+      const history = this.historyOf(c);
+      if (history === c.history) continue;
+      const old = JSON.parse(this.roster.heads.get(c.id)!.content) as Record<string, unknown>;
+      await this.edit(VSK.CHANNEL, c.id, { ...old, history: history.slice(-128) });
+    }
+  }
+
+  /** Everything sent to renew these keys, by who sent it. Not judged yet. */
+  private async rekeys(from: Base): Promise<Map<string, Rumor[]>> {
+    const epoch = from.epoch + 1;
+    const at = this.group("concord/base-rekey-pseudonym", from, epoch);
     const sets = new Map<string, Rumor[]>();
     for (const { rumor: r } of await this.read(at.pk, at, SEAL)) {
       const is = (name: string, value: string) => tag(r, name)?.[1] === value;
-      if (r.kind !== 3303 || !is("scope", zeroHex) || !is("newepoch", String(epoch))) continue;
       if (
-        !is("prevepoch", String(keys.epoch)) ||
-        !is("prevcommit", epochCommitment(keys.epoch, hexToBytes(keys.root)))
+        r.kind === 3303 &&
+        is("scope", zeroHex) &&
+        is("newepoch", String(epoch)) &&
+        is("prevepoch", String(from.epoch)) &&
+        is("prevcommit", epochCommitment(from.epoch, hexToBytes(from.root)))
       )
-        continue;
-      if (!roster.can(r.pubkey, CAN.BAN)) continue;
-      if (r.pubkey !== keys.owner) {
-        const vac = tag(r, "vac");
-        if (
-          !vac ||
-          !roster.citationHolds(r.pubkey, { eid: vac[1], version: Number(vac[2]), hash: vac[3] })
-        )
-          continue;
-      }
-      sets.set(r.pubkey, [...(sets.get(r.pubkey) ?? []), r]);
+        sets.set(r.pubkey, [...(sets.get(r.pubkey) ?? []), r]);
     }
+    return sets;
+  }
 
-    let best: { root: string; controlPk: string; controlRoot?: string } | undefined;
+  /** The new keys that count, lowest first: everyone picks the same when two people renewed them at once. */
+  private async renewals(from: Base, roster: Roster) {
+    const { me } = this;
+    const { owner } = this.keys;
+    const epoch = from.epoch + 1;
+    const found: (NewKeys & { by: string; at: number; sentTo: (who: string) => boolean })[] = [];
     let leftOut = false;
-    for (const [rotator, chunks] of sets) {
+    for (const [by, chunks] of await this.rekeys(from)) {
+      if (!roster.can(by, CAN.BAN)) continue;
+      const cited = (r: Rumor) => {
+        const vac = tag(r, "vac");
+        return (
+          !!vac && roster.citationHolds(by, { eid: vac[1], version: Number(vac[2]), hash: vac[3] })
+        );
+      };
+      if (by !== owner && !chunks.every(cited)) continue;
       const total = Math.max(...chunks.map((c) => Number(tag(c, "chunk")?.[2])));
       const have = new Set(chunks.map((c) => Number(tag(c, "chunk")?.[1])));
       if (!Number.isSafeInteger(total) || total < 1 || total > 1000) continue;
       // Part of it proves nothing: wait for the rest.
       if (!Array.from({ length: total }, (_, i) => i + 1).every((i) => have.has(i))) continue;
-      const blobs = chunks.flatMap(
-        (c) => JSON.parse(c.content) as { locator: string; wrapped: string }[],
+      const blobs = new Map(chunks.flatMap(blobsOf).map((b) => [b.locator, b.wrapped]));
+      const blobFor = (who: string) => blobs.get(recipientLocator(by, who, ZERO, epoch));
+      // Nobody may leave out an owner, or someone they couldn't remove.
+      const kept = [owner, ...roster.grants.keys()].every(
+        (who) => who === by || blobFor(who) || roster.outranks(by, who),
       );
-      const forWhom = (who: string) =>
-        blobs.find((b) => b.locator === recipientLocator(rotator, who, ZERO, epoch));
-      if (!blobs.length || !forWhom(keys.owner)) continue;
-      const mine = forWhom(me);
+      if (!blobs.size || !kept) continue;
+      const mine = blobFor(me);
       if (!mine) {
-        leftOut ||= roster.outranks(rotator, me);
+        leftOut ||= roster.outranks(by, me);
         continue;
       }
-      const got = await this.openBlob(rotator, mine.wrapped, epoch).catch(() => null);
-      if (got && (!best || got.root < best.root)) best = got;
+      const got = await this.openBlob(by, mine, epoch).catch(() => null);
+      const at = Math.max(...chunks.map((c) => c.created_at)) * 1000;
+      if (got) found.push({ ...got, by, at, sentTo: (who) => !!blobFor(who) });
     }
-    if (best) {
-      const { controlRoot: _, ...rest } = keys;
-      this.keys = { ...rest, ...best, epoch };
+    return { found: found.sort((a, b) => (a.root < b.root ? -1 : 1)), leftOut };
+  }
+
+  private async adopt(
+    to: Awaited<ReturnType<Org["renewals"]>>["found"][number],
+    prior: NonNullable<Membership["prior"]>,
+  ): Promise<void> {
+    const { removing, root: before } = this.keys;
+    await this.keep({
+      root: to.root,
+      epoch: prior.epoch + 1,
+      controlPk: to.controlPk,
+      controlRoot: to.controlRoot,
+      prior,
+      given: { by: to.by, at: to.at, members: prior.members.filter((m) => to.sentTo(m.pubkey)) },
+      unfinished: to.by === this.me || undefined,
+      // The keys we made for it are what these came after, so it's settled.
+      removing: removing?.root === before && before === prior.root ? undefined : removing,
+    });
+  }
+
+  /** Did someone renew the keys? Take ours, or learn that there's none for us. */
+  private async followRekey(): Promise<boolean> {
+    const { root, epoch, controlPk } = this.keys;
+    const { found, leftOut } = await this.renewals(this.keys, this.roster);
+    if (found.length) {
+      await this.adopt(found[0], { root, epoch, controlPk, members: this.members() });
       return true;
     }
     if (leftOut) {
@@ -658,7 +983,41 @@ export class Org {
     return false;
   }
 
-  private async openBlob(rotator: string, wrapped: string, epoch: number) {
+  /**
+   * Two people renewed the keys at once, and we took the ones that lost, maybe
+   * because the others weren't there yet. Move over to those everyone settles on.
+   */
+  private async settleRace(): Promise<void> {
+    const { prior, given, root, owner } = this.keys;
+    if (!prior || !given) return;
+    const editions = await this.editions(prior);
+    if (!editions.length) return;
+    const before = foldRoster(this.cid, owner, editions);
+    const { found } = await this.renewals(prior, before);
+    const [best] = found;
+    // Only ever down, unless whoever made ours turns out to have had no right to.
+    if (!best || best.root === root || (best.root > root && before.can(given.by, CAN.BAN))) return;
+    const lost = this.known;
+    await this.adopt(best, prior);
+    this.known = before;
+    if (!best.controlRoot || !lost) return;
+    // What we added on the losing side, and nobody on this one knows of.
+    const now = await this.editions();
+    const there = new Set([...before.heads.keys(), ...now.map((e) => e.eid)]);
+    const signer = groupKey(
+      "concord/control-signer",
+      hexToBytes(best.controlRoot),
+      this.cid,
+      this.keys.epoch,
+    );
+    for (const head of lost.heads.values())
+      if (head.signer === this.me && !there.has(head.eid))
+        await this.relays.publish(
+          wrap(head.opened.seal, { signer, read: this.group("concord/control") }),
+        );
+  }
+
+  private async openBlob(rotator: string, wrapped: string, epoch: number): Promise<NewKeys> {
     const b = base64.decode(await this.signer.nip44Decrypt(rotator, wrapped));
     if (b.length !== 104 && b.length !== 136) throw new Error("Unknown form");
     const part = (from: number, to: number) => bytesToHex(b.slice(from, to));
@@ -671,6 +1030,16 @@ export class Org {
     return { root: part(40, 72), controlPk, ...(staff ? { controlRoot: part(104, 136) } : {}) };
   }
 }
+
+const listOf = (text: string): unknown[] => {
+  try {
+    const v: unknown = JSON.parse(text);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+const blobsOf = (r: Rumor) => listOf(r.content) as Blob[];
 
 async function readInvitation(event: Event, signer: Signer): Promise<Invitation | null> {
   if (!verifyEvent(event)) return null;
@@ -689,6 +1058,7 @@ async function readInvitation(event: Event, signer: Signer): Promise<Invitation 
   if (!Number.isSafeInteger(b.root_epoch) || typeof b.name !== "string") return null;
   return {
     from: rumor.pubkey,
+    at: rumor.created_at,
     bundle: {
       owner,
       salt,
