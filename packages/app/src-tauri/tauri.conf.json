@@ -43,13 +43,13 @@
       "rpm": { "depends": ["gstreamer1-plugins-base", "gstreamer1-plugins-good"] }
     },
     "macOS": {
-      "signingIdentity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
     }
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYzREQ4M0Y4M0FGM0FGRDMKUldUVHIvTTYrSVBkWTFyWFJvcTQ0MXBmZ2ovY2kzdU14NVorOTkyL3hwUTRXeUJTVTkvVmZNVUIK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM4M0Y4NjNFQzZBQjE4MUIKUldRYkdLdkdQb1kvT0NkMjQ4anBqcXVPbHN4OVhpU1FoeG9jYXowR1RrN01aRzVnRjAyVDBJbHMK",
       "endpoints": [
         "https://github.com/formstr-hq/super-app/releases/download/karm-updates/{{target}}-{{arch}}-{{bundle_type}}.json"
       ],
