@@ -24,6 +24,8 @@ export interface AgentBoard {
   cards(): Card[];
   columns(): Column[];
   card(id: unknown): Card;
+  /** Assign a card that's nobody's to the person the agent works for. */
+  take(id: unknown): Promise<Card>;
   add(title: unknown, description: unknown): Card;
   update(id: unknown, change: { title?: unknown; description?: unknown }): Card;
   comment(id: unknown, text: unknown): Card;
@@ -50,7 +52,7 @@ interface Tool {
   properties: Record<string, unknown>;
   required?: string[];
   readOnly?: boolean;
-  run(board: AgentBoard, args: Record<string, unknown>): string;
+  run(board: AgentBoard, args: Record<string, unknown>): string | Promise<string>;
 }
 
 const line = (b: AgentBoard, c: Card, assigned = "") =>
@@ -100,6 +102,19 @@ const TOOLS: Tool[] = [
     run: (b, a) => {
       const card = b.card(a.card_id);
       return describe(b, card, assignedTo(card, b.cards(), b.account()));
+    },
+  },
+  {
+    name: "take_card",
+    description:
+      "On a board shared with other people: assign a card that isn't assigned to anyone to the person you " +
+      "work for, so you can work on it. Only when they asked you to work on it or to pick something up. " +
+      "Cards assigned only to someone else can't be taken, or changed.",
+    properties: { card_id: CARD_ID },
+    required: ["card_id"],
+    run: async (b, a) => {
+      const card = await b.take(a.card_id);
+      return `Taken.\n${line(b, card, assignedTo(card, b.cards(), b.account()))}`;
     },
   },
   {
@@ -161,7 +176,9 @@ const TOOLS: Tool[] = [
 const BOARD_INSTRUCTIONS =
   "The board of the Karm project this conversation is about. Use it when work belongs to a card: " +
   "move the card to doing when you start, comment briefly on what happened, and move it to review " +
-  "when you're finished. Don't add cards the person didn't ask for. In a git repository, put notes and " +
+  "when you're finished. If other people share the board, only work on cards assigned to the person you " +
+  "work for. When they ask you to pick something up, choose one that isn't assigned and take_card it " +
+  "first. Don't add cards the person didn't ask for. In a git repository, put notes and " +
   "research in the project's .karm/ folder, which git ignores, unless they're meant to be committed.";
 /** Agents read the tools once, when they start; the person can add the conversation to a project later. */
 const NO_BOARD_INSTRUCTIONS =
@@ -284,7 +301,13 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | P
         const tool = TOOLS.find((t) => t.name === msg.params?.name);
         if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });
         if (!tools.board) return say(NO_BOARD, true);
-        return say(tool.run(tools.board, args));
+        const said = tool.run(tools.board, args);
+        return typeof said === "string"
+          ? say(said)
+          : said.then(
+              (text) => say(text),
+              (e: Error) => say(e.message, true),
+            );
       } catch (e) {
         return say((e as Error).message, true);
       }

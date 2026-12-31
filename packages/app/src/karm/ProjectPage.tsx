@@ -26,6 +26,8 @@ import { ago } from "./ConversationList";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
+import { OrgPeople } from "./OrgPeople";
+import { chooseOrg, useOrgs, useOrgsStore } from "./orgs";
 import { PeopleDialog } from "./PeopleDialog";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
@@ -311,6 +313,12 @@ function useMayChangeColumns(project: Project | undefined, showing: boolean): bo
   return !!project && (!shared || may);
 }
 
+/** Only for projects in one: others have no use for them. */
+function KeepOrgsUpToDate() {
+  useOrgs();
+  return null;
+}
+
 /** One project: an overview, its board and its docs. */
 export function ProjectPage() {
   const { id } = useParams();
@@ -341,15 +349,19 @@ export function ProjectPage() {
       ...(card ? { card } : {}),
       ...(doc ? { doc } : {}),
     });
+  const org = useOrgsStore((s) => s.orgs.find((o) => o.id === project?.shared?.org));
   const back = (
     <Button
       size="small"
       color="inherit"
       startIcon={<ArrowLeft size={15} />}
-      onClick={() => navigate("/projects")}
+      onClick={() => {
+        if (org) chooseOrg(org.id);
+        navigate("/projects");
+      }}
       sx={{ ml: -0.5, mb: 1 }}
     >
-      Projects
+      {org?.name ?? "Projects"}
     </Button>
   );
 
@@ -392,6 +404,7 @@ export function ProjectPage() {
 
   const page = (
     <KarmScreen wide={view === "board"}>
+      {project.shared?.org && <KeepOrgsUpToDate />}
       {back}
       <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
         <Typography
@@ -401,7 +414,7 @@ export function ProjectPage() {
         >
           {project.name}
         </Typography>
-        {!older && (
+        {!older && (org || !project.shared?.org) && (
           <Button size="small" onClick={() => setPeople(true)} sx={{ flexShrink: 0, mt: 0.25 }}>
             {project.shared ? "People" : "Share"}
           </Button>
@@ -557,7 +570,12 @@ export function ProjectPage() {
           project={project}
           card={card}
           onMove={(column) => board.move(card.id, column)}
-          board={project.shared && !project.shared.removed ? () => boardOf(project) : undefined}
+          // In an organization everyone's agents work only for them.
+          board={
+            project.shared && !project.shared.removed && !project.shared.org
+              ? () => boardOf(project)
+              : undefined
+          }
           me={project.shared && project.account?.pubkey}
           loadPeople={
             project.shared && !project.shared.removed ? () => peopleIn(project) : undefined
@@ -566,13 +584,20 @@ export function ProjectPage() {
           onClose={() => go({ tab: "board" })}
         />
       )}
-      {people && <PeopleDialog project={project} onClose={() => setPeople(false)} />}
+      {people &&
+        (org ? (
+          <OrgPeople org={org} onClose={() => setPeople(false)} />
+        ) : (
+          <PeopleDialog project={project} onClose={() => setPeople(false)} />
+        ))}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
       <Dialog open={deleting} onClose={() => setDeleting(false)}>
         <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>
         <DialogContent>
           <Typography sx={{ fontSize: 14 }}>
-            The project is removed from every device. Its folder, files and conversations stay.
+            {project.shared?.org
+              ? "The project is taken off your computer, and stays in the organization. Its folder, files and conversations stay too."
+              : "The project is removed from every device. Its folder, files and conversations stay."}
           </Typography>
         </DialogContent>
         <DialogActions>

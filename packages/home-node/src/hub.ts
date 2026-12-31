@@ -310,6 +310,7 @@ export class AgentHub {
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
             unpublished: (projectId) => this.team?.unpublished?.(projectId),
+            upToDate: (projectId, cardId) => this.team?.upToDate?.(projectId, cardId),
             uploadMedia: async (peer, grant, file) => {
               if (!opts.drive)
                 throw new Error("Formstr Drive isn't available on this computer. Update it there.");
@@ -1282,6 +1283,7 @@ export class AgentHub {
           const linked = store.linkShared(params.project ?? {}, {
             coordinate: String(params.coordinate ?? ""),
             key: String(params.key ?? ""),
+            ...(params.org ? { org: String(params.org) } : {}),
           });
           reply({
             result: { project: this.shown(linked.project), created: linked.created },

@@ -53,8 +53,11 @@ export interface Project {
    * this computer's accounts; none for a project of your own.
    */
   account?: Account;
-  /** Shared with other people: its board's address and first key. Never sent with the project. */
-  shared?: { coordinate: string; key: string };
+  /**
+   * Shared with other people: its board's address and first key. Never sent with the project.
+   * In an organization, that has the keys, and `key` is empty.
+   */
+  shared?: { coordinate: string; key: string; org?: string };
   /** Conversations someone chose to keep with the project. */
   conversations: KeptConversation[];
   createdAt: string;
@@ -257,11 +260,13 @@ export class ProjectStore {
    */
   linkShared(
     input: Record<string, unknown>,
-    shared: { coordinate: string; key: string },
+    shared: NonNullable<Project["shared"]>,
   ): { project: Project; created: boolean } {
     if (!/^32301:[0-9a-f]{64}:[\w-]+$/.test(shared.coordinate))
       throw new Error("That isn't a shared project.");
-    if (!shared.key) throw new Error("The shared project's key is missing.");
+    if (shared.org !== undefined && !/^[0-9a-f]{64}$/.test(shared.org))
+      throw new Error("That isn't an organization.");
+    if (!shared.key && !shared.org) throw new Error("The shared project's key is missing.");
     const existing = this.projects.find((p) => p.shared?.coordinate === shared.coordinate);
     if (existing) {
       // A path chosen on this device is the project's folder on this computer.

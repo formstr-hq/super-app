@@ -211,9 +211,23 @@ async function connectComputer(projectId: string, board: KanbanBoard): Promise<K
  * agents can work on this board's cards from any computer. Reuses one that is
  * already linked; otherwise makes it and adds this computer to the board.
  */
-export async function attachSharedProject(
+export const attachSharedProject = (
   board: KanbanBoard,
   saved: SavedBoard,
+  folder?: string,
+): Promise<string> =>
+  attachProject(
+    board,
+    { coordinate: saved.coordinate, key: saved.viewKey },
+    (id) => connectComputer(id, board),
+    folder,
+  );
+
+/** The same, for a board from anywhere: `connect` gets the computer onto it. */
+export async function attachProject(
+  board: KanbanBoard,
+  link: { coordinate: string; key: string; org?: string },
+  connect: (projectId: string) => Promise<unknown>,
   folder?: string,
 ): Promise<string> {
   const me = await signer.getPublicKey();
@@ -225,8 +239,7 @@ export async function attachSharedProject(
   const { project, created } = await karmRequest<{ project: Project; created: boolean }>(
     "projects/link_shared",
     {
-      coordinate: saved.coordinate,
-      key: saved.viewKey,
+      ...link,
       project: {
         name: board.title,
         goal: board.description || undefined,
@@ -236,7 +249,7 @@ export async function attachSharedProject(
     },
   );
   try {
-    await connectComputer(project.id, board);
+    await connect(project.id);
   } catch (e) {
     if (created) await karmRequest("projects/delete", { id: project.id }).catch(() => {});
     throw e;
@@ -324,11 +337,18 @@ export function compareBoard(
   ]);
 }
 
+/** A project's board in an organization. Loaded late: orgs.ts needs this file. */
+const inOrg = async (org: string, coordinate: string) =>
+  (await import("./orgs")).orgBoards(org)(coordinate.split(":")[2]);
+
 /** The shared board of a project on the computer, to look at. */
 export async function boardOf(project: Pick<Project, "id">): Promise<KanbanBoard> {
-  const { coordinate, key } = await karmRequest<{ coordinate: string; key: string }>("share/info", {
-    projectId: project.id,
-  });
+  const { coordinate, key, org } = await karmRequest<{
+    coordinate: string;
+    key: string;
+    org?: string;
+  }>("share/info", { projectId: project.id });
+  if (org) return (await inOrg(org, coordinate)).open();
   const board = await teamSdk.openTeam(coordinate, key);
   if (!board) throw new Error("The shared project can't be reached right now. Try again.");
   return board;
@@ -465,7 +485,8 @@ export async function changeProjectColumns(
   before: Column[],
 ): Promise<void> {
   const { board } = await openShared(project);
-  await changeColumns(board, wanted, before);
+  const { org, coordinate } = project.shared!;
+  await (org ? (await inOrg(org, coordinate)).changeColumns : changeColumns)(board, wanted, before);
   // It hears by itself too; this is only sooner.
   await karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
 }

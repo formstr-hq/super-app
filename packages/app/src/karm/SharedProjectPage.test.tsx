@@ -2,14 +2,15 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { attach, find } = vi.hoisted(() => ({
+const { attach, find, connect } = vi.hoisted(() => ({
+  connect: vi.fn(),
   attach: vi.fn(async () => "p1"),
   find: vi.fn(async () => ({ coordinate: "32301:pk:b1", viewKey: "nsec" })),
 }));
 vi.mock("./agentStore", () => ({
   karmRequest: vi.fn(),
   useAgentStore: (pick: (s: object) => unknown) =>
-    pick({ status: "ready", agents: [{ id: "a", name: "Agent" }] }),
+    pick({ connect, status: "ready", agents: [{ id: "a", name: "Agent" }] }),
 }));
 vi.mock("./sharing", () => ({
   attachSharedProject: attach,
@@ -58,6 +59,7 @@ describe("viewing a shared board", () => {
     );
     expect(await screen.findByText("Karm")).toBeTruthy();
     await waitFor(() => expect(screen.getByText("board")).toBeTruthy());
+    expect(connect).toHaveBeenCalled();
     expect(attach).not.toHaveBeenCalled();
   });
 });

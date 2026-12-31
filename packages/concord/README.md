@@ -1,7 +1,8 @@
 # @formstr/concord (prototype)
 
 Organizations as [Concord](https://concordprotocol.org) communities, written from the spec at commit `fd5756a`
-(21 Dec 2026). The app uses it (`app/src/karm/orgs.ts`); computers and their agents don't yet.
+(21 Dec 2026). The app uses it (`app/src/karm/orgs.ts`), and so do computers, for agents
+(`home-node/src/orgsHere.ts`).
 
 - `derive.ts` keys and addresses, checked against the spec's test values
 - `stream.ts` wrapping and opening events
@@ -14,6 +15,10 @@ Organizations as [Concord](https://concordprotocol.org) communities, written fro
 keys like everybody else. It counts as somebody's only when both say so, and it leaves or is removed with them. The
 person's word is a rumor of ours in the guestbook (kind 78), and the list of members carries it in a tag of ours
 (`karm-computers`); other Concord apps skip both.
+
+**Agents work for one person, who answers for them.** Karm only lets them change cards assigned to that person, and
+assigns one that's nobody's to them first (`home-node/src/cardWork.ts`). That's Karm's rule, not Concord's: anyone's
+changed app could ignore it, under their own name. It goes for boards shared without an organization too.
 
 **Renewing the keys** can stop anywhere and be done again. Who was sent the new keys is who's a member, so a missing
 list of members never removes anyone. When two admins do it at once, everyone moves to the lower key and whoever lost
@@ -38,6 +43,7 @@ Missing without a refusal:
 - somebody removed who was on the losing side sees nothing new, but isn't told
 - after somebody leaves, an admin's app has to call `shutOutLeavers`; until then they can read. The app
   does it a few seconds after an admin has it open
+- a computer stays a member after its last project here is taken off it, until its person leaves or is removed
 - invite links, dissolving
 - deleted roles and channels aren't treated as final forever, only by their newest edition
 

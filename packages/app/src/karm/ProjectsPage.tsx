@@ -86,7 +86,10 @@ export function ProjectsPage() {
         <ProjectsUnavailable />
       </KarmScreen>
     );
-  return <ProjectsView projects={projects} />;
+  // Those in an organization are shown there, for as long as they're in it.
+  const elsewhere = (p: Project) =>
+    !!p.shared?.org && !p.shared.removed && !!pubkey && p.account?.pubkey === pubkey;
+  return <ProjectsView projects={projects.filter((p) => !elsewhere(p))} />;
 }
 
 /** Projects on this computer, plus the account's shared ones it doesn't have. */

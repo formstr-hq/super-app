@@ -237,6 +237,10 @@ export class Org {
     return org;
   }
 
+  /** Which organization these keys, or an invitation, are for. */
+  static idOf = ({ owner, salt }: Pick<Membership, "owner" | "salt">): string =>
+    bytesToHex(communityId(owner, hexToBytes(salt)));
+
   /** What to keep on this device, secret. */
   membership = (): Membership => ({ ...this.keys });
 

@@ -60,7 +60,7 @@ async function acme() {
   const [key, asha, ben, benPc, cara, caraPc] = await Promise.all(
     Array.from({ length: 6 }, somebody),
   );
-  const byKey = await Org.create("Acme", key.signer, key.net, [relay.url]);
+  const byKey = await Org.create("Acme Ltd", key.signer, key.net, [relay.url]);
   const admin = await byKey.addAdminRole();
   await byKey.invite(asha.pubkey);
   const ashaOrg = await joinLatest(asha);
@@ -207,7 +207,7 @@ describe("an organization", () => {
     await add(o.ashaOrg, o.asha, "Old card");
     expect(await titles(o.benOrg, o.ben)).toEqual(["Old card"]);
     const all = JSON.stringify([...relay.events.values()]);
-    for (const word of ["Acme", "Website", "Admin", "ben-laptop", "Old card"])
+    for (const word of ["Acme Ltd", "Website", "Admin", "ben-laptop", "Old card"])
       expect(all).not.toContain(word);
   });
 

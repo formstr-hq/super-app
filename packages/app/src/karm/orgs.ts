@@ -22,7 +22,7 @@ import {
 } from "@formstr/concord";
 import { boardOf, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
-import { LocalSigner } from "@formstr/kanban-team";
+import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
 import { useEffect } from "react";
 import { create } from "zustand";
@@ -30,9 +30,17 @@ import { create } from "zustand";
 import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { useAuthStore } from "../stores";
 
+import { karmRequest } from "./agentStore";
 import { columnsOn, columnsProblem, COLUMNS, inOrder, withColumnChanges } from "./columns";
 import { message } from "./projectParts";
-import { NotOnProjectError, signer, teamRelays, teamSdk } from "./sharing";
+import {
+  attachProject,
+  coordinateOf,
+  NotOnProjectError,
+  signer,
+  teamRelays,
+  teamSdk,
+} from "./sharing";
 import type { BoardSource } from "./useSharedProject";
 
 export const PERSONAL = "personal";
@@ -516,6 +524,46 @@ export async function leaveOrg(org: Org): Promise<void> {
 
 export const addProjectTo = (org: Org, name: string, goal: string): Promise<Channel> =>
   change(org, () => org.addProject(name, { columns: inOrder([...COLUMNS]), goal }));
+
+/**
+ * Give the connected computer a local project for one in an organization, so
+ * this account's agents can work on it. The computer becomes a member of its
+ * own, as this account's: it's invited here, and gets the keys from that.
+ */
+export async function attachOrgProject(
+  orgId: string,
+  board: KanbanBoard,
+  folder?: string,
+): Promise<string> {
+  const org = get().orgs.find((o) => o.id === orgId);
+  if (!org) throw new NotOnProjectError("You’re not in this organization any more.");
+  const coordinate = coordinateOf(board);
+  return attachProject(
+    board,
+    { coordinate, key: "", org: orgId },
+    async (projectId) => {
+      const computer = await karmRequest<{ pubkey: string; name: string }>("share/computer", {
+        projectId,
+      });
+      const account = await signer.getPublicKey();
+      await change(org, async () => {
+        await org.sync();
+        const known = org
+          .members()
+          .some((m) => m.pubkey === computer.pubkey && m.computerOf === account);
+        if (!known) await org.inviteComputer(computer.pubkey, computer.name);
+      });
+      await karmRequest("share/start", { projectId, coordinate, key: "" });
+      // Its cards count here once we know it's in.
+      void syncOrg(org).catch(() => {});
+    },
+    folder,
+  ).catch((e: unknown) => {
+    if (message(e).includes("key is missing"))
+      throw new Error("Agents need the latest Karm on your computer for this. Update it there.");
+    throw e;
+  });
+}
 
 /** A project's board in an organization, for `useSharedProject`. */
 export const orgBoards =

@@ -9,7 +9,7 @@ import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
-import { orgBoards, useOrgsStore } from "./orgs";
+import { attachOrgProject, orgBoards, useOrgsStore } from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
@@ -24,21 +24,24 @@ export function SharedProjectPage() {
   return <BoardPage id={id} />;
 }
 
-/** The same for a project in an organization. Agents can't work on those yet. */
+/** The same for a project in an organization. */
 export function OrgProjectPage() {
   const { org = "", id = "" } = useParams();
   const boards = useMemo(() => orgBoards(org), [org]);
   const name = useOrgsStore((s) => s.orgs.find((o) => o.id === org)?.name);
-  return <BoardPage id={id} boards={boards} from={name} />;
+  return <BoardPage id={id} boards={boards} org={org} from={name} />;
 }
 
 function BoardPage({
   id,
   boards,
+  org,
   from = "Projects",
 }: {
   id: string;
   boards?: BoardSource;
+  /** The organization it's in, if it's in one. */
+  org?: string;
   /** Where the way back leads. */
   from?: string;
 }) {
@@ -62,12 +65,17 @@ function BoardPage({
   const card = opened?.cards.find((c) => c.id === params.get("card"));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
-  const onComputer = !boards && connected && hasAgents;
+  const connect = useAgentStore((s) => s.connect);
+  // Opened from a link, nothing has connected to the computer yet.
+  useEffect(() => {
+    void connect();
+  }, [connect]);
+  const onComputer = connected && hasAgents;
   const [savedFolder, setSavedFolder] = useState<string | undefined>();
   const coordinate = opened?.board ? `32301:${opened.board.pubkey}:${opened.board.id}` : undefined;
   useEffect(() => {
     setSavedFolder(undefined);
-    if (boards || !connected || !coordinate || !pubkey || locked) return;
+    if (!connected || !coordinate || !pubkey || locked) return;
     let over = false;
     void (async () => {
       try {
@@ -82,10 +90,12 @@ function BoardPage({
     return () => {
       over = true;
     };
-  }, [boards, connected, coordinate, pubkey, locked]);
+  }, [connected, coordinate, pubkey, locked]);
   const localProject = async (folder?: string) => {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
-    return attachSharedProject(opened.board, await findSharedProject(id), folder);
+    return org
+      ? attachOrgProject(org, opened.board, folder)
+      : attachSharedProject(opened.board, await findSharedProject(id), folder);
   };
   const runOnComputer = async (
     what: "give" | "review",
@@ -142,8 +152,12 @@ function BoardPage({
             </Typography>
           )}
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
-            {boards
-              ? "Everyone in the organization sees this board. Agents can’t work on it yet."
+            {org
+              ? `Everyone in the organization sees this board. ${
+                  onComputer
+                    ? "Give a card to your agent and it’s assigned to you."
+                    : "Connect to your computer to have your agents work on your cards."
+                }`
               : "Agents, docs and conversations are on your computer. Connect to it to use them."}
           </Typography>
           <SyncLine
@@ -176,10 +190,18 @@ function BoardPage({
               onMove={(column) => move(card.id, column)}
               onOpenDoc={() => {}}
               onClose={() => setParams({})}
-              board={() => Promise.resolve(opened.board)}
+              // In an organization everyone's agents work only for them.
+              board={org ? undefined : () => Promise.resolve(opened.board)}
               projectFolder={savedFolder}
               me={pubkey ?? undefined}
-              loadPeople={() => Promise.resolve(peopleOn(opened.board).map((p) => p.pubkey))}
+              loadPeople={() =>
+                Promise.resolve(
+                  peopleOn(opened.board)
+                    // An organization's own key is nobody to give a card to.
+                    .filter((p) => !org || p.role !== "owner")
+                    .map((p) => p.pubkey),
+                )
+              }
               onGive={
                 onComputer
                   ? (agent, model, folder) => runOnComputer("give", agent, { model, folder })

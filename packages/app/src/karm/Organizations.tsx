@@ -29,6 +29,7 @@ import { RecoveryKey } from "../components/RecoveryKey";
 import { useAuthStore } from "../stores";
 
 import { AccountName } from "./accounts";
+import { useAgentStore } from "./agentStore";
 import { OrgPeople } from "./OrgPeople";
 import {
   addProjectTo,
@@ -329,6 +330,7 @@ export function OrgProjects({ org }: { org: Org | undefined }) {
   const locked = useAuthStore((s) => s.locked);
   const pubkey = useAuthStore((s) => s.pubkey);
   const navigate = useNavigate();
+  const local = useAgentStore((s) => s.projects);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [people, setPeople] = useState(false);
@@ -360,6 +362,17 @@ export function OrgProjects({ org }: { org: Org | undefined }) {
     );
   }
 
+  // On this computer it has its docs and conversations too.
+  const pageOf = (id: string) => {
+    const here = local?.find(
+      (p) =>
+        p.shared?.org === org.id &&
+        !p.shared.removed &&
+        p.account?.pubkey === account &&
+        p.shared.coordinate.endsWith(`:${id}`),
+    );
+    return here ? `/projects/${here.id}` : `/projects/org/${org.id}/${id}`;
+  };
   const projects = org.projects().sort((a, b) => a.name.localeCompare(b.name));
   const shown = projects.filter((p) => matches(query.trim(), p.name, goalOf(p)));
   const manages = mayManage(org);
@@ -418,7 +431,7 @@ export function OrgProjects({ org }: { org: Org | undefined }) {
           {shown.map((p) => (
             <ButtonBase
               key={p.id}
-              onClick={() => navigate(`/projects/org/${org.id}/${p.id}`)}
+              onClick={() => navigate(pageOf(p.id))}
               sx={{
                 display: "flex",
                 width: "100%",

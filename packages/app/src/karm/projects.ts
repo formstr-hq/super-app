@@ -31,6 +31,8 @@ export interface Project {
   /** Shared with other people, and how keeping it in step is going. */
   shared?: {
     coordinate: string;
+    /** The organization it's in, if it's in one. */
+    org?: string;
     waiting: boolean;
     /** While a lot is being sent. */
     progress?: { done: number; total: number };

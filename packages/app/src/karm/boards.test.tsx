@@ -206,6 +206,36 @@ describe("who wrote what", () => {
     expect(screen.getByText(/^Review by/).textContent).toBe("Review by an agent, asked for by Bob");
   });
 
+  it("offers your agents only for cards that are yours, or nobody's", () => {
+    const [me, bob] = ["a".repeat(64), "b".repeat(64)];
+    const offered = (assignees?: string[]) => {
+      const { unmount } = render(
+        <MemoryRouter>
+          <ProjectCardDialog
+            project={{ id: "p" }}
+            card={card("one", "todo", { assignees })}
+            me={me}
+            loadPeople={async () => [me, bob]}
+            onMove={vi.fn()}
+            onOpenDoc={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </MemoryRouter>,
+      );
+      const give = !!screen.queryByRole("button", { name: "Give to an agent" });
+      // Without the button it says why.
+      expect(!!screen.queryByText(/work on cards assigned to you/)).toBe(!give);
+      unmount();
+      return give;
+    };
+    expect([offered(), offered([me]), offered([me, bob]), offered([bob])]).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+
   it("names each account, and who agents work for", () => {
     const [alice, bob] = ["a", "b"].map((c) => ({
       pubkey: c.repeat(64),

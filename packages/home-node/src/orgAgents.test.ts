@@ -1,0 +1,290 @@
+/**
+ * Agents on an organization's projects: two people, each with an app (their own
+ * key) and a computer (a home node with its own), over a real relay connection.
+ */
+import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Org, type Relays } from "@formstr/concord";
+import { removeFromOrg } from "@formstr/concord/board";
+import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
+import { SimplePool, type Filter } from "nostr-tools";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { BoardStore } from "./boards.js";
+import { CardWork } from "./cardWork.js";
+import { ProjectStore } from "./projects.js";
+import { TeamBoards } from "./teamBoards.js";
+import { testRelay } from "./testRelay.js";
+
+let relay: Awaited<ReturnType<typeof testRelay>>;
+const open: { stop(): void }[] = [];
+beforeEach(async () => void (relay = await testRelay()));
+afterEach(async () => {
+  for (const it of open.splice(0)) it.stop();
+  await relay.stop();
+});
+
+const until = async (what: () => unknown) => {
+  const end = Date.now() + 10_000;
+  while (!(await what())) {
+    if (Date.now() > end) throw new Error(`never happened: ${what}`);
+    await new Promise((r) => setTimeout(r, 40));
+  }
+};
+
+async function person(name: string) {
+  const signer = new LocalSigner();
+  const pubkey = await signer.getPublicKey();
+  const pool = new SimplePool();
+  const net: Relays = {
+    query: (f: Filter) => pool.querySync([relay.url], f),
+    publish: async (e) => void (await Promise.all(pool.publish([relay.url], e))),
+  };
+  const sdk = new KanbanSDK({ signer, relays: [relay.url] });
+  open.push({ stop: () => (sdk.dispose(), pool.close([relay.url])) });
+
+  const dir = mkdtempSync(join(tmpdir(), "karm-org-agents-"));
+  const projects = new ProjectStore(join(dir, "projects.json"), () => [pubkey]);
+  const boards = new BoardStore(join(dir, "boards"));
+  const start = () => {
+    const team = new TeamBoards({
+      dir: join(dir, "shared"),
+      projects,
+      boards,
+      relays: [relay.url],
+      changed: () => {},
+    });
+    open.push(team);
+    return team;
+  };
+  const me = {
+    name,
+    signer,
+    pubkey,
+    net,
+    sdk,
+    dir,
+    projects,
+    boards,
+    id: "",
+    team: start(),
+    start,
+  };
+  /** What its agents were started for. */
+  const started: string[] = [];
+  const busy = new Set<string>();
+  const cards = new CardWork(
+    projects,
+    boards,
+    {
+      start: async (_agent, _cwd, projectId) => {
+        const sessionId = `s${started.push(projectId)}`;
+        busy.add(sessionId);
+        return { sessionId, agent: "claude" };
+      },
+      stop: () => {},
+      open: async () => {},
+      say: () => {},
+      busy: (s) => busy.has(s),
+      isMember: (p, who) => me.team.isMember(p, who),
+      agentName: () => "Claude",
+      upToDate: (p, card) => me.team.upToDate(p, card),
+      boardChanged: () => {},
+      projectsChanged: () => {},
+    },
+    60_000,
+    400,
+  );
+  const give = (title: string): Promise<unknown> => {
+    const { id } = boards.get(me.id).cards.find((c) => c.title === title)!;
+    return cards.request("_karm/board/give", { projectId: me.id, cardId: id });
+  };
+  return Object.assign(me, { work: cards, started, busy, give });
+}
+type Person = Awaited<ReturnType<typeof person>>;
+
+const card = (p: Person, title: string) => p.boards.get(p.id).cards.find((c) => c.title === title);
+const ask = (p: Person, what: string, params = {}) =>
+  p.team.request(`_karm/share/${what}`, { projectId: p.id, ...params }) as Promise<any>;
+const join_ = async (p: Person) => {
+  const [invitation] = await Org.invitations(p.signer, p.net);
+  return Org.join(invitation, p.signer, p.net);
+};
+
+/** What the app does to let the person's agents work on a project. */
+async function bring(p: Person, org: Org) {
+  await org.sync();
+  const [project] = org.projects();
+  const coordinate = `32301:${org.membership().owner}:${project.id}`;
+  const linked = p.projects.linkShared(
+    { name: project.name, account: { pubkey: p.pubkey, name: p.name } },
+    { coordinate, key: "", org: org.id },
+  );
+  p.id = linked.project.id;
+  const { pubkey, name } = await ask(p, "computer");
+  await org.inviteComputer(pubkey, name);
+  await ask(p, "start", { coordinate, key: "" });
+  return pubkey as string;
+}
+
+async function acme() {
+  const [key, asha, ben] = [await person("Key"), await person("Asha"), await person("Ben")];
+  const byKey = await Org.create("Acme", key.signer, key.net, [relay.url]);
+  const admin = await byKey.addAdminRole();
+  await byKey.invite(asha.pubkey);
+  const ashaOrg = await join_(asha);
+  await byKey.giveRoles(asha.pubkey, [admin]);
+  await ashaOrg.sync();
+  const columns = ["todo", "doing", "review", "done"].map((id, order) => ({ id, name: id, order }));
+  await ashaOrg.addProject("Website", { columns });
+  await ashaOrg.invite(ben.pubkey);
+  const benOrg = await join_(ben);
+  await bring(asha, ashaOrg);
+  await bring(ben, benOrg);
+  return { asha, ben, ashaOrg, benOrg };
+}
+/** A card both computers know. */
+async function both(asha: Person, ben: Person, title: string, assignee?: Person) {
+  const { id } = asha.boards.add(asha.id, { title });
+  if (assignee) asha.boards.setAssigned(asha.id, id, assignee.pubkey, true);
+  await until(
+    () => card(ben, title) && (!assignee || card(ben, title)!.assignees?.includes(assignee.pubkey)),
+  );
+  return id;
+}
+
+describe("agents on an organization's project", () => {
+  it("work on the same board as everyone, and it goes on after a restart", async () => {
+    const { asha, ben } = await acme();
+    const id = await both(asha, ben, "Plan", ben);
+    expect(ben.team.status(ben.id)).toMatchObject({ org: expect.any(String) });
+    // Not the organization's own key: it's nobody to give a card to.
+    expect((await ask(ben, "info")).people).toEqual([asha.pubkey, ben.pubkey]);
+    await ben.give("Plan");
+    await until(() => card(asha, "Plan")?.column === "doing");
+    expect(card(asha, "Plan")).toMatchObject({ runFor: { pubkey: ben.pubkey, name: "Ben" } });
+
+    ben.team.stop();
+    ben.team = ben.start();
+    asha.boards.comment(asha.id, id, "person", "Asha", "Any news?");
+    await until(() => card(ben, "Plan")!.comments.some((c) => c.text === "Any news?"));
+  }, 30_000);
+
+  it("take a card nobody has, so everyone sees whose it is", async () => {
+    const { asha, ben } = await acme();
+    const id = await both(asha, ben, "Plan");
+    const agent = ben.work.agentBoard(ben.id, "claude");
+    expect(() => agent.move(id, "doing")).toThrow("isn't assigned to anyone yet");
+    expect(() => agent.comment(id, "Hi")).toThrow("take_card");
+    await agent.take(id);
+    agent.move(id, "doing");
+    await until(() => card(asha, "Plan")?.column === "doing");
+    expect(card(asha, "Plan")!.assignees).toEqual([ben.pubkey]);
+  }, 30_000);
+
+  it("leave somebody else's card alone, and can still read it", async () => {
+    const { asha, ben } = await acme();
+    const id = await both(asha, ben, "Budget", asha);
+    await expect(ben.give("Budget")).rejects.toThrow("Ben has to be assigned");
+    expect(ben.started).toEqual([]);
+    const agent = ben.work.agentBoard(ben.id, "claude");
+    expect(agent.card(id).title).toBe("Budget");
+    for (const change of [
+      () => agent.update(id, { title: "Mine" }),
+      () => agent.move(id, "review"),
+      () => agent.comment(id, "Hi"),
+      () => agent.link(id, "https://formstr.app", ""),
+    ])
+      expect(change).toThrow("has to be assigned to it too");
+    await expect(agent.take(id)).rejects.toThrow("has to be assigned");
+    // Somebody with both their names on it: either's agent may.
+    ben.boards.setAssigned(ben.id, id, ben.pubkey, true);
+    agent.move(id, "doing");
+    expect(card(ben, "Budget")!.column).toBe("doing");
+  }, 30_000);
+
+  it("never both start when two people give the same card at once", async () => {
+    const { asha, ben } = await acme();
+    for (const n of [1, 2, 3]) {
+      const title = `Race ${n}`;
+      await both(asha, ben, title);
+      const before = asha.started.length + ben.started.length;
+      const results = await Promise.allSettled([asha.give(title), ben.give(title)]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(asha.started.length + ben.started.length).toBe(before + 1);
+      const winner = results[0].status === "fulfilled" ? asha : ben;
+      await until(() =>
+        [asha, ben].every((p) => card(p, title)!.assignees?.join() === winner.pubkey),
+      );
+    }
+  }, 60_000);
+
+  it("may review somebody else's work, without moving it", async () => {
+    const { asha, ben } = await acme();
+    const id = await both(asha, ben, "Budget", asha);
+    asha.boards.move(asha.id, id, "doing");
+    await until(() => card(ben, "Budget")!.column === "doing");
+    await ben.work.request("_karm/board/review", { projectId: ben.id, cardId: id });
+    ben.work.agentBoard(ben.id, "claude", "s1").comment(id, "Wrong total");
+    expect(card(ben, "Budget")).toMatchObject({ column: "doing", assignees: [asha.pubkey] });
+    await until(() => card(asha, "Budget")!.comments.some((c) => c.text === "Wrong total"));
+  }, 30_000);
+
+  it("don't start on a card nobody has while the relay can't be reached", async () => {
+    const { asha, ben } = await acme();
+    await both(asha, ben, "Plan");
+    await both(asha, ben, "Mine", ben);
+    await relay.stop();
+    await expect(ben.give("Plan")).rejects.toThrow();
+    expect(card(ben, "Plan")!.assignees).toBeUndefined();
+    // Theirs already, so there's nothing to ask.
+    await ben.give("Mine");
+    expect(ben.started).toHaveLength(1);
+  }, 60_000);
+
+  it("stop for somebody who's removed, and can come back with them under a new key", async () => {
+    const { asha, ben, ashaOrg, benOrg } = await acme();
+    await both(asha, ben, "Plan");
+    const { pubkey: first } = await ask(ben, "computer");
+    await removeFromOrg(ashaOrg, asha.sdk, [ben.pubkey]);
+    await until(() => ben.team.status(ben.id)!.removed);
+    asha.boards.add(asha.id, { title: "After Ben" });
+    // The rest goes on by itself, under the new keys.
+    await until(async () => !(await ask(asha, "refresh")).waiting);
+    expect(asha.team.status(asha.id)!.problem).toBeUndefined();
+    await ask(ben, "refresh");
+    expect(card(ben, "After Ben")).toBeUndefined();
+    expect(card(ben, "Plan")).toBeDefined();
+
+    await ashaOrg.letBackIn([ben.pubkey]);
+    await ashaOrg.invite(ben.pubkey);
+    await expect(benOrg.sync()).rejects.toThrow();
+    const second = await bring(ben, await join_(ben));
+    expect(second).not.toBe(first);
+    await until(() => card(ben, "After Ben"));
+    expect(ben.team.status(ben.id)!.removed).toBeUndefined();
+  }, 60_000);
+
+  it("only come in when their own person invited the computer", async () => {
+    const { asha, ben, ashaOrg } = await acme();
+    const cara = await person("Cara");
+    const [project] = ashaOrg.projects();
+    const coordinate = `32301:${ashaOrg.membership().owner}:${project.id}`;
+    cara.id = cara.projects.linkShared(
+      { name: "Website", account: { pubkey: cara.pubkey } },
+      { coordinate, key: "", org: ashaOrg.id },
+    ).project.id;
+    const { pubkey } = await ask(cara, "computer");
+    await ashaOrg.invite(pubkey);
+    await expect(ask(cara, "start", { coordinate, key: "" })).rejects.toThrow("hasn't been added");
+    // Keys are kept where only this user can read them, and the person's isn't there.
+    const dir = join(ben.dir, "shared", "organizations");
+    const [file] = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
+    const theirs = Buffer.from(ben.signer.getSecretKey()).toString("hex");
+    expect(readFileSync(join(dir, file), "utf8")).not.toContain(theirs);
+    expect(asha.team.status(asha.id)!.problem).toBeUndefined();
+  }, 30_000);
+});

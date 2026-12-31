@@ -43,11 +43,24 @@ vi.mock("./sharing", async () => {
     wake: () => {},
   };
   const teamSdk = new KanbanSDK({ signer, relays: ["wss://r"], runtime: teamRelays as never });
-  return { signer, teamRelays, teamSdk, NotOnProjectError: class extends Error {} };
+  return {
+    signer,
+    teamRelays,
+    teamSdk,
+    NotOnProjectError: class extends Error {},
+    coordinateOf: (b: { pubkey: string; id: string }) => `32301:${b.pubkey}:${b.id}`,
+    attachProject: async (_: unknown, _link: unknown, connect: (id: string) => Promise<void>) => {
+      await connect("local");
+      return "local";
+    },
+  };
 });
+vi.mock("./agentStore", () => ({ karmRequest: vi.fn(), useAgentStore: vi.fn() }));
 
+import { karmRequest } from "./agentStore";
 import {
   addProjectTo,
+  attachOrgProject,
   chooseOrg,
   createOrg,
   declineOrg,
@@ -178,6 +191,40 @@ describe("organizations in the app", () => {
     const his = await orgBoards(state().orgs[0].id)(id).open();
     expect(his.columns.map((c) => c.name)).toEqual(["Ideas", "To do", "Doing", "Review", "Done"]);
     expect((await teamSdk.fetchCards(his)).map((c) => c.title)).toEqual(["Card"]);
+  });
+
+  it("brings somebody's computer in for their agents, once, and it leaves with them", async () => {
+    const computer = person();
+    const asked: string[] = [];
+    vi.mocked(karmRequest).mockImplementation(async (what: string) => {
+      asked.push(what);
+      return { pubkey: computer.pubkey, name: "laptop" };
+    });
+    const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    const org = state().orgs[0];
+    // Not an admin: anybody can bring their own.
+    const attach = async () => attachOrgProject(org.id, await orgBoards(org.id)(id).open());
+    expect(await attach()).toBe("local");
+    expect(asked).toEqual(["share/computer", "share/start"]);
+
+    // The computer comes in by itself, with the invitation.
+    await as(computer);
+    await joinOrg(state().invitations[0]);
+    await as(ben);
+    const member = state()
+      .orgs[0].members()
+      .find((m) => m.pubkey === computer.pubkey);
+    expect(member).toMatchObject({ computerOf: ben.pubkey, computerName: "laptop" });
+    const before = world.events.length;
+    await attach();
+    expect(world.events.filter((e) => e.kind === 1059)).toHaveLength(
+      world.events.slice(0, before).filter((e) => e.kind === 1059).length,
+    );
+
+    await removeMember(await as(asha), ben.pubkey);
+    await as(computer);
+    expect(state().orgs).toEqual([]);
   });
 
   it("keeps showing organizations when no relay can be reached", async () => {
