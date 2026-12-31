@@ -239,7 +239,7 @@ jobs:
             version=$(jq -r --arg run "${{ github.run_number }}" '.version | sub("[0-9]+$"; $run)' packages/app/src-tauri/tauri.conf.json)
             IFS=. read -r major minor patch <<< "$version"
           fi
-          version_code=$((major * 10000 + minor * 100 + patch))
+          version_code=$((major * 1000000 + minor * 10000 + patch))
           echo "KARM_VERSION=$version" >> "$GITHUB_ENV"
           echo "KARM_VERSION_CODE=$version_code" >> "$GITHUB_ENV"
 
@@ -335,8 +335,17 @@ jobs:
           build the updater artifacts. The desktop app includes the home node, which starts
           with the app.
           NOTES
-          gh release create "$tag" "${files[@]}" \
-            --target "${{ github.sha }}" \
-            --title "Karm ${version}" \
-            --notes-file notes.md \
-            --prerelease
+          if gh release view "$tag" >/dev/null 2>&1; then
+            prerelease=$(gh release view "$tag" --json isPrerelease -q .isPrerelease)
+            if [ "$prerelease" != "true" ]; then
+              echo "::error::release $tag already exists and is stable; refusing to overwrite it"
+              exit 1
+            fi
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" \
+              --target "${{ github.sha }}" \
+              --title "Karm ${version}" \
+              --notes-file notes.md \
+              --prerelease
+          fi
