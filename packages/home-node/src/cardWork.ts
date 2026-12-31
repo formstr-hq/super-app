@@ -907,7 +907,7 @@ function cardBriefing(p: Project, card: Card, me?: Account, notTheirs?: string):
     card,
     me,
     (notTheirs
-      ? `${notTheirs} Don't move it. If you have the karm board tools: when you finish or need an ` +
+      ? `${notTheirs} Don't move it, and leave its title and description as they are. If you have the karm board tools: when you finish or need an ` +
         "answer, comment on the card in a line or two. If you"
       : "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
         "comment on the card in a line or two and move it to review. If you") +

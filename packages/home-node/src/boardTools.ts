@@ -126,7 +126,9 @@ const TOOLS: Tool[] = [
   },
   {
     name: "update_card",
-    description: "Change a card's title or description.",
+    description:
+      "Change a card's title or description. If it's assigned to someone else, leave those as they are " +
+      "and comment instead, unless the person you work for asks you to change them.",
     properties: { card_id: CARD_ID, title: str("New title"), description: str("New description") },
     required: ["card_id"],
     run: (b, a) =>
@@ -177,7 +179,7 @@ const BOARD_INSTRUCTIONS =
   "The board of the Karm project this conversation is about. Use it when work belongs to a card: " +
   "move the card to doing when you start, comment briefly on what happened, and move it to review " +
   "when you're finished. If other people share the board, only move cards assigned to the person you " +
-  "work for. You may work on someone else's when asked, but leave it in its column. When you're asked to " +
+  "work for. You may work on someone else's when asked, but leave it in its column, and comment on it rather than changing its title or description. When you're asked to " +
   "pick something up, choose one that isn't assigned and take_card it first. Don't add cards the person didn't ask for. In a git repository, put notes and " +
   "research in the project's .karm/ folder, which git ignores, unless they're meant to be committed.";
 /** Agents read the tools once, when they start; the person can add the conversation to a project later. */

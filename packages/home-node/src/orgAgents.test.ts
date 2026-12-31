@@ -191,7 +191,9 @@ describe("agents on an organization's project", () => {
     const id = await both(asha, ben, "Budget", asha);
     await ben.give("Budget");
     expect(card(ben, "Budget")).toMatchObject({ column: "todo", assignees: [asha.pubkey] });
-    expect(ben.said.at(-1)).toMatch(/assigned to .*Asha.*Don't move it/);
+    expect(ben.said.at(-1)).toMatch(
+      /assigned to .*Asha.*Don't move it, and leave its title and description/,
+    );
     const agent = ben.work.agentBoard(ben.id, "claude", "s1");
     expect(() => agent.move(id, "review")).toThrow("only they move it");
     await expect(agent.take(id)).rejects.toThrow("only they move it");
