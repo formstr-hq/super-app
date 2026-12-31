@@ -232,6 +232,175 @@ describe("AgentHub", () => {
     expect(agent.received.some((m) => m.id === 8)).toBe(false);
   });
 
+  it("shows an opencode question form to every viewer; the first answer counts", async () => {
+    const { agent, hub, phone, laptop, p, l } = await setup();
+    await open(agent, p, 1);
+    await open(agent, l, 1);
+    agent.say({
+      jsonrpc: "2.0",
+      id: 42,
+      method: "elicitation/create",
+      params: {
+        sessionId: "s1",
+        toolCallId: "q1",
+        mode: "form",
+        message: "Questions",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            q0: {
+              type: "string",
+              title: "Colour",
+              description: "Pick a colour",
+              oneOf: [
+                { const: "red", title: "Red" },
+                { const: "blue", title: "Blue" },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const ask = (d: ReturnType<typeof device>) =>
+      d.inbox.find((m) => m.method === "elicitation/create")!;
+    expect(ask(phone)).toBeTruthy();
+    expect(ask(laptop)).toBeTruthy();
+    const formId = ask(phone).params._meta.karm.formId;
+    expect(formId).toBe(ask(laptop).params._meta.karm.formId);
+    expect(ask(phone).params.requestedSchema.properties.q0.description).toBe("Pick a colour");
+    const waiting = hub.notifications.list().find((n) => n.kind === "question");
+    expect(waiting).toMatchObject({
+      title: "Claude has a question",
+      body: "Pick a colour",
+      sessionId: "s1",
+    });
+
+    const answer = { action: "accept", content: { q0: "blue" } };
+    p.receive({ jsonrpc: "2.0", id: ask(phone).id, result: answer });
+    l.receive({
+      jsonrpc: "2.0",
+      id: ask(laptop).id,
+      result: { action: "accept", content: { q0: "red" } },
+    });
+    // The agent hears exactly one answer, with its own id.
+    const answers = agent.received.filter((m) => m.id === 42);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].result).toEqual(answer);
+    expect(laptop.inbox.find((m) => m.method === "_karm/form_resolved")?.params).toMatchObject({
+      sessionId: "s1",
+      formId,
+      toolCallId: "q1",
+      result: answer,
+      by: "Phone",
+    });
+    expect(
+      phone.inbox.find((m) => m.method === "_karm/notification_cleared")?.params,
+    ).toMatchObject({
+      notificationId: waiting?.id,
+    });
+    expect(hub.notifications.list().some((n) => n.kind === "question")).toBe(false);
+  });
+
+  it("keeps a form question for whoever opens the conversation next", async () => {
+    const { agent, laptop, l } = await setup();
+    agent.say({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "elicitation/create",
+      params: {
+        sessionId: "s1",
+        mode: "form",
+        message: "Questions",
+        requestedSchema: {
+          type: "object",
+          properties: { q0: { type: "string", description: "Which one?" } },
+        },
+      },
+    });
+    expect(laptop.inbox.some((m) => m.method === "elicitation/create")).toBe(false);
+    await open(agent, l, 1);
+    expect(laptop.inbox.some((m) => m.method === "elicitation/create")).toBe(true);
+  });
+
+  it("shows a pending form again when a device switches away and comes back", async () => {
+    const { agent, phone, p } = await setup();
+    await open(agent, p, 1, "s1");
+    agent.say({
+      jsonrpc: "2.0",
+      id: 50,
+      method: "elicitation/create",
+      params: {
+        sessionId: "s1",
+        mode: "form",
+        message: "Questions",
+        requestedSchema: {
+          type: "object",
+          properties: { q0: { type: "string", description: "Which one?" } },
+        },
+      },
+    });
+    const first = phone.inbox.find((m) => m.method === "elicitation/create")!;
+    expect(first).toBeTruthy();
+
+    // Look at another conversation and come back.
+    await open(agent, p, 2, "s2");
+    await open(agent, p, 3, "s1");
+    const asks = phone.inbox.filter((m) => m.method === "elicitation/create");
+    expect(asks).toHaveLength(2);
+    const latest = asks[1];
+    p.receive({
+      jsonrpc: "2.0",
+      id: latest.id,
+      result: { action: "accept", content: { q0: "yes" } },
+    });
+    const answers = agent.received.filter((m) => m.id === 50);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].result).toEqual({ action: "accept", content: { q0: "yes" } });
+  });
+
+  it("does not cancel a form when an older device can't show it", async () => {
+    const { agent, hub, phone, laptop, p, l } = await setup();
+    await open(agent, p, 1);
+    await open(agent, l, 1);
+    agent.say({
+      jsonrpc: "2.0",
+      id: 60,
+      method: "elicitation/create",
+      params: {
+        sessionId: "s1",
+        mode: "form",
+        message: "Questions",
+        requestedSchema: {
+          type: "object",
+          properties: { q0: { type: "string", description: "Which one?" } },
+        },
+      },
+    });
+    const ask = (d: ReturnType<typeof device>) =>
+      d.inbox.find((m) => m.method === "elicitation/create")!;
+    // An app from before this feature answers with method-not-found.
+    p.receive({
+      jsonrpc: "2.0",
+      id: ask(phone).id,
+      error: { code: -32601, message: "no method elicitation/create" },
+    });
+    expect(agent.received.some((m) => m.id === 60)).toBe(false);
+    expect(laptop.inbox.some((m) => m.method === "_karm/form_resolved")).toBe(false);
+    expect(hub.live().find((s) => s.sessionId === "s1")?.waiting).toBe(true);
+
+    l.receive({
+      jsonrpc: "2.0",
+      id: ask(laptop).id,
+      result: { action: "accept", content: { q0: "from laptop" } },
+    });
+    const answers = agent.received.filter((m) => m.id === 60);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].result).toEqual({
+      action: "accept",
+      content: { q0: "from laptop" },
+    });
+  });
+
   it("marks live conversations in session/list and announces changes", async () => {
     const { agent, laptop, p, l } = await setup();
     await open(agent, p, 1);

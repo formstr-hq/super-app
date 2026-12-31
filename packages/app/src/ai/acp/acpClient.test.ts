@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AcpClient } from "./acpClient";
+import { AcpClient, formRequestOf } from "./acpClient";
 import { JsonRpcPeer, type RpcParams } from "./jsonrpc";
 
 /** Two linked in-memory duplexes (a.writable -> b.readable and vice versa). */
@@ -105,6 +105,155 @@ describe("AcpClient", () => {
     await client.connect();
     await client.prompt("do it");
     expect(updates).toEqual(["failed"]);
+    await client.close();
+  });
+
+  it("advertises form elicitation and sends the chosen answers back", async () => {
+    const { a, b } = duplexPair();
+    let initialize: RpcParams | undefined;
+    let received: unknown;
+    const peer = new JsonRpcPeer(b, {
+      requests: {
+        initialize: (params) => {
+          initialize = params;
+          return { protocolVersion: 1, agentCapabilities: {} };
+        },
+        "session/new": () => ({ sessionId: "sess_1" }),
+        "session/prompt": async (params) => {
+          received = await peer.request("elicitation/create", {
+            sessionId: params.sessionId,
+            toolCallId: "q.call",
+            mode: "form",
+            message: "Questions",
+            requestedSchema: {
+              type: "object",
+              properties: {
+                q0: {
+                  type: "string",
+                  title: "Colour",
+                  description: "Pick a colour",
+                  oneOf: [
+                    { const: "red", title: "Red", description: "Warm" },
+                    { const: "blue", title: "Blue", description: "Cool" },
+                  ],
+                },
+                q0_custom: { type: "string", title: "Colour (other)" },
+                q1: {
+                  type: "array",
+                  title: "Extras",
+                  description: "Pick extras",
+                  items: {
+                    anyOf: [
+                      { const: "a", title: "A" },
+                      { const: "b", title: "B" },
+                    ],
+                  },
+                },
+              },
+            },
+          });
+          return { stopReason: "end_turn" };
+        },
+      },
+    });
+
+    let asked: unknown;
+    const client = new AcpClient(a, {
+      onFormRequest: async (req) => {
+        asked = req;
+        return { q0: "blue", q0_custom: "green", q1: ["a", "b"] };
+      },
+    });
+    await client.connect();
+    await client.prompt("ask me");
+
+    expect((initialize?.clientCapabilities as { elicitation?: unknown })?.elicitation).toEqual({
+      form: {},
+    });
+    expect(asked).toMatchObject({
+      sessionId: "sess_1",
+      toolCallId: "q.call",
+      message: "Questions",
+    });
+    const req = asked as {
+      fields: Array<{
+        key: string;
+        kind: string;
+        multiple?: boolean;
+        allowOther?: boolean;
+        options?: unknown[];
+      }>;
+    };
+    expect(req.fields).toHaveLength(2);
+    expect(req.fields[0]).toMatchObject({
+      key: "q0",
+      kind: "choice",
+      multiple: false,
+      allowOther: true,
+      otherKey: "q0_custom",
+    });
+    expect(req.fields[0].options).toHaveLength(2);
+    expect(req.fields[1]).toMatchObject({
+      key: "q1",
+      kind: "choice",
+      multiple: true,
+    });
+    expect(received).toEqual({
+      action: "accept",
+      content: { q0: "blue", q0_custom: "green", q1: ["a", "b"] },
+    });
+    await client.close();
+  });
+
+  it("keeps required flags and maps numeric form fields", () => {
+    const req = formRequestOf({
+      requestedSchema: {
+        type: "object",
+        required: ["count"],
+        properties: {
+          count: { type: "integer", title: "Count" },
+          ratio: { type: "number", title: "Ratio" },
+          note: { type: "string", title: "Note" },
+        },
+      },
+    });
+    expect(req.fields[0]).toMatchObject({
+      key: "count",
+      kind: "number",
+      integer: true,
+      required: true,
+    });
+    expect(req.fields[1]).toMatchObject({ key: "ratio", kind: "number" });
+    expect(req.fields[1].integer).toBeUndefined();
+    expect(req.fields[2]).toMatchObject({ key: "note", kind: "text" });
+    expect(req.fields[2].required).toBeUndefined();
+  });
+
+  it("cancels a form question when the UI dismisses it", async () => {
+    const { a, b } = duplexPair();
+    let received: unknown;
+    const peer = new JsonRpcPeer(b, {
+      requests: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {} }),
+        "session/new": () => ({ sessionId: "s1" }),
+        "session/prompt": async () => {
+          received = await peer.request("elicitation/create", {
+            sessionId: "s1",
+            mode: "form",
+            message: "Questions",
+            requestedSchema: {
+              type: "object",
+              properties: { q0: { type: "string", oneOf: [{ const: "yes", title: "Yes" }] } },
+            },
+          });
+          return { stopReason: "end_turn" };
+        },
+      },
+    });
+    const client = new AcpClient(a, { onFormRequest: async () => null });
+    await client.connect();
+    await client.prompt("ask");
+    expect(received).toEqual({ action: "cancel" });
     await client.close();
   });
 

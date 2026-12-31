@@ -165,6 +165,8 @@ interface Permission {
   agentId: RpcId;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   params: any;
+  /** An ACP `elicitation/create` form question, rather than a tool approval. */
+  form?: boolean;
   /** The notification about this question, so it can be taken down again. */
   notificationId?: string;
   /** Hub-side request id used with each device it was shown to. */
@@ -258,7 +260,8 @@ const ZONE = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const INITIALIZE = {
   protocolVersion: 1,
   // No fs/terminal: agents use their own tools on this computer.
-  clientCapabilities: {},
+  // Form elicitation lets opencode show its question tool's choices.
+  clientCapabilities: { elicitation: { form: {} } },
   clientInfo: { name: "karm-home-node", version: "0.1.0" },
 };
 
@@ -1064,18 +1067,32 @@ export class AgentHub {
       this.running.get(p.agent)?.link.send({
         jsonrpc: "2.0",
         id: p.agentId,
-        result: { outcome: { outcome: "cancelled" } },
+        result: p.form ? { action: "cancel" } : { outcome: { outcome: "cancelled" } },
       });
-    for (const [client, requestId] of p.sentTo)
-      client.device.send({
-        jsonrpc: "2.0",
-        method: "_karm/permission_resolved",
-        params: {
-          sessionId: p.sessionId,
-          requestId,
-          toolCallId: p.params?.toolCall?.toolCallId,
-        },
-      });
+    for (const [client, requestId] of p.sentTo) {
+      if (p.form)
+        client.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/form_resolved",
+          params: {
+            sessionId: p.sessionId,
+            formId: p.key,
+            toolCallId: p.params?.toolCallId,
+            result: { action: "cancel" },
+            by: "Karm",
+          },
+        });
+      else
+        client.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/permission_resolved",
+          params: {
+            sessionId: p.sessionId,
+            requestId,
+            toolCallId: p.params?.toolCall?.toolCallId,
+          },
+        });
+    }
     this.clearNotification(p.notificationId);
     if (p.notificationId) this.notifications.remove(p.notificationId);
     this.announce();
@@ -1581,12 +1598,25 @@ export class AgentHub {
       // A device that has moved to another conversation (or Start fresh)
       // doesn't get to cancel this one's question for everyone else.
       if (client.session !== p.sessionId) return;
+      // An older app doesn't know elicitation/create and answers with an error.
+      // That device just can't show the form; keep waiting for the others.
+      if (p.form && msg.error) {
+        p.sentTo.delete(client);
+        return;
+      }
       this.permissions.delete(p.key);
       this.clearNotification(p.notificationId);
       if (p.notificationId) this.notifications.remove(p.notificationId);
       if (![...this.permissions.values()].some((x) => x.sessionId === p.sessionId))
         this.notifications.removePermissions(p.sessionId);
+      const formAnswer = p.form ? formResult(msg.result, msg.error) : null;
       if (p.own) p.own({ option: msg.result?.outcome?.optionId ?? null, peer: peerOf(client) });
+      else if (p.form)
+        this.running.get(p.agent)?.link.send({
+          jsonrpc: "2.0",
+          id: p.agentId,
+          result: formAnswer,
+        });
       else
         this.running
           .get(p.agent)
@@ -1594,6 +1624,20 @@ export class AgentHub {
       const optionId = msg.result?.outcome?.optionId ?? null;
       for (const [other, otherId] of p.sentTo) {
         if (other === client || !this.clients.has(other.device.id)) continue;
+        if (p.form) {
+          other.device.send({
+            jsonrpc: "2.0",
+            method: "_karm/form_resolved",
+            params: {
+              sessionId: p.sessionId,
+              formId: p.key,
+              toolCallId: p.params?.toolCallId,
+              result: formAnswer,
+              by: client.device.name,
+            },
+          });
+          continue;
+        }
         other.device.send({
           jsonrpc: "2.0",
           method: "_karm/permission_resolved",
@@ -1619,6 +1663,7 @@ export class AgentHub {
 
     if (msg.method && msg.id !== undefined && msg.id !== null) {
       if (msg.method === "session/request_permission") return this.askPermission(agentId, msg);
+      if (msg.method === "elicitation/create") return this.askForm(agentId, msg);
       // We don't offer files or terminals to agents; they use their own tools.
       this.running.get(agentId)?.link.send({
         jsonrpc: "2.0",
@@ -1816,16 +1861,42 @@ export class AgentHub {
     this.show(perm, what ? `Wants to run: ${what}` : "Open Karm to answer its question.");
   }
 
+  /** An ACP `elicitation/create` form, e.g. opencode's question tool with choices. */
+  private askForm(agentId: string, msg: RpcMessage): void {
+    const params = msg.params ?? {};
+    const sessionId = String(params.sessionId ?? "");
+    const decline = () =>
+      this.running.get(agentId)?.link.send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { action: "decline" },
+      });
+    if (!sessionId || (params.mode && params.mode !== "form")) return decline();
+    const perm: Permission = {
+      key: this.nextId("form"),
+      agent: agentId,
+      sessionId,
+      agentId: msg.id!,
+      params,
+      form: true,
+      sentTo: new Map(),
+    };
+    this.show(perm, formSummary(params));
+  }
+
   /** Put a question to the person: on the devices viewing its conversation, and as a notification. */
   private show(perm: Permission, body: string): void {
     const { sessionId, agent } = perm;
+    const form = !!perm.form;
     this.permissions.set(perm.key, perm);
     for (const c of this.clients.values())
       if (c.session === sessionId) this.showPermission(perm, c);
     perm.notificationId = this.notify({
-      title: `${this.shortName(agent)} needs your approval`,
+      title: form
+        ? `${this.shortName(agent)} has a question`
+        : `${this.shortName(agent)} needs your approval`,
       body,
-      kind: "permission",
+      kind: form ? "question" : "permission",
       sessionId,
       agent,
     }).id;
@@ -1938,11 +2009,20 @@ export class AgentHub {
     if (perm.sentTo.has(client)) return;
     const id = this.nextId("p");
     perm.sentTo.set(client, id);
+    const params = perm.form
+      ? {
+          ...perm.params,
+          _meta: {
+            ...(perm.params?._meta ?? {}),
+            karm: { ...(perm.params?._meta?.karm ?? {}), formId: perm.key },
+          },
+        }
+      : perm.params;
     client.device.send({
       jsonrpc: "2.0",
       id,
-      method: "session/request_permission",
-      params: perm.params,
+      method: perm.form ? "elicitation/create" : "session/request_permission",
+      params,
     });
   }
 
@@ -1966,7 +2046,13 @@ export class AgentHub {
   private view(client: Client, sessionId: string | null): void {
     const left = client.session;
     client.session = sessionId;
-    if (left && left !== sessionId) this.maybeIdle(left);
+    if (left && left !== sessionId) {
+      // A question it was shown is sent again when it opens that conversation
+      // again, since the app starts with an empty conversation view.
+      for (const perm of this.permissions.values())
+        if (perm.sessionId === left) perm.sentTo.delete(client);
+      this.maybeIdle(left);
+    }
     this.announce();
   }
 
@@ -2042,6 +2128,45 @@ export class AgentHub {
 }
 
 const callKey = (token: string, id: unknown) => `${token} ${JSON.stringify(id)}`;
+
+/** A device's reply to an `elicitation/create` request, in the shape ACP expects. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function formResult(result: any, error: unknown): Record<string, unknown> {
+  if (error) return { action: "cancel" };
+  if (!result || typeof result !== "object") return { action: "cancel" };
+  if (result.action === "accept")
+    return {
+      action: "accept",
+      content: result.content && typeof result.content === "object" ? result.content : {},
+    };
+  if (result.action === "decline") return { action: "decline" };
+  return { action: "cancel" };
+}
+
+/** A short line for a form question's notification, from its first field. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function formSummary(params: any): string {
+  const props = params?.requestedSchema?.properties;
+  if (props && typeof props === "object") {
+    const keys = Object.keys(props).filter(
+      (key) => !(key.endsWith("_custom") && Object.hasOwn(props, key.slice(0, -"_custom".length))),
+    );
+    for (const key of keys) {
+      const field = props[key];
+      if (!field || typeof field !== "object") continue;
+      const text =
+        typeof field.description === "string" && field.description.trim()
+          ? field.description.trim()
+          : typeof field.title === "string" && field.title.trim()
+            ? field.title.trim()
+            : "";
+      if (!text) continue;
+      return keys.length > 1 ? `${text} (+${keys.length - 1} more)` : text;
+    }
+  }
+  if (typeof params?.message === "string" && params.message.trim()) return params.message.trim();
+  return "Open Karm to answer its question.";
+}
 
 const peerOf = (c: Client): string => c.device.peer ?? c.device.id;
 
