@@ -35,7 +35,7 @@ jobs:
 
       - run: pnpm --filter @formstr/app voice-files
 
-      - run: pnpm --filter @formstr/core --filter @formstr/nostr-transport build
+      - run: pnpm --filter @formstr/core --filter @formstr/nostr-transport --filter @formstr/concord build
 
       - run: pnpm typecheck
 
@@ -43,6 +43,7 @@ jobs:
 
       - run: pnpm --filter @formstr/core test:coverage
       - run: pnpm --filter @formstr/app test
+      - run: pnpm --filter @formstr/concord test
 
       - run: pnpm build
 
