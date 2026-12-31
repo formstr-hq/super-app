@@ -3,10 +3,13 @@
  * board; who may write them, and the keys they're under, come from the
  * organization instead of from whoever made the board. Prototype.
  */
-import { CAN, groupFromSecret, type Channel, type Org } from "@formstr/concord";
 import type { KanbanSDK } from "@formstr/kanban-sdk";
 import { type Column, type KanbanBoard } from "@formstr/kanban-sdk";
 import { nip19 } from "nostr-tools";
+
+import { groupFromSecret } from "./derive.js";
+import type { Org } from "./org.js";
+import { CAN, type Channel } from "./roster.js";
 
 const CARDS = "karm/cards";
 
@@ -20,14 +23,17 @@ export function boardOf(org: Org, project: Channel): KanbanBoard {
   const people = members.filter((m) => !m.computerOf).map((m) => m.pubkey);
   // Who may keep somebody's comments under that person's name.
   const admins = people.filter((p) => p !== owner && org.can(CAN.BAN, p));
-  const columns = (project.custom?.["karm/project"] as { columns?: Column[] } | undefined)?.columns;
+  const { columns, goal } = (project.custom?.["karm/project"] ?? {}) as {
+    columns?: Column[];
+    goal?: string;
+  };
   return {
     id: project.id,
     pubkey: owner,
     eventId: "",
     title: project.name,
-    description: "",
-    columns: columns ?? [],
+    description: typeof goal === "string" ? goal : "",
+    columns: Array.isArray(columns) ? columns : [],
     admins,
     participants: people.filter((p) => p !== owner && !admins.includes(p)),
     legacyViewers: [],

@@ -9,6 +9,8 @@ import { useAgentStore } from "./agentStore";
 import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
+import { OrgProjects, OrgSwitcher } from "./Organizations";
+import { PERSONAL, useOrgsStore } from "./orgs";
 import { ProjectDialog } from "./ProjectDialog";
 import { SearchField } from "./projectParts";
 import { matches, type Project } from "./projects";
@@ -53,7 +55,14 @@ export function ProjectsUnavailable() {
   );
 }
 
-/** The projects you made. Nothing gets here by itself. */
+function useChosenOrg() {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const chosen = useOrgsStore((s) => s.chosen);
+  const orgs = useOrgsStore((s) => s.orgs);
+  return { pubkey, chosen, orgs };
+}
+
+/** The projects of the organization being looked at. Personal, the default, has the ones you made. */
 export function ProjectsPage() {
   const projects = useAgentStore((s) => s.projects);
   const connect = useAgentStore((s) => s.connect);
@@ -62,9 +71,18 @@ export function ProjectsPage() {
     void connect();
   }, [connect]);
 
+  const { chosen, orgs, pubkey } = useChosenOrg();
+  if (pubkey && chosen !== PERSONAL)
+    return (
+      <KarmScreen>
+        <OrgSwitcher />
+        <OrgProjects key={chosen} org={orgs.find((o) => o.id === chosen)} />
+      </KarmScreen>
+    );
   if (!projects)
     return (
       <KarmScreen>
+        {pubkey && <OrgSwitcher />}
         <ProjectsUnavailable />
       </KarmScreen>
     );
@@ -105,6 +123,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
 
   return (
     <KarmScreen>
+      <OrgSwitcher />
       <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2.5 }}>
         <Typography component="h1" variant="h5" sx={{ fontWeight: 600, flex: 1 }}>
           Projects

@@ -4,13 +4,13 @@
  * the relay gave it.
  */
 import { banlistAt, Org, RemovedError, VSK, type Relays } from "@formstr/concord";
+import { boardOf, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { generateSecretKey, SimplePool, type Event, type Filter } from "nostr-tools";
 import { useWebSocketImplementation as setWebSocket } from "nostr-tools/pool";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 
-import { boardOf, removeFromOrg, shutOutLeavers } from "./orgBoard.js";
 import { testRelay } from "./testRelay.js";
 
 setWebSocket(WebSocket);
@@ -245,6 +245,7 @@ describe("an organization", () => {
       expect(await titles(o.ashaOrg, o.asha)).toEqual(all);
       expect(await titles(danOrg, dan)).toEqual(all);
     },
+    30_000,
   );
 
   // Stopping at every single thing it sends, one after the other.

@@ -1,11 +1,13 @@
 # @formstr/concord (prototype)
 
 Organizations as [Concord](https://concordprotocol.org) communities, written from the spec at commit `fd5756a`
-(21 Dec 2026). Not used by the app yet. `home-node/src/orgBoard.ts` puts Karm's cards on top.
+(21 Dec 2026). The app uses it (`app/src/karm/orgs.ts`); computers and their agents don't yet.
 
 - `derive.ts` keys and addresses, checked against the spec's test values
 - `stream.ts` wrapping and opening events
 - `roster.ts` who may do what
+- `list.ts` the organizations an account is in, on all its devices
+- `board.ts` a project's board: Karm's cards on top
 - `org.ts` creating, inviting, joining, roles, projects, removing people
 
 **Computers are members of their own.** Anyone in the organization can invite their own computer, and it's sent new
@@ -32,9 +34,11 @@ Missing without a refusal:
 
 - when two admins renew the keys at once, what others write under the losing keys before they notice can't be read
   afterwards. Somebody removed by the losing admin can read until that admin's app looks again
+- the account's list is kept on Karm's relays only, not the account's own, so other Concord apps may not find it
 - somebody removed who was on the losing side sees nothing new, but isn't told
-- after somebody leaves, an admin's app has to call `shutOutLeavers`; until then they can read
-- invite links, the account's own list of organizations, live updates, dissolving
+- after somebody leaves, an admin's app has to call `shutOutLeavers`; until then they can read. The app
+  does it a few seconds after an admin has it open
+- invite links, dissolving
 - deleted roles and channels aren't treated as final forever, only by their newest edition
 
 `applesauce-concord` isn't used: its newest version (Aug 2026) is from before the separate key for admins and the

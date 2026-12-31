@@ -1,0 +1,190 @@
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+  matchFilter,
+  nip44,
+  type Event,
+  type Filter,
+} from "nostr-tools";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const world = vi.hoisted(() => ({
+  events: [] as Event[],
+  sk: null as unknown as ReturnType<typeof generateSecretKey>,
+  down: false,
+}));
+
+/** One relay for everyone, and whoever is signed in signs. */
+vi.mock("./sharing", async () => {
+  const { KanbanSDK } = await import("@formstr/kanban-team");
+  const key = (p: string) => nip44.v2.utils.getConversationKey(world.sk, p);
+  const signer = {
+    getPublicKey: async () => getPublicKey(world.sk),
+    signEvent: async (e: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(e, world.sk),
+    nip44Encrypt: async (p: string, t: string) => nip44.v2.encrypt(t, key(p)),
+    nip44Decrypt: async (p: string, t: string) => nip44.v2.decrypt(t, key(p)),
+  };
+  const d = (e: Event) => e.tags.find((t) => t[0] === "d")?.[1];
+  const teamRelays = {
+    querySync: async (_: string[], f: Filter) => {
+      if (world.down) throw new Error("Can't reach any of the relays right now.");
+      return world.events.filter((e) => matchFilter(f, e));
+    },
+    publish: async (_: string[], e: Event) => {
+      if (world.down) throw new Error("No relay accepted the change");
+      if (e.kind >= 30000)
+        world.events = world.events.filter(
+          (x) => x.kind !== e.kind || x.pubkey !== e.pubkey || d(x) !== d(e),
+        );
+      world.events.push(e);
+    },
+    subscribe: () => ({ unsub() {} }),
+    wake: () => {},
+  };
+  const teamSdk = new KanbanSDK({ signer, relays: ["wss://r"], runtime: teamRelays as never });
+  return { signer, teamRelays, teamSdk, NotOnProjectError: class extends Error {} };
+});
+
+import {
+  addProjectTo,
+  chooseOrg,
+  createOrg,
+  declineOrg,
+  inviteTo,
+  joinOrg,
+  leaveOrg,
+  loadOrgs,
+  makeAdmin,
+  orgBoards,
+  PERSONAL,
+  removeMember,
+  roleIn,
+  useOrgsStore,
+} from "./orgs";
+import { teamSdk } from "./sharing";
+
+const person = () => {
+  const sk = generateSecretKey();
+  return { sk, pubkey: getPublicKey(sk) };
+};
+type Person = ReturnType<typeof person>;
+const state = () => useOrgsStore.getState();
+/** Someone opens Karm, on a new device unless it's theirs already. */
+async function as(who: Person, device: "new" | "same" = "same") {
+  world.sk = who.sk;
+  if (device === "new")
+    for (const k of Object.keys(localStorage))
+      if (k.includes(who.pubkey)) localStorage.removeItem(k);
+  useOrgsStore.setState({ account: null });
+  await loadOrgs(who.pubkey);
+  return state().orgs[0];
+}
+
+let asha: Person;
+let ben: Person;
+let key: string;
+beforeEach(async () => {
+  world.events = [];
+  world.down = false;
+  localStorage.clear();
+  chooseOrg(PERSONAL);
+  asha = person();
+  ben = person();
+  await as(asha);
+  key = await createOrg("Acme", "correct horse");
+});
+const join = async (who: Person) => {
+  await inviteTo(state().orgs[0], who.pubkey);
+  await as(who);
+  await joinOrg(state().invitations[0]);
+};
+
+describe("organizations in the app", () => {
+  it("makes one, opens it, and is there on another device", async () => {
+    expect(state().chosen).toBe(state().orgs[0].id);
+    expect(roleIn(state().orgs[0], asha.pubkey).role).toBe("admin");
+    await addProjectTo(state().orgs[0], "Website", "Live");
+    const elsewhere = await as(asha, "new");
+    expect(elsewhere.projects().map((p) => p.name)).toEqual(["Website"]);
+    // Still able to change things there.
+    await addProjectTo(elsewhere, "App", "");
+    expect(elsewhere.projects()).toHaveLength(2);
+  });
+
+  it("keeps neither the organization's key nor any other key readable on the device", async () => {
+    const kept = JSON.stringify({ ...localStorage });
+    expect(kept).not.toContain(key);
+    expect(kept).not.toContain(state().orgs[0].membership().root);
+  });
+
+  it("invites, joins, and removes again", async () => {
+    await join(ben);
+    expect(state().orgs[0].name).toBe("Acme");
+    expect(state().invitations).toEqual([]);
+    const org = await as(asha);
+    expect(org.members().map((m) => m.pubkey)).toContain(ben.pubkey);
+    await removeMember(org, ben.pubkey);
+    await as(ben);
+    expect(state().orgs).toEqual([]);
+    expect(state().removedFrom).toEqual(["Acme"]);
+    expect(state().chosen).toBe(PERSONAL);
+    // Told once, not every time it's opened.
+    await as(ben);
+    expect(state().removedFrom).toEqual([]);
+    // Inviting somebody who was removed lets them back in.
+    await inviteTo(await as(asha), ben.pubkey);
+    await as(ben);
+    await joinOrg(state().invitations[0]);
+    expect(state().orgs).toHaveLength(1);
+  });
+
+  it("doesn't show a declined invitation again", async () => {
+    await inviteTo(state().orgs[0], ben.pubkey);
+    await as(ben);
+    declineOrg(state().invitations[0]);
+    await as(ben);
+    expect(state().invitations).toEqual([]);
+  });
+
+  it("leaves, on every device", async () => {
+    await join(ben);
+    await leaveOrg(state().orgs[0]);
+    expect(state().chosen).toBe(PERSONAL);
+    expect(state().removedFrom).toEqual([]);
+    await as(ben, "new");
+    expect(state().orgs).toEqual([]);
+  });
+
+  it("only makes someone an admin with the organization's key and its passphrase", async () => {
+    await join(ben);
+    const org = await as(asha);
+    await expect(makeAdmin(org, ben.pubkey, key, "wrong")).rejects.toThrow("don’t belong together");
+    // A typo isn't a problem with the organization.
+    expect(state().behind).toEqual({});
+    await makeAdmin(org, ben.pubkey, key, "correct horse");
+    expect(roleIn(org, ben.pubkey).role).toBe("admin");
+    await addProjectTo(await as(ben), "By Ben", "");
+  });
+
+  it("opens a project's board, with cards and columns everyone sees", async () => {
+    const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
+    const source = orgBoards(state().orgs[0].id)(id);
+    const board = await source.open();
+    await teamSdk.createCard(board, { title: "Card", description: "", status: "todo" } as never);
+    const columns = board.columns.map((c) => ({ id: c.id, name: c.name }));
+    await source.changeColumns(board, [{ id: "ideas", name: "Ideas" }, ...columns], columns);
+    await join(ben);
+    const his = await orgBoards(state().orgs[0].id)(id).open();
+    expect(his.columns.map((c) => c.name)).toEqual(["Ideas", "To do", "Doing", "Review", "Done"]);
+    expect((await teamSdk.fetchCards(his)).map((c) => c.title)).toEqual(["Card"]);
+  });
+
+  it("keeps showing organizations when no relay can be reached", async () => {
+    world.down = true;
+    await as(asha);
+    expect(state().orgs.map((o) => o.name)).toEqual(["Acme"]);
+    expect(state().problem).toMatch(/reach/);
+    expect(state().chosen).not.toBe(PERSONAL);
+  });
+});

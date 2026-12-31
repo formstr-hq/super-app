@@ -1,0 +1,567 @@
+/**
+ * The account's organizations: Concord communities (packages/concord). This
+ * device is in them as the signed-in account, straight over the relays, so it
+ * needs no computer.
+ *
+ * Which ones, and their keys, are in the account's own encrypted list, the same
+ * on all its devices. What only this device knows (a removal that stopped
+ * halfway, who hasn't come in yet) is kept here, encrypted to the account too.
+ *
+ * "Personal" isn't one of them: it's everything that's in no organization.
+ */
+import {
+  ADMIN,
+  CAN,
+  Org,
+  OrgList,
+  RemovedError,
+  type Channel,
+  type Invitation,
+  type Membership,
+  type Relays,
+} from "@formstr/concord";
+import { boardOf, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
+import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
+import { LocalSigner } from "@formstr/kanban-team";
+import { generateSecretKey, nip19 } from "nostr-tools";
+import { useEffect } from "react";
+import { create } from "zustand";
+
+import { lockKey, unlockKey } from "../auth/recoveryKey";
+import { useAuthStore } from "../stores";
+
+import { columnsOn, columnsProblem, COLUMNS, inOrder, withColumnChanges } from "./columns";
+import { message } from "./projectParts";
+import { NotOnProjectError, signer, teamRelays, teamSdk } from "./sharing";
+import type { BoardSource } from "./useSharedProject";
+
+export const PERSONAL = "personal";
+const CHOSEN = "karm:organization";
+const SOON_MS = 500;
+const POLL_MS = 60_000;
+
+const relays: Relays = {
+  query: (filter) => teamRelays.querySync(SHARED_BOARD_RELAYS, filter),
+  publish: (event) => teamRelays.publish(SHARED_BOARD_RELAYS, event),
+};
+
+interface OrgsState {
+  /** Whose these are. */
+  account: string | null;
+  orgs: Org[];
+  /** Goes up when something in one changed: they change in place. */
+  version: number;
+  loading: boolean;
+  /** The list has been read, so one that isn't in it isn't ours. */
+  loaded: boolean;
+  problem: string | null;
+  /** By organization: why it can't be brought up to date right now. */
+  behind: Record<string, string>;
+  invitations: Invitation[];
+  /** Organizations we were taken out of since this was opened. */
+  removedFrom: string[];
+  /** The one being looked at, or `PERSONAL`. */
+  chosen: string;
+}
+const EMPTY = {
+  orgs: [],
+  loading: false,
+  loaded: false,
+  problem: null,
+  behind: {},
+  invitations: [],
+  removedFrom: [],
+};
+export const useOrgsStore = create<OrgsState>(() => ({
+  account: null,
+  version: 0,
+  chosen: localStorage.getItem(CHOSEN) ?? PERSONAL,
+  ...EMPTY,
+}));
+const { getState: get, setState: set } = useOrgsStore;
+
+export function chooseOrg(id: string): void {
+  localStorage.setItem(CHOSEN, id);
+  set({ chosen: id });
+}
+
+export const orgIdOf = ({ bundle }: Invitation) => `${bundle.owner}:${bundle.salt}`;
+const sameOrg = (i: Invitation, org: Org) => {
+  const m = org.membership();
+  return i.bundle.owner === m.owner && i.bundle.salt === m.salt;
+};
+
+// ── What's kept on this device ──
+
+const fileOf = (account: string, id: string) => `karm-org:${account}:${id}`;
+const filesOf = (account: string) =>
+  Object.keys(localStorage).filter((k) => k.startsWith(`karm-org:${account}:`));
+const keptOf = (account: string): Promise<Membership[]> =>
+  Promise.all(
+    filesOf(account).map((k) =>
+      signer
+        .nip44Decrypt(account, localStorage.getItem(k)!)
+        .then((text) => [JSON.parse(text) as Membership])
+        .catch(() => []),
+    ),
+  ).then((all) => all.flat());
+
+const declinedOf = (account: string): string[] =>
+  JSON.parse(localStorage.getItem(`karm-orgs-declined:${account}`) ?? "[]") as string[];
+const invitationId = (i: Invitation) => `${orgIdOf(i)}:${i.from}:${i.at}`;
+
+let list = new OrgList(signer, relays);
+
+/** Keep an organization's keys: here at once, and in the account's list for its other devices. */
+function keeper(account: string, idOf: () => string) {
+  let last: Promise<unknown> = Promise.resolve();
+  return (keys: Membership): Promise<void> => {
+    const done = last.then(async () => {
+      if (get().account !== account) return;
+      localStorage.setItem(
+        fileOf(account, idOf()),
+        await signer.nip44Encrypt(account, JSON.stringify(keys)),
+      );
+    });
+    last = done.catch(() => {});
+    return done;
+  };
+}
+
+async function open(account: string, keys: Membership): Promise<Org> {
+  let id = "";
+  const org = await Org.open(
+    keys,
+    signer,
+    relays,
+    keeper(account, () => id),
+  );
+  id = org.id;
+  return org;
+}
+
+// ── One thing at a time in each ──
+
+const queues = new Map<string, Promise<unknown>>();
+function inTurn<T>(org: Org, work: () => Promise<T>): Promise<T> {
+  const done = (queues.get(org.id) ?? Promise.resolve()).then(work);
+  queues.set(
+    org.id,
+    done.catch(() => {}),
+  );
+  return done;
+}
+
+const listeners = new Set<(id: string) => void>();
+/** Something in an organization changed: its people, projects or keys. */
+export function onOrgChange(listener: (id: string) => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+/** What people see of it, to only say it changed when it did. */
+const lookOf = (org: Org) =>
+  JSON.stringify([
+    org.name,
+    org.epoch,
+    org.members(),
+    org.left(),
+    [...org.roster.grants],
+    org.projects(),
+  ]);
+
+/** Do something in an organization, then show and keep what came of it. */
+export function change<T>(org: Org, work: () => Promise<T>): Promise<T> {
+  const { account } = get();
+  return inTurn(org, async () => {
+    const before = org.ready ? lookOf(org) : "";
+    try {
+      const result = await work();
+      if (get().account !== account) return result;
+      const { [org.id]: _, ...behind } = get().behind;
+      const looks = lookOf(org) !== before;
+      set((s) => ({ behind, version: s.version + (looks ? 1 : 0) }));
+      if (looks) listeners.forEach((l) => l(org.id));
+      listen(org);
+      // Its newest keys and name, for the account's other devices.
+      void list.save(org.membership()).catch(() => {});
+      return result;
+    } catch (e) {
+      if (get().account !== account) throw e;
+      if (e instanceof RemovedError && !left.has(org)) await forget(org, true);
+      throw e;
+    }
+  });
+}
+
+export const syncOrg = (org: Org): Promise<void> =>
+  change(org, () => org.sync()).catch((e: unknown) => {
+    if (get().orgs.includes(org)) set((s) => ({ behind: { ...s.behind, [org.id]: message(e) } }));
+    throw e;
+  });
+
+/** Leaving on purpose isn't being removed. */
+const left = new WeakSet<Org>();
+async function forget(org: Org, removed: boolean): Promise<void> {
+  const { account } = get();
+  unlisten(org.id);
+  if (account) localStorage.removeItem(fileOf(account, org.id));
+  if (get().chosen === org.id) chooseOrg(PERSONAL);
+  set((s) => ({
+    orgs: s.orgs.filter((o) => o.id !== org.id),
+    version: s.version + 1,
+    ...(removed ? { removedFrom: [...s.removedFrom, org.name] } : {}),
+  }));
+  listeners.forEach((l) => l(org.id));
+  await list.leave(org.id).catch(() => {});
+}
+
+// ── Listening for news ──
+
+const watches = new Map<string, { at: string; unsub(): void }>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+function listen(org: Org): void {
+  const addresses = org.addresses();
+  const at = addresses.join();
+  if (watches.get(org.id)?.at === at) return;
+  unlisten(org.id);
+  const since = Math.floor(Date.now() / 1000) - 60;
+  const watch = teamRelays.subscribe(
+    SHARED_BOARD_RELAYS,
+    [{ kinds: [1059], authors: addresses, since }],
+    { onEvent: () => soon(org) },
+  );
+  watches.set(org.id, { at, unsub: () => watch.unsub() });
+}
+function soon(org: Org): void {
+  clearTimeout(timers.get(org.id));
+  timers.set(
+    org.id,
+    setTimeout(
+      () =>
+        void syncOrg(org)
+          .then(() => tidy(org))
+          .catch(() => {}),
+      SOON_MS,
+    ),
+  );
+}
+function unlisten(id: string): void {
+  watches.get(id)?.unsub();
+  watches.delete(id);
+  clearTimeout(timers.get(id));
+}
+
+/** Somebody left: an admin's app keeps their work and changes the keys. Not all of them at once. */
+const tidying = new Set<string>();
+function tidy(org: Org): void {
+  const { account } = get();
+  if (!org.left().length || !org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id)) return;
+  tidying.add(org.id);
+  setTimeout(
+    () =>
+      void change(org, async () => {
+        if (get().account === account) await shutOutLeavers(org, teamSdk);
+      })
+        .catch(() => {})
+        .finally(() => tidying.delete(org.id)),
+    2000 + Math.random() * 10_000,
+  );
+}
+
+// ── Finding them ──
+
+let latest = 0;
+/** What this device knows at once, then what the relays have. */
+export async function loadOrgs(account: string): Promise<void> {
+  const mine = ++latest;
+  const stale = () => mine !== latest;
+  if (get().account !== account) {
+    for (const id of [...watches.keys()]) unlisten(id);
+    list = new OrgList(signer, relays);
+    set((s) => ({ ...EMPTY, account, version: s.version + 1 }));
+  }
+  set({ loading: true, problem: null });
+  const put = async (keys: Membership) => {
+    const org = await open(account, keys);
+    const known = get().orgs.find((o) => o.id === org.id);
+    if (stale()) return;
+    // The list can only know better if another device saw newer keys.
+    if (known && known.epoch >= org.epoch) return;
+    set((s) => ({
+      orgs: [...s.orgs.filter((o) => o.id !== org.id), org].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+      version: s.version + 1,
+    }));
+  };
+  try {
+    for (const keys of await keptOf(account)) await put(keys);
+    // One made or joined meanwhile isn't in the answer yet.
+    const before = new Set(get().orgs);
+    const saved = await list.load();
+    if (stale()) return;
+    for (const keys of saved) await put(keys);
+    const ids = new Set(await Promise.all(saved.map(async (k) => (await open(account, k)).id)));
+    // Left on another device.
+    const gone = (org: Org) => before.has(org) && !ids.has(org.id);
+    for (const org of get().orgs)
+      if (gone(org)) {
+        unlisten(org.id);
+        localStorage.removeItem(fileOf(account, org.id));
+      }
+    set((s) => ({ orgs: s.orgs.filter((o) => !gone(o)), loaded: true }));
+    const { chosen } = get();
+    if (chosen !== PERSONAL && !get().orgs.some((o) => o.id === chosen)) chooseOrg(PERSONAL);
+    await Promise.all([
+      findInvitations().catch(() => {}),
+      ...get().orgs.map((org) =>
+        syncOrg(org).then(
+          () => tidy(org),
+          () => {},
+        ),
+      ),
+    ]);
+  } catch (e) {
+    if (!stale()) set({ problem: message(e) });
+  } finally {
+    if (!stale()) set({ loading: false });
+  }
+}
+
+async function findInvitations(): Promise<void> {
+  const { account } = get();
+  if (!account) return;
+  const found = await Org.invitations(signer, relays);
+  if (get().account !== account) return;
+  const declined = declinedOf(account);
+  const seen = new Set<string>();
+  set({
+    invitations: found.filter((i) => {
+      const once = !seen.has(orgIdOf(i));
+      seen.add(orgIdOf(i));
+      return (
+        once && !declined.includes(invitationId(i)) && !get().orgs.some((org) => sameOrg(i, org))
+      );
+    }),
+  });
+}
+
+/** Keeps the organizations up to date while something that shows them is open. */
+export function useOrgs(): OrgsState & { ready: boolean } {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const locked = useAuthStore((s) => s.locked);
+  const state = useOrgsStore();
+  // The unlock dialog mustn't open by itself.
+  const ready = !!pubkey && !locked && !!signerManager.getSignerIfAvailable();
+  useEffect(() => {
+    if (!pubkey) return set((s) => ({ ...EMPTY, account: null, version: s.version + 1 }));
+    if (!ready) return;
+    const look = () => void loadOrgs(pubkey);
+    if (get().account !== pubkey || !get().loaded) look();
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      teamRelays.wake();
+      look();
+    };
+    const poll = setInterval(look, POLL_MS);
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
+    return () => {
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("online", back);
+    };
+  }, [pubkey, ready]);
+  return { ...state, ready };
+}
+
+// ── What people do ──
+
+async function me(): Promise<string> {
+  const pubkey = await signer.getPublicKey();
+  if (get().account !== pubkey) await loadOrgs(pubkey);
+  return pubkey;
+}
+
+async function enter(account: string, invitation: Invitation): Promise<Org> {
+  let id = "";
+  const org = await Org.join(
+    invitation,
+    signer,
+    relays,
+    keeper(account, () => id),
+  );
+  id = org.id;
+  await list.save(org.membership(), true);
+  await keeper(account, () => id)(org.membership());
+  return org;
+}
+function show(org: Org): void {
+  set((s) => ({
+    orgs: [...s.orgs.filter((o) => o.id !== org.id), org].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    ),
+    invitations: s.invitations.filter((i) => !sameOrg(i, org)),
+    version: s.version + 1,
+  }));
+  listen(org);
+  chooseOrg(org.id);
+}
+
+/**
+ * Make an organization, with its own new key. Whoever has that key owns it, so
+ * it's only ever given out locked with a passphrase, and never kept here. The
+ * person who makes it works in it as an admin.
+ */
+export async function createOrg(name: string, passphrase: string): Promise<string> {
+  const account = await me();
+  const secret = generateSecretKey();
+  const locked = lockKey(nip19.nsecEncode(secret), passphrase);
+  const owner = await Org.create(name, new LocalSigner(secret), relays, SHARED_BOARD_RELAYS);
+  const admin = await owner.addAdminRole();
+  const { owner: from, ...keys } = owner.membership();
+  const { salt, root, epoch, controlPk, name: called } = keys;
+  const org = await enter(account, {
+    from,
+    at: 0,
+    bundle: { owner: from, salt, root, epoch, controlPk, relays: keys.relays, name: called },
+  });
+  await owner.giveRoles(account, [admin]);
+  await org.sync();
+  show(org);
+  void syncOrg(org).catch(() => {});
+  return locked;
+}
+
+export async function joinOrg(invitation: Invitation): Promise<void> {
+  show(await enter(await me(), invitation));
+}
+
+export function declineOrg(invitation: Invitation): void {
+  const { account } = get();
+  if (!account) return;
+  const declined = [...new Set([...declinedOf(account), invitationId(invitation)])];
+  localStorage.setItem(`karm-orgs-declined:${account}`, JSON.stringify(declined));
+  set((s) => ({ invitations: s.invitations.filter((i) => i !== invitation) }));
+}
+
+export type OrgRole = "owner" | "admin" | "member";
+const isAdminRole = (permissions: bigint) => (permissions & ADMIN) === ADMIN;
+export function roleIn(org: Org, pubkey: string): { role: OrgRole; others: string[] } {
+  if (pubkey === org.membership().owner) return { role: "owner", others: [] };
+  const roles = org.roster.rolesOf(pubkey);
+  const admin = roles.some((r) => isAdminRole(r.permissions));
+  return {
+    role: admin ? "admin" : "member",
+    others: roles.filter((r) => !isAdminRole(r.permissions)).map((r) => r.name),
+  };
+}
+export const mayManage = (org: Org) => org.can(CAN.BAN | CAN.MANAGE_CHANNELS);
+
+/** Only an owner can: with the organization's key, just for this, and not kept. */
+export function makeAdmin(
+  org: Org,
+  person: string,
+  key: string,
+  passphrase: string,
+): Promise<void> {
+  return change(org, async () => {
+    let secret: string;
+    try {
+      secret = unlockKey(key.replace(/\s+/g, "").toLowerCase(), passphrase);
+    } catch {
+      throw new Error("The key and the passphrase don’t belong together. Check both.");
+    }
+    const decoded = nip19.decode(secret);
+    if (decoded.type !== "nsec") throw new Error("That isn’t an organization key.");
+    const owner = new LocalSigner(decoded.data);
+    await org.sync();
+    const keys = org.membership();
+    if ((await owner.getPublicKey()) !== keys.owner)
+      throw new Error("That’s the key of another organization.");
+    const { salt, root, epoch, controlPk, controlRoot, relays: urls, name } = keys;
+    const asOwner = await Org.open(
+      { owner: keys.owner, salt, root, epoch, controlPk, controlRoot, relays: urls, name },
+      owner,
+      relays,
+    );
+    await asOwner.sync();
+    const admin =
+      [...asOwner.roster.roles.values()].find((r) => isAdminRole(r.permissions))?.id ??
+      (await asOwner.addAdminRole());
+    const had = asOwner.roster.grants.get(person) ?? [];
+    await asOwner.giveRoles(person, [...new Set([...had, admin])]);
+    await org.sync();
+  });
+}
+
+export const removeMember = (org: Org, person: string) =>
+  change(org, () => removeFromOrg(org, teamSdk, [person]));
+
+export const inviteTo = (org: Org, person: string) =>
+  change(org, async () => {
+    await org.sync();
+    if (org.roster.banned.has(person)) await org.letBackIn([person]);
+    await org.invite(person);
+  });
+
+export async function leaveOrg(org: Org): Promise<void> {
+  await inTurn(org, async () => {
+    await org.leave();
+    left.add(org);
+  });
+  await forget(org, false);
+}
+
+export const addProjectTo = (org: Org, name: string, goal: string): Promise<Channel> =>
+  change(org, () => org.addProject(name, { columns: inOrder([...COLUMNS]), goal }));
+
+/** A project's board in an organization, for `useSharedProject`. */
+export const orgBoards =
+  (orgId: string): BoardSource =>
+  (projectId) => {
+    const find = async () => {
+      const account = await signer.getPublicKey();
+      if (get().account !== account || !get().loaded) await loadOrgs(account);
+      const org = get().orgs.find((o) => o.id === orgId);
+      if (org) return org;
+      const { problem } = get();
+      if (problem) throw new Error(problem);
+      throw new NotOnProjectError("You’re not in this organization any more.");
+    };
+    const boardIn = (org: Org) => {
+      const project = org.projects().find((p) => p.id === projectId);
+      if (!project) throw new NotOnProjectError("This project isn’t in the organization any more.");
+      return boardOf(org, project);
+    };
+    return {
+      async open() {
+        const org = await find();
+        await syncOrg(org);
+        return boardIn(org);
+      },
+      watch(board, onChange) {
+        const cards = teamSdk.watchTeam(board, onChange);
+        const stop = onOrgChange((id) => id === orgId && onChange());
+        return {
+          unsub: () => {
+            cards.unsub();
+            stop();
+          },
+        };
+      },
+      watchedBy: (board) => `${board.team!.lastChange} ${[...board.participants, ...board.admins]}`,
+      async changeColumns(_, wanted, before) {
+        const org = await find();
+        return change(org, async () => {
+          await org.sync();
+          const columns = withColumnChanges(columnsOn(boardIn(org)), before, wanted);
+          const wrong = columnsProblem(columns);
+          if (wrong) throw new Error(wrong);
+          await org.changeProject(projectId, { columns: inOrder(columns) });
+          return boardIn(org);
+        });
+      },
+    };
+  };

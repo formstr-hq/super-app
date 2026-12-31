@@ -29,6 +29,9 @@ const ScheduledPage = lazy(() =>
 const SharedProjectPage = lazy(() =>
   import("./karm/SharedProjectPage").then((m) => ({ default: m.SharedProjectPage })),
 );
+const OrgProjectPage = lazy(() =>
+  import("./karm/SharedProjectPage").then((m) => ({ default: m.OrgProjectPage })),
+);
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
 );
@@ -112,6 +115,14 @@ export const routes: RouteObject[] = [
         element: (
           <LazyRoute>
             <ProjectPage />
+          </LazyRoute>
+        ),
+      },
+      {
+        path: "projects/org/:org/:id",
+        element: (
+          <LazyRoute>
+            <OrgProjectPage />
           </LazyRoute>
         ),
       },

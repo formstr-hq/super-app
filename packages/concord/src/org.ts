@@ -246,11 +246,23 @@ export class Org {
     if (!this.known) throw new Error("Not read yet.");
     return this.known;
   }
+  /** It has been read since it was opened. */
+  get ready(): boolean {
+    return !!this.known;
+  }
   get epoch(): number {
     return this.keys.epoch;
   }
+  get id(): string {
+    return bytesToHex(this.cid);
+  }
+  /** Where news about the organization itself arrives, not its projects. They change with the keys. */
+  addresses(): string[] {
+    const next = this.group("concord/base-rekey-pseudonym", this.keys, this.epoch + 1);
+    return [this.keys.controlPk, this.group("concord/guestbook").pk, next.pk];
+  }
   get name(): string {
-    return this.roster.metadata()?.name ?? this.keys.name;
+    return this.known?.metadata()?.name ?? this.keys.name;
   }
   members = (): Member[] => [...this.guests.values()];
   /** Left by themselves, and can read until the keys are renewed. */
@@ -441,6 +453,26 @@ export class Org {
     });
     await this.sync();
     return this.projects().find((p) => p.id === id)!;
+  }
+
+  /** Change a project's name, or what Karm keeps on it. The rest stays as it is. */
+  async changeProject(
+    id: string,
+    { name, ...project }: { name?: string } & Record<string, unknown>,
+  ): Promise<Channel> {
+    await this.sync();
+    if (!this.can(CAN.MANAGE_CHANNELS))
+      throw new Error("Only an owner or an admin can change a project.");
+    this.channel(id);
+    const old = JSON.parse(this.roster.heads.get(id)!.content) as Record<string, unknown>;
+    const custom = (old.custom ?? {}) as Record<string, object>;
+    await this.edit(VSK.CHANNEL, id, {
+      ...old,
+      ...(name === undefined ? {} : { name: utf8(name, 64) }),
+      custom: { ...custom, "karm/project": { ...custom["karm/project"], ...project } },
+    });
+    await this.sync();
+    return this.channel(id);
   }
 
   /**

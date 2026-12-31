@@ -9,20 +9,42 @@ import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
+import { orgBoards, useOrgsStore } from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
 import { PublishingContext, type Publishing } from "./PublishStatus";
 import { attachSharedProject, findSharedProject, peopleOn, mayChangeColumns } from "./sharing";
 import { SyncLine } from "./SyncLine";
-import { useSharedProject } from "./useSharedProject";
+import { useSharedProject, type BoardSource } from "./useSharedProject";
 
 /** A shared project on a device that isn't connected to a computer: its board. */
 export function SharedProjectPage() {
   const { id = "" } = useParams();
+  return <BoardPage id={id} />;
+}
+
+/** The same for a project in an organization. Agents can't work on those yet. */
+export function OrgProjectPage() {
+  const { org = "", id = "" } = useParams();
+  const boards = useMemo(() => orgBoards(org), [org]);
+  const name = useOrgsStore((s) => s.orgs.find((o) => o.id === org)?.name);
+  return <BoardPage id={id} boards={boards} from={name} />;
+}
+
+function BoardPage({
+  id,
+  boards,
+  from = "Projects",
+}: {
+  id: string;
+  boards?: BoardSource;
+  /** Where the way back leads. */
+  from?: string;
+}) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const shared = useSharedProject(id);
+  const shared = useSharedProject(id, boards);
   const {
     opened,
     writes,
@@ -40,12 +62,12 @@ export function SharedProjectPage() {
   const card = opened?.cards.find((c) => c.id === params.get("card"));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
-  const onComputer = connected && hasAgents;
+  const onComputer = !boards && connected && hasAgents;
   const [savedFolder, setSavedFolder] = useState<string | undefined>();
   const coordinate = opened?.board ? `32301:${opened.board.pubkey}:${opened.board.id}` : undefined;
   useEffect(() => {
     setSavedFolder(undefined);
-    if (!connected || !coordinate || !pubkey || locked) return;
+    if (boards || !connected || !coordinate || !pubkey || locked) return;
     let over = false;
     void (async () => {
       try {
@@ -60,7 +82,7 @@ export function SharedProjectPage() {
     return () => {
       over = true;
     };
-  }, [connected, coordinate, pubkey, locked]);
+  }, [boards, connected, coordinate, pubkey, locked]);
   const localProject = async (folder?: string) => {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
     return attachSharedProject(opened.board, await findSharedProject(id), folder);
@@ -100,7 +122,7 @@ export function SharedProjectPage() {
           onClick={() => navigate("/projects")}
           sx={{ ml: -0.5 }}
         >
-          Projects
+          {from}
         </Button>
         {!pubkey && <KarmAccount />}
       </Box>
@@ -120,7 +142,9 @@ export function SharedProjectPage() {
             </Typography>
           )}
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
-            Agents, docs and conversations are on your computer. Connect to it to use them.
+            {boards
+              ? "Everyone in the organization sees this board. Agents can’t work on it yet."
+              : "Agents, docs and conversations are on your computer. Connect to it to use them."}
           </Typography>
           <SyncLine
             current={current}
