@@ -27,6 +27,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import type { FormAnswer, FormField } from "../ai/acp/acpClient";
 import { isSendKey, SEND_HINT } from "../lib/sendKey";
 
 import { AddToProject, projectNames } from "./AddToProject";
@@ -227,6 +228,266 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
             Deny
           </Button>
         </Box>
+      )}
+    </Box>
+  );
+}
+
+function answerSummary(
+  item: Extract<AgentItem, { kind: "question" }>,
+  answer: FormAnswer | null,
+): string {
+  if (answer === null) return "Dismissed";
+  const parts = item.fields.flatMap((field) => {
+    const otherKey = field.otherKey ?? `${field.key}_custom`;
+    const other = answer[otherKey];
+    const value = answer[field.key];
+    if (field.kind === "choice") {
+      if (!field.multiple && typeof other === "string" && other.trim()) return [other.trim()];
+      const values = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+      const labels = values.map((v) => field.options?.find((o) => o.value === v)?.label ?? v);
+      if (typeof other === "string" && other.trim()) labels.push(other.trim());
+      return labels;
+    }
+    if (field.kind === "boolean") return typeof value === "boolean" ? [value ? "Yes" : "No"] : [];
+    if (field.kind === "number")
+      return typeof value === "number" || (typeof value === "string" && value.trim())
+        ? [String(value)]
+        : [];
+    return typeof value === "string" && value.trim() ? [value.trim()] : [];
+  });
+  return parts.length ? parts.join(" · ") : "Answered";
+}
+
+function QuestionCard({ item }: { item: Extract<AgentItem, { kind: "question" }> }) {
+  const answerQuestion = useAgentStore((s) => s.answerQuestion);
+  const offline = useAgentStore((s) => s.status === "offline" || s.status === "connecting");
+  const [values, setValues] = useState<Record<string, string | string[] | boolean>>({});
+  const answered = item.answer !== undefined;
+  const otherText = (field: FormField) => {
+    const v = values[field.otherKey ?? `${field.key}_custom`];
+    return typeof v === "string" ? v : "";
+  };
+  const picked = (field: FormField) => values[field.key];
+  const isPicked = (field: FormField, value: string) => {
+    const current = picked(field);
+    return field.multiple ? Array.isArray(current) && current.includes(value) : current === value;
+  };
+  const toggle = (field: FormField, value: string) => {
+    setValues((prev) => {
+      if (!field.multiple) return { ...prev, [field.key]: value };
+      const current = Array.isArray(prev[field.key]) ? [...(prev[field.key] as string[])] : [];
+      const i = current.indexOf(value);
+      if (i >= 0) current.splice(i, 1);
+      else current.push(value);
+      return { ...prev, [field.key]: current };
+    });
+  };
+  const numberValue = (field: FormField): number | null => {
+    const current = picked(field);
+    if (typeof current !== "string" || !current.trim()) return null;
+    const n = Number(current.trim());
+    if (!Number.isFinite(n)) return null;
+    if (field.integer && !Number.isInteger(n)) return null;
+    return n;
+  };
+  const answeredField = (field: FormField) => {
+    if (field.kind === "choice") {
+      const current = picked(field);
+      const has = field.multiple
+        ? Array.isArray(current) && current.length > 0
+        : typeof current === "string" && current.length > 0;
+      return has || otherText(field).trim().length > 0;
+    }
+    if (field.kind === "boolean") return typeof picked(field) === "boolean";
+    if (field.kind === "number") return numberValue(field) !== null;
+    const current = picked(field);
+    return typeof current === "string" && current.trim().length > 0;
+  };
+  const requiredFields = item.fields.filter((field) => field.required);
+  const complete =
+    item.fields.length === 0 ||
+    (requiredFields.every(answeredField) &&
+      (requiredFields.length > 0 || item.fields.some(answeredField)));
+  const submit = () => {
+    const content: FormAnswer = {};
+    for (const field of item.fields) {
+      const current = values[field.key];
+      if (field.kind === "choice") {
+        if (field.multiple) {
+          if (Array.isArray(current) && current.length > 0) content[field.key] = current;
+        } else if (typeof current === "string" && current) content[field.key] = current;
+        const other = otherText(field).trim();
+        if (other) content[field.otherKey ?? `${field.key}_custom`] = other;
+      } else if (field.kind === "boolean") {
+        if (typeof current === "boolean") content[field.key] = current;
+      } else if (field.kind === "number") {
+        const n = numberValue(field);
+        if (n !== null) content[field.key] = n;
+      } else if (typeof current === "string" && current.trim()) {
+        content[field.key] = current.trim();
+      }
+    }
+    answerQuestion(item.id, content);
+  };
+  return (
+    <Box
+      sx={{
+        mx: 2,
+        my: 1,
+        p: 1.5,
+        border: 1,
+        borderColor: answered ? "divider" : "text.primary",
+        borderRadius: 3,
+        opacity: answered ? 0.65 : 1,
+      }}
+    >
+      <Typography sx={{ fontWeight: 600, fontSize: 14.5 }}>{item.message}</Typography>
+      {answered ? (
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+          {answerSummary(item, item.answer ?? null)}
+          {item.by ? ` on ${item.by}` : ""}
+        </Typography>
+      ) : (
+        <>
+          {item.fields.map((field) => (
+            <Box key={field.key} sx={{ mt: 1.25 }}>
+              {(field.title || field.description) && (
+                <Box sx={{ mb: 0.75 }}>
+                  {field.title && (
+                    <Typography sx={{ fontWeight: 600, fontSize: 13.5 }}>{field.title}</Typography>
+                  )}
+                  {field.description && (
+                    <Typography sx={{ fontSize: 14, whiteSpace: "pre-wrap" }}>
+                      {field.description}
+                    </Typography>
+                  )}
+                </Box>
+              )}
+              {field.kind === "choice" && (
+                <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
+                  {(field.options ?? []).map((option) => {
+                    const on = isPicked(field, option.value);
+                    return (
+                      <ButtonBase
+                        key={option.value}
+                        disabled={offline}
+                        onClick={() => toggle(field, option.value)}
+                        sx={{
+                          display: "flex",
+                          alignItems: "flex-start",
+                          gap: 1.25,
+                          width: "100%",
+                          px: 1.25,
+                          py: 1,
+                          textAlign: "left",
+                          border: 1,
+                          borderColor: on ? "text.primary" : "divider",
+                          borderRadius: 2,
+                          bgcolor: on ? "action.selected" : "transparent",
+                        }}
+                      >
+                        <Box
+                          sx={{
+                            width: 16,
+                            height: 16,
+                            mt: "2px",
+                            flexShrink: 0,
+                            border: 1.5,
+                            borderColor: on ? "text.primary" : "text.secondary",
+                            borderRadius: field.multiple ? 0.75 : "50%",
+                            display: "grid",
+                            placeItems: "center",
+                          }}
+                        >
+                          {on && <Check size={11} />}
+                        </Box>
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                          <Typography sx={{ fontSize: 14, fontWeight: on ? 600 : 500 }}>
+                            {option.label}
+                          </Typography>
+                          {option.description && (
+                            <Typography sx={{ fontSize: 12.5, color: "text.secondary" }}>
+                              {option.description}
+                            </Typography>
+                          )}
+                        </Box>
+                      </ButtonBase>
+                    );
+                  })}
+                </Box>
+              )}
+              {field.kind === "boolean" && (
+                <Box sx={{ display: "flex", gap: 1 }}>
+                  {[true, false].map((value) => {
+                    const on = picked(field) === value;
+                    return (
+                      <Button
+                        key={String(value)}
+                        variant={on ? "contained" : "outlined"}
+                        color="inherit"
+                        disabled={offline}
+                        onClick={() => setValues((prev) => ({ ...prev, [field.key]: value }))}
+                        sx={{ flex: 1 }}
+                      >
+                        {value ? "Yes" : "No"}
+                      </Button>
+                    );
+                  })}
+                </Box>
+              )}
+              {(field.kind === "text" || field.kind === "number") && (
+                <TextField
+                  fullWidth
+                  size="small"
+                  type={field.kind === "number" ? "number" : "text"}
+                  disabled={offline}
+                  value={typeof picked(field) === "string" ? (picked(field) as string) : ""}
+                  slotProps={{
+                    htmlInput:
+                      field.kind === "number" ? { step: field.integer ? 1 : "any" } : undefined,
+                  }}
+                  onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                  sx={{ "& .MuiOutlinedInput-root": { borderRadius: 2 } }}
+                />
+              )}
+              {field.allowOther && (
+                <TextField
+                  fullWidth
+                  size="small"
+                  disabled={offline}
+                  placeholder="Type your own answer"
+                  value={otherText(field)}
+                  onChange={(e) =>
+                    setValues((prev) => ({
+                      ...prev,
+                      [field.otherKey ?? `${field.key}_custom`]: e.target.value,
+                    }))
+                  }
+                  sx={{ mt: 1, "& .MuiOutlinedInput-root": { borderRadius: 2 } }}
+                />
+              )}
+            </Box>
+          ))}
+          <Box sx={{ display: "flex", gap: 1, mt: 1.25 }}>
+            <Button
+              variant="contained"
+              disabled={offline || !complete}
+              sx={{ flex: 1 }}
+              onClick={submit}
+            >
+              {item.fields.length ? "Send answer" : "Continue"}
+            </Button>
+            <Button
+              variant="outlined"
+              color="inherit"
+              disabled={offline}
+              onClick={() => answerQuestion(item.id, null)}
+            >
+              Dismiss
+            </Button>
+          </Box>
+        </>
       )}
     </Box>
   );
@@ -499,6 +760,8 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
     }
     case "permission":
       return <PermissionCard item={item} />;
+    case "question":
+      return <QuestionCard item={item} />;
     case "note":
       return (
         <Box sx={{ textAlign: "center", px: 3, py: 1 }}>
@@ -700,9 +963,14 @@ export function AgentPage() {
     !loading &&
     last?.kind !== "thought" && // shows its own dots
     !(last?.kind === "user" && (last.unsent === "waiting" || last.unsent === "ask")) &&
-    !(last?.kind === "permission" && !last.answer);
+    !(last?.kind === "permission" && !last.answer) &&
+    !(last?.kind === "question" && last.answer === undefined);
   const ready = status === "ready" || status === "working";
-  const asking = items.some((it) => it.kind === "permission" && !it.answer);
+  const asking = items.some(
+    (it) =>
+      (it.kind === "permission" && !it.answer) ||
+      (it.kind === "question" && it.answer === undefined),
+  );
   const inProjects = sessionId ? projectNames(projects, sessionId) : [];
 
   return (
