@@ -47,4 +47,14 @@ describe("Android notifications", () => {
     expect(plugin).toContain("areNotificationsEnabled()");
     expect(plugin).toContain("firstTime(tap)");
   });
+
+  it("looks for chat messages while closed, and lets a call be declined", () => {
+    expect(read("AndroidManifest.xml")).toMatch(
+      /android:name="\.KarmDeclineReceiver" android:exported="false"/,
+    );
+    const plugin = read("java/com/formstr/karm/KarmNotificationsPlugin.java");
+    expect(plugin).toContain("void watchChats(");
+    expect(plugin).toContain('"callDeclined"');
+    expect(read("java/com/formstr/karm/KarmChatWorker.java")).toContain("15, TimeUnit.MINUTES");
+  });
 });

@@ -8,6 +8,7 @@ import { useAgentStore } from "./agentStore";
 import {
   subscribeNotificationToasts,
   subscribeOpenNotification,
+  subscribeOpenPage,
   watchNotificationTaps,
   type KarmNotification,
 } from "./notifications";
@@ -93,6 +94,7 @@ function NotificationListener() {
       );
     });
     const stopOpen = subscribeOpenNotification(open);
+    const stopPages = subscribeOpenPage((path) => navigate(path));
     let stopTaps = () => {};
     let active = true;
     void watchNotificationTaps(open).then((stop) => {
@@ -103,6 +105,7 @@ function NotificationListener() {
       active = false;
       stopToasts();
       stopOpen();
+      stopPages();
       stopTaps();
       for (const timer of pendingTimers.values()) clearTimeout(timer);
       pendingTimers.clear();

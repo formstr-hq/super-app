@@ -31,11 +31,16 @@ const MEET_URL = (
 export const newSecret = () => crypto.randomUUID().replaceAll("-", "");
 /** Opens in any browser, with or without Karm. */
 export const meetLink = (secret: string) => `${MEET_URL}/#${secret}`;
-/** The room in a text that has a Meet link (or is just the code after its #). */
-export function secretIn(text: string): string | null {
+/** The room in a text that has a Meet link. */
+export function linkedSecret(text: string): string | null {
   const at = text.indexOf(`${MEET_URL}/`);
-  const linked = at >= 0 && /^[^\s#]*#([\w-]{10,128})/.exec(text.slice(at + MEET_URL.length))?.[1];
-  return linked || (/^[\w-]{10,128}$/.test(text.trim()) ? text.trim() : null);
+  const [, secret] =
+    (at >= 0 && /^[^\s#]*#([\w-]{10,128})/.exec(text.slice(at + MEET_URL.length))) || [];
+  return secret ?? null;
+}
+/** The same, or the text is just the code after its #. Any long word could be one. */
+export function secretIn(text: string): string | null {
+  return linkedSecret(text) ?? (/^[\w-]{10,128}$/.test(text.trim()) ? text.trim() : null);
 }
 
 export interface PersonState {

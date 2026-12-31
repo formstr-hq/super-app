@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { saveHomeNode, type HomeNodeLink } from "./homeNodeLink";
 import {
   deliverNotification,
   hasSeenNotification,
@@ -58,7 +59,9 @@ describe("notification settings", () => {
     expect(readNotificationsEnabled()).toBe(true);
   });
 
-  it("has a separate background switch for Android", () => {
+  it("has a separate background switch for Android, on by itself only with a computer", () => {
+    expect(readBackgroundNotificationsEnabled()).toBe(false);
+    saveHomeNode({ npub: "npub1computer", secret: "s", relays: [] } as unknown as HomeNodeLink);
     expect(readBackgroundNotificationsEnabled()).toBe(true);
     setBackgroundNotificationsEnabled(false);
     expect(readBackgroundNotificationsEnabled()).toBe(false);

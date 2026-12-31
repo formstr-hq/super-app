@@ -6,6 +6,10 @@
  * and, when the device allows it, a system notification: the browser's
  * Notification API, Tauri on the desktop, and a Capacitor plugin on Android.
  * All devices are notified for now; a local switch can turn them off here.
+ *
+ * The projects' chats use the same system notifications (see chat/ChatNews.tsx).
+ * On Android those also come while Karm is closed: the phone then looks at the
+ * relays by itself, about every 15 minutes (KarmChatWorker.java).
  */
 import { registerPlugin } from "@capacitor/core";
 import { invoke } from "@tauri-apps/api/core";
@@ -25,6 +29,32 @@ const BACKGROUND_KEY = "karm:notifications-background-enabled";
 const SEEN_PREFIX = "karm:notifications-seen:";
 const MAX_SEEN = 200;
 
+/** What a tapped notification opens: a conversation, or a page. */
+export interface Tapped {
+  sessionId?: string;
+  agent?: string;
+  path?: string;
+}
+export interface SystemNotification extends Tapped {
+  /** Another one with the same id takes its place. */
+  id: string;
+  title: string;
+  body?: string;
+  /** The chat it's about, so that a phone doesn't tell about it a second time. */
+  chat?: string;
+  /** For a call. */
+  ring?: boolean;
+}
+/** A chat's name, its page, and where its messages are: none of it opens them. */
+export interface WatchedChat {
+  key: string;
+  name: string;
+  path: string;
+  authors: string[];
+  renewed: string;
+  relays: string[];
+}
+
 interface KarmNotificationsPlugin {
   getPermission(): Promise<{ granted?: boolean; state?: string }>;
   requestPermission(): Promise<{ granted?: boolean; state?: string }>;
@@ -34,13 +64,17 @@ interface KarmNotificationsPlugin {
     id?: number;
     sessionId?: string;
     agent?: string;
+    path?: string;
+    chat?: string;
+    ring?: boolean;
   }): Promise<void>;
+  watchChats?(options: { chats?: WatchedChat[]; live: boolean }): Promise<void>;
   dismiss?(options: { id?: number }): Promise<void>;
   setBackground?(options: { active: boolean }): Promise<{ active?: boolean }>;
   setListening?(options: { active: boolean }): Promise<{ active?: boolean }>;
   addListener?(
-    eventName: "notificationTap" | "listeningTurnedOff",
-    listener: (data: { sessionId?: string; agent?: string }) => void,
+    eventName: "notificationTap" | "listeningTurnedOff" | "callDeclined",
+    listener: (data: Tapped) => void,
   ): Promise<{ remove(): Promise<void> }>;
 }
 
@@ -91,14 +125,20 @@ export function setNotificationsEnabled(on: boolean): void {
   } catch {
     /* storage unavailable: lasts for this run only */
   }
+  void watchChatsWhileClosed(watched, connected);
 }
 
-/** The separate background-service switch on Android (on unless turned off). */
+/**
+ * The separate background-service switch on Android. On unless turned off for
+ * whoever has a computer. For chats alone it's off unless turned on: the phone
+ * also looks for messages by itself.
+ */
 export function readBackgroundNotificationsEnabled(): boolean {
   try {
-    return localStorage.getItem(BACKGROUND_KEY) !== "false";
+    const chosen = localStorage.getItem(BACKGROUND_KEY);
+    return chosen === null ? !!savedHomeNode() : chosen !== "false";
   } catch {
-    return true;
+    return !!savedHomeNode();
   }
 }
 
@@ -142,8 +182,49 @@ export async function setBackgroundWatching(active: boolean): Promise<void> {
 /** Keep the phone foreground service in step with the saved computer and both switches. */
 export function syncBackgroundWatching(): void {
   void setBackgroundWatching(
-    !!savedHomeNode() && readNotificationsEnabled() && readBackgroundNotificationsEnabled(),
+    (!!savedHomeNode() || connected) &&
+      readNotificationsEnabled() &&
+      readBackgroundNotificationsEnabled(),
   );
+}
+
+let watched: WatchedChat[] = [];
+/** Karm is signed in and unlocked, with a chat that may tell something. */
+let connected = false;
+
+/**
+ * Which chats the phone looks at while Karm is closed. None: it stops. With
+ * `live`, Karm hears of messages or calls itself for as long as it runs.
+ */
+export async function watchChatsWhileClosed(chats: WatchedChat[], live: boolean): Promise<void> {
+  if (!isPhoneApp()) return;
+  watched = chats;
+  await tellPhone(live, readNotificationsEnabled() ? chats : []);
+}
+
+async function tellPhone(live: boolean, chats?: WatchedChat[]): Promise<void> {
+  if (live !== connected) {
+    connected = live;
+    syncBackgroundWatching();
+  }
+  try {
+    await phoneNotifications().watchChats?.({ live, ...(chats ? { chats } : {}) });
+  } catch {
+    /* an older phone build: only while Karm is running */
+  }
+}
+
+/** Locked: only the phone's own look can tell that something is new, in the chats it knows. */
+export function chatsLocked(): void {
+  if (isPhoneApp()) void tellPhone(false);
+}
+
+/** "Decline" in the notification of a call. */
+export function watchDeclinedCalls(listener: () => void): () => void {
+  if (!isPhoneApp()) return () => {};
+  const handle = phoneNotifications().addListener?.("callDeclined", listener);
+  handle?.catch(() => {});
+  return () => void handle?.then((h) => h.remove()).catch(() => {});
 }
 
 /**
@@ -218,6 +299,15 @@ export function askForNotificationsOnGesture(): void {
   } catch {
     /* the Allow button in Settings still works */
   }
+}
+
+/** After sending in a chat: whoever writes there wants to hear the answer. */
+export function askForChatNotifications(): void {
+  if (!isPhoneApp() && !isDesktopApp()) return askForNotificationsOnGesture();
+  if (!readNotificationsEnabled()) return;
+  void notificationPermission().then((p) => {
+    if (p === "default") void requestNotificationPermission().then(syncBackgroundWatching);
+  });
 }
 
 // ── which notifications this device has already seen ───────────────────────
@@ -297,6 +387,15 @@ export function subscribeOpenNotification(listener: NotificationListener): () =>
   return () => openListeners.delete(listener);
 }
 
+const pageListeners = new Set<(path: string) => void>();
+/** A tapped notification that is about a page, not a conversation. */
+export function subscribeOpenPage(listener: (path: string) => void): () => void {
+  pageListeners.add(listener);
+  return () => pageListeners.delete(listener);
+}
+/** On a phone another app could ask for one too, so only these. */
+const isOurPage = (path: string) => /^\/(projects\/|meet#)/.test(path);
+
 function emitToast(notification: KarmNotification): void {
   for (const listener of toastListeners) listener(notification);
 }
@@ -309,12 +408,14 @@ export function openNotification(notification: KarmNotification): void {
 export async function watchNotificationTaps(
   listener: (notification: Partial<KarmNotification>) => void,
 ): Promise<() => void> {
+  const tapped = ({ sessionId, agent, path }: Tapped) => {
+    if (!path) return listener({ sessionId, agent });
+    if (isOurPage(path)) for (const open of pageListeners) open(path);
+  };
   const stops: Array<() => void> = [];
   if (isPhoneApp()) {
     try {
-      const handle = await phoneNotifications().addListener?.("notificationTap", (data) =>
-        listener({ sessionId: data.sessionId, agent: data.agent }),
-      );
+      const handle = await phoneNotifications().addListener?.("notificationTap", tapped);
       if (handle) stops.push(() => void handle.remove());
     } catch {
       /* an older phone build cannot report taps */
@@ -322,9 +423,8 @@ export async function watchNotificationTaps(
   }
   if (isDesktopApp()) {
     try {
-      const unlisten = await listen<{ sessionId?: string; agent?: string }>(
-        "karm:notification-clicked",
-        (event) => listener(event.payload ?? {}),
+      const unlisten = await listen<Tapped>("karm:notification-clicked", (event) =>
+        tapped(event.payload ?? {}),
       );
       stops.push(unlisten);
     } catch {
@@ -367,7 +467,7 @@ export function dismissNotification(id: string): void {
   activePopups.delete(id);
 }
 
-async function showSystemNotification(notification: KarmNotification): Promise<void> {
+export async function showSystemNotification(notification: SystemNotification): Promise<void> {
   const title = notification.title.slice(0, 120);
   const body = (notification.body ?? "").slice(0, 1000);
   const id = notificationNumber(notification.id);
@@ -384,6 +484,9 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
           id,
           ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
           ...(notification.agent ? { agent: notification.agent } : {}),
+          ...(notification.path ? { path: notification.path } : {}),
+          ...(notification.chat ? { chat: notification.chat } : {}),
+          ...(notification.ring ? { ring: true } : {}),
         });
       }
     } catch {
@@ -403,6 +506,7 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
           id,
           ...(notification.sessionId ? { sessionId: notification.sessionId } : {}),
           ...(notification.agent ? { agent: notification.agent } : {}),
+          ...(notification.path ? { path: notification.path } : {}),
         });
     } catch {
       /* the in-app toast still showed */
@@ -413,11 +517,14 @@ async function showSystemNotification(notification: KarmNotification): Promise<v
   if (!webNotificationsSupported()) return;
   try {
     if (Notification.permission !== "granted") return;
-    const popup = new Notification(title, { body, tag: notification.id });
+    const options = { body, tag: notification.id, renotify: !!notification.chat };
+    const popup = new Notification(title, options);
     activePopups.set(notification.id, popup);
     popup.onclick = () => {
       window.focus();
-      openNotification(notification);
+      const { path } = notification;
+      if (path) for (const open of pageListeners) open(path);
+      else openNotification({ ...notification, at: Date.now() });
       popup.close();
     };
     popup.onclose = () => activePopups.delete(notification.id);

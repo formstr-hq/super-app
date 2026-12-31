@@ -8,16 +8,18 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { Send, Video } from "lucide-react";
+import { Bell, BellOff, Send, Video } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useProfileName } from "../../lib/profileCache";
 import { isSendKey, SEND_HINT } from "../../lib/sendKey";
 import { useAuthStore } from "../../stores";
-import { meetLink, newSecret, secretIn } from "../meet/room";
+import { meetLink, newSecret, linkedSecret } from "../meet/room";
+import { askForChatNotifications } from "../notifications";
 import { when } from "../scheduleTimes";
 
+import { useAlerts } from "./alerts";
 import { useChatStore, type Chat, type ChatMessage, type Outgoing } from "./chatStore";
 
 /** What you were writing, by chat. Not kept when Karm closes. */
@@ -161,6 +163,7 @@ function Composer({
 
 function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
   const { me, messages, outgoing, send, markRead, show } = useChatStore();
+  const { muted, mute } = useAlerts();
   const navigate = useNavigate();
   const [picked, setPicked] = useState<string | null>(null);
   const channel = c.channels.find((ch) => ch.id === picked) ?? c.channels[0];
@@ -186,12 +189,14 @@ function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
 
   const write = (what: string) => {
     if (channelId) void send(c.key, channelId, what);
+    askForChatNotifications();
   };
   const call = () => {
     const secret = newSecret();
     write(`Join my call: ${meetLink(secret)}`);
     navigate(`/meet#${secret}`);
   };
+  const quiet = muted.includes(c.key);
   const missing = everyone.filter((p) => p !== me && !c.people.includes(p));
   return (
     <Box
@@ -215,6 +220,16 @@ function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
             "Nobody else is here yet"
           )}
         </Typography>
+        <Tooltip title={quiet ? "Muted on this device. Unmute" : "Mute on this device"}>
+          <IconButton
+            size="small"
+            aria-label="Mute this chat"
+            aria-pressed={quiet}
+            onClick={() => mute(c.key, !quiet)}
+          >
+            {quiet ? <BellOff size={16} /> : <Bell size={16} />}
+          </IconButton>
+        </Tooltip>
         <Button
           size="small"
           startIcon={<Video size={16} />}
@@ -286,7 +301,7 @@ function Bubble({
 }) {
   const again = useChatStore((s) => s.again);
   const navigate = useNavigate();
-  const secret = secretIn(m.text);
+  const secret = linkedSecret(m.text);
   const state = "state" in m ? m.state : null;
   return (
     <Box

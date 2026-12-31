@@ -1,16 +1,14 @@
 package com.formstr.karm;
 
 import android.Manifest;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
-import androidx.core.app.NotificationCompat;
+import android.os.Bundle;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -22,10 +20,11 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.UUID;
+import org.json.JSONArray;
+import org.json.JSONException;
 
 /**
- * System notifications for agent updates, and the switch for the foreground
+ * System notifications for agent updates and chats, and the switch for the foreground
  * service that keeps the connection alive in the background.
  * `src/karm/notifications.ts` decides what and when.
  */
@@ -37,11 +36,6 @@ import java.util.UUID;
 )
 public class KarmNotificationsPlugin extends Plugin {
 
-    private static final String CHANNEL_ID = "karm_agent";
-    private static final String CHANNEL_NAME = "Agent updates";
-    private static final String EXTRA_SESSION = "karm_notification_session";
-    private static final String EXTRA_AGENT = "karm_notification_agent";
-    private static final String EXTRA_TAP = "karm_notification_tap";
     private static final String PREFS = "karm_notifications";
     private static final String HANDLED_TAPS = "handled_taps";
     private static final int MAX_HANDLED_TAPS = 50;
@@ -51,11 +45,13 @@ public class KarmNotificationsPlugin extends Plugin {
         Intent intent = getActivity() == null ? null : getActivity().getIntent();
         handleTapIntent(intent);
         KarmListeningService.onTurnedOff = () -> notifyListeners("listeningTurnedOff", new JSObject(), true);
+        KarmDeclineReceiver.onDeclined = () -> notifyListeners("callDeclined", new JSObject());
     }
 
     @Override
     protected void handleOnDestroy() {
         KarmListeningService.onTurnedOff = null;
+        KarmDeclineReceiver.onDeclined = null;
         getContext().stopService(new Intent(getContext(), KarmListeningService.class));
     }
 
@@ -111,38 +107,49 @@ public class KarmNotificationsPlugin extends Plugin {
         String agent = call.getString("agent");
         int notificationId = call.getInt("id", title.hashCode());
 
-        Context context = getContext();
-        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_HIGH
-            );
-            channel.setDescription("Updates from your agents on your computer");
-            manager.createNotificationChannel(channel);
-        }
-
-        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (launch == null) launch = new Intent();
-        launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        if (sessionId != null && !sessionId.isEmpty()) launch.putExtra(EXTRA_SESSION, sessionId);
-        if (agent != null && !agent.isEmpty()) launch.putExtra(EXTRA_AGENT, agent);
-        launch.putExtra(EXTRA_TAP, UUID.randomUUID().toString());
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent pending = PendingIntent.getActivity(context, notificationId, launch, flags);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(pending);
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build());
+        String path = call.getString("path");
+        String chat = call.getString("chat");
+        Bundle opens = new Bundle();
+        if (sessionId != null && !sessionId.isEmpty()) opens.putString(KarmAlerts.EXTRA_SESSION, sessionId);
+        if (agent != null && !agent.isEmpty()) opens.putString(KarmAlerts.EXTRA_AGENT, agent);
+        if (path != null && !path.isEmpty()) opens.putString(KarmAlerts.EXTRA_PATH, path);
+        KarmAlerts.About about = KarmAlerts.About.AGENT;
+        if (chat != null) about = KarmAlerts.About.CHAT;
+        if (Boolean.TRUE.equals(call.getBoolean("ring", false))) about = KarmAlerts.About.CALL;
+        KarmAlerts.show(getContext(), about, notificationId, title, body, opens);
+        if (chat != null) KarmChats.told(getContext(), chat, KarmChatWorker.now());
         call.resolve();
+    }
+
+    /** The chats to look at while Karm is closed. An empty list: it stops looking. */
+    @PluginMethod
+    public void watchChats(PluginCall call) {
+        try {
+            KarmChatWorker.karmIsLive = Boolean.TRUE.equals(call.getBoolean("live", false));
+            JSArray given = call.getArray("chats");
+            if (given == null) {
+                call.resolve();
+                return;
+            }
+            JSONArray chats = new JSONArray(given.toString());
+            KarmChats.watch(getContext(), chats, KarmChatWorker.now());
+            KarmChatWorker.schedule(getContext(), chats.length() > 0);
+            call.resolve();
+        } catch (JSONException e) {
+            call.reject("These aren't chats.");
+        }
+    }
+
+    @Override
+    protected void handleOnResume() {
+        KarmChatWorker.karmIsOpen = true;
+    }
+
+    /** Until now everything was shown in Karm. */
+    @Override
+    protected void handleOnPause() {
+        KarmChatWorker.karmIsOpen = false;
+        KarmChats.told(getContext(), null, KarmChatWorker.now());
     }
 
     @PluginMethod
@@ -208,17 +215,20 @@ public class KarmNotificationsPlugin extends Plugin {
 
     private void handleTapIntent(Intent intent) {
         if (intent == null) return;
-        String sessionId = intent.getStringExtra(EXTRA_SESSION);
-        if (sessionId == null || sessionId.isEmpty()) return;
-        String agent = intent.getStringExtra(EXTRA_AGENT);
-        String tap = intent.getStringExtra(EXTRA_TAP);
-        intent.removeExtra(EXTRA_SESSION);
-        intent.removeExtra(EXTRA_AGENT);
-        intent.removeExtra(EXTRA_TAP);
+        String sessionId = intent.getStringExtra(KarmAlerts.EXTRA_SESSION);
+        String path = intent.getStringExtra(KarmAlerts.EXTRA_PATH);
+        if ((sessionId == null || sessionId.isEmpty()) && path == null) return;
+        String agent = intent.getStringExtra(KarmAlerts.EXTRA_AGENT);
+        String tap = intent.getStringExtra(KarmAlerts.EXTRA_TAP);
+        intent.removeExtra(KarmAlerts.EXTRA_SESSION);
+        intent.removeExtra(KarmAlerts.EXTRA_AGENT);
+        intent.removeExtra(KarmAlerts.EXTRA_PATH);
+        intent.removeExtra(KarmAlerts.EXTRA_TAP);
         if (tap != null && !firstTime(tap)) return;
         JSObject data = new JSObject();
-        data.put("sessionId", sessionId);
+        if (sessionId != null) data.put("sessionId", sessionId);
         if (agent != null && !agent.isEmpty()) data.put("agent", agent);
+        if (path != null) data.put("path", path);
         // Kept until the page listens: Android may deliver a tap while Karm is still starting.
         notifyListeners("notificationTap", data, true);
     }

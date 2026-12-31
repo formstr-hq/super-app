@@ -7,6 +7,7 @@ import type { KanbanBoard } from "@formstr/kanban-team";
 import { create } from "zustand";
 
 import { useAuthStore } from "../../stores/authStore";
+import { chatsLocked, watchChatsWhileClosed } from "../notifications";
 import { coordinateOf, mySharedProjects } from "../sharing";
 import { onTeamChange } from "../teamChange";
 
@@ -67,6 +68,7 @@ interface ChatStore {
   send(chat: string, channel: string, text: string): Promise<void>;
   again(id: string): Promise<void>;
   markRead(chat: string, channel: string): void;
+  addresses(): ReturnType<ConcordSession["addresses"]>;
 }
 
 let session: ConcordSession | null = null;
@@ -220,6 +222,7 @@ export const useChatStore = create<ChatStore>((set, get) => {
       const failed = get().outgoing.find((m) => m.id === id && m.state === "failed");
       if (failed) await deliver(failed);
     },
+    addresses: () => session?.addresses() ?? [],
     markRead: (chat, channel) => void session?.markRead(chat, channel).catch(() => {}),
   };
 });
@@ -241,6 +244,9 @@ export function followAccount(): () => void {
   const unfollow = useAuthStore.subscribe((now, before) => {
     if (now.pubkey !== before.pubkey || now.locked !== before.locked) {
       useChatStore.getState().stop();
+      // At the start there's no account yet, and what the phone looks for stays.
+      if (before.pubkey && now.pubkey !== before.pubkey) void watchChatsWhileClosed([], false);
+      else if (now.locked) chatsLocked();
       look();
     }
     // Signed out here: its chats leave this device.

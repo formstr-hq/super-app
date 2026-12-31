@@ -523,6 +523,15 @@ and without the list of who's on the board every card signed by a computer looks
   - The library is big (about 470 kB compressed), so it's only loaded once a project is shared with someone.
   - Keys are kept on the device encrypted, with a key only the account can open; messages only in memory. Gone at sign-out.
   - No files yet.
+- **News from chats** (`chat/ChatNews.tsx`): through the same system notifications as the agent's `notify_user` tool
+  (`karm/notifications.ts`), not through that tool: it's for agents, and needs a paired computer that is on.
+  - A call rings in Karm for 30 seconds, with Join and Decline (`Ringing.tsx`), and as a notification when nobody is looking.
+  - Settings turn off messages and calls separately; the bell in a chat mutes it. Kept per device (`alerts.ts`).
+  - **Android while Karm is closed**: `KarmChatWorker` asks the relays about every 15 minutes, Android's minimum, as Formstr's
+    mail, polls and calendar do. It has the chats' addresses, not their keys, so it says how many messages, not what they say.
+    After someone is taken off the addresses change, and it says to open Karm.
+  - "Stay connected in the background" is the existing foreground service: messages at once, and calls ring. On by itself only
+    with a paired computer. Ringing a phone without it would need a push server.
 - **Meet** (`karm/meet/`): Formstr Meet's own protocol, so a Karm call and nostr-meet.vercel.app are the same room. The link
   shared is the standalone app's, which works without Karm. The call lives in `meetStore`, not the page, so it goes on
   while you use the rest of Karm (`CallBar`).

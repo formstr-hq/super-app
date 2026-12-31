@@ -1,7 +1,15 @@
 import type { Event } from "nostr-tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MeetRoom, meetLink, newSecret, secretIn, type Peer, type Wire } from "./room";
+import {
+  MeetRoom,
+  meetLink,
+  newSecret,
+  linkedSecret,
+  secretIn,
+  type Peer,
+  type Wire,
+} from "./room";
 
 /** Relays everyone is connected to. */
 class Net {
@@ -151,5 +159,8 @@ describe("a meeting link", () => {
     expect(secretIn(`https://evil.example/#${secret}`)).toBeNull();
     expect(secretIn("https://nostr-meet.vercel.app/#short")).toBeNull();
     expect(secretIn("")).toBeNull();
+    // In a chat, a long word is a word.
+    expect(linkedSecret("congratulations")).toBeNull();
+    expect(linkedSecret(`Join my call: ${meetLink(secret)}`)).toBe(secret);
   });
 });

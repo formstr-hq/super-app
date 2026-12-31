@@ -15,9 +15,16 @@ import {
   type ConcordCommunity,
 } from "@applesauce/concord";
 import { DirectInviteFactory } from "@applesauce/concord/factories";
-import { buildInviteBundle, filterRelays, STOCK_RELAYS } from "@applesauce/concord/helpers";
+import {
+  buildInviteBundle,
+  baseRekeyGroupKey,
+  deriveKeys,
+  filterRelays,
+  STOCK_RELAYS,
+} from "@applesauce/concord/helpers";
 import type { NostrSigner } from "@formstr/core";
 import { SimplePool } from "nostr-tools/pool";
+import { hexToBytes } from "nostr-tools/utils";
 
 import type { Chat, ChatMessage } from "./chatStore";
 import { aboutRoom, roomIn, type Room } from "./rooms";
@@ -582,6 +589,34 @@ export async function openConcord(
       );
       await handle.sendEvent({
         ...{ kind: MESSAGE_KIND, content: text, created_at: now(), tags: [[ID_TAG, id]] },
+      });
+    },
+
+    /**
+     * Where each chat's messages are found on the relays, for a phone that looks
+     * while Karm is closed. That shows when something was written, but not what:
+     * reading takes the chat's key, which stays here. After something at `renewed`
+     * the messages are elsewhere, which only Karm itself can work out.
+     */
+    addresses(): {
+      key: string;
+      name: string;
+      authors: string[];
+      renewed: string;
+      relays: string[];
+    }[] {
+      return [...followed.values()].flatMap(({ community }) => {
+        const { material, metadata, channels } = community.state$.value;
+        const key = roomIn(metadata?.description, material.owner);
+        if (!key || communityOf(key) !== community) return [];
+        const authors = [...deriveKeys(material, channels).channels.values()].map((k) => k.pk);
+        const { name, relays } = { name: metadata?.name ?? material.name, relays: material.relays };
+        const renewed = baseRekeyGroupKey(
+          hexToBytes(material.community_root),
+          hexToBytes(material.community_id),
+          material.root_epoch + 1,
+        ).pk;
+        return authors.length ? [{ key, name, authors, renewed, relays }] : [];
       });
     },
 

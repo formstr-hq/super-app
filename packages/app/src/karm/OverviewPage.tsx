@@ -13,7 +13,7 @@ import { readColumns } from "./columns";
 import { ago, folderName } from "./ConversationList";
 import { InvitationRows, useInvitations } from "./Invitations";
 import { KarmScreen } from "./KarmScreen";
-import { secretIn } from "./meet/room";
+import { linkedSecret } from "./meet/room";
 import { Section } from "./projectParts";
 import type { Project } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
@@ -256,7 +256,7 @@ function Overview({ projects }: { projects: Project[] }) {
         {unread.map((c) => (
           <Row
             key={c.key}
-            title={c.last && !secretIn(c.last.text) ? c.last.text.slice(0, 140) : "Call"}
+            title={c.last && !linkedSecret(c.last.text) ? c.last.text.slice(0, 140) : "Call"}
             where={
               <>
                 {c.key.startsWith("everyone:") ? "Everyone" : c.name} · {c.unread} new

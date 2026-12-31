@@ -29,12 +29,14 @@ pub fn setup(app: &AppHandle) {
       .and_then(|value| value.as_str())
       .unwrap_or_default();
     let agent = extra.get("agent").and_then(|value| value.as_str());
-    if session_id.is_empty() && agent.is_none() {
+    let path = extra.get("path").and_then(|value| value.as_str());
+    if session_id.is_empty() && agent.is_none() && path.is_none() {
       return;
     }
     let payload = serde_json::json!({
       "sessionId": session_id,
       "agent": agent,
+      "path": path,
     });
     let _ = handle.emit("karm:notification-clicked", payload);
   });
@@ -68,6 +70,7 @@ pub fn notify_user(
   id: Option<i32>,
   session_id: Option<String>,
   agent: Option<String>,
+  path: Option<String>,
 ) -> Result<(), String> {
   let mut builder = app.notification().builder().title(title);
   if let Some(body) = body.filter(|text| !text.is_empty()) {
@@ -81,6 +84,9 @@ pub fn notify_user(
   }
   if let Some(agent) = agent.filter(|text| !text.is_empty()) {
     builder = builder.extra("agent", agent);
+  }
+  if let Some(path) = path.filter(|text| !text.is_empty()) {
+    builder = builder.extra("path", path);
   }
   builder.show().map_err(|err| err.to_string())
 }
