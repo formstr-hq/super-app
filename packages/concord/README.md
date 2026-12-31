@@ -16,8 +16,8 @@ keys like everybody else. It counts as somebody's only when both say so, and it 
 person's word is a rumor of ours in the guestbook (kind 78), and the list of members carries it in a tag of ours
 (`karm-computers`); other Concord apps skip both.
 
-**Agents work for one person, who answers for them.** Karm only lets them change cards assigned to that person, and
-assigns one that's nobody's to them first (`home-node/src/cardWork.ts`). That's Karm's rule, not Concord's: anyone's
+**Agents work for one person, who answers for them.** Karm assigns a card that's nobody's to that person before their
+agent starts on it. An agent can work on somebody else's card, but can't move it (`home-node/src/cardWork.ts`). That's Karm's rule, not Concord's: anyone's
 changed app could ignore it, under their own name. It goes for boards shared without an organization too.
 
 **Renewing the keys** can stop anywhere and be done again. Who was sent the new keys is who's a member, so a missing

@@ -155,7 +155,7 @@ function BoardPage({
             {org
               ? `Everyone in the organization sees this board. ${
                   onComputer
-                    ? "Give a card to your agent and it’s assigned to you."
+                    ? "Give your agent a card nobody has, and it’s assigned to you."
                     : "Connect to your computer to have your agents work on your cards."
                 }`
               : "Agents, docs and conversations are on your computer. Connect to it to use them."}

@@ -75,18 +75,20 @@ async function person(name: string) {
   /** What its agents were started for. */
   const started: string[] = [];
   const busy = new Set<string>();
-  const cards = new CardWork(
+  const said: string[] = [];
+  const cards: CardWork = new CardWork(
     projects,
     boards,
     {
       start: async (_agent, _cwd, projectId) => {
         const sessionId = `s${started.push(projectId)}`;
         busy.add(sessionId);
+        cards.grant(projectId, sessionId);
         return { sessionId, agent: "claude" };
       },
       stop: () => {},
       open: async () => {},
-      say: () => {},
+      say: (_, blocks) => void said.push(blocks.map((b) => b.text).join("\n")),
       busy: (s) => busy.has(s),
       isMember: (p, who) => me.team.isMember(p, who),
       agentName: () => "Claude",
@@ -101,7 +103,7 @@ async function person(name: string) {
     const { id } = boards.get(me.id).cards.find((c) => c.title === title)!;
     return cards.request("_karm/board/give", { projectId: me.id, cardId: id });
   };
-  return Object.assign(me, { work: cards, started, busy, give });
+  return Object.assign(me, { work: cards, started, busy, said, give });
 }
 type Person = Awaited<ReturnType<typeof person>>;
 
@@ -177,32 +179,42 @@ describe("agents on an organization's project", () => {
     const id = await both(asha, ben, "Plan");
     const agent = ben.work.agentBoard(ben.id, "claude");
     expect(() => agent.move(id, "doing")).toThrow("isn't assigned to anyone yet");
-    expect(() => agent.comment(id, "Hi")).toThrow("take_card");
+    agent.comment(id, "Is this still needed?");
     await agent.take(id);
     agent.move(id, "doing");
     await until(() => card(asha, "Plan")?.column === "doing");
     expect(card(asha, "Plan")!.assignees).toEqual([ben.pubkey]);
   }, 30_000);
 
-  it("leave somebody else's card alone, and can still read it", async () => {
+  it("work on somebody else's card, and leave it where it is", async () => {
     const { asha, ben } = await acme();
     const id = await both(asha, ben, "Budget", asha);
-    await expect(ben.give("Budget")).rejects.toThrow("Ben has to be assigned");
-    expect(ben.started).toEqual([]);
-    const agent = ben.work.agentBoard(ben.id, "claude");
-    expect(agent.card(id).title).toBe("Budget");
-    for (const change of [
-      () => agent.update(id, { title: "Mine" }),
-      () => agent.move(id, "review"),
-      () => agent.comment(id, "Hi"),
-      () => agent.link(id, "https://formstr.app", ""),
-    ])
-      expect(change).toThrow("has to be assigned to it too");
-    await expect(agent.take(id)).rejects.toThrow("has to be assigned");
-    // Somebody with both their names on it: either's agent may.
+    await ben.give("Budget");
+    expect(card(ben, "Budget")).toMatchObject({ column: "todo", assignees: [asha.pubkey] });
+    expect(ben.said.at(-1)).toMatch(/assigned to .*Asha.*Don't move it/);
+    const agent = ben.work.agentBoard(ben.id, "claude", "s1");
+    expect(() => agent.move(id, "review")).toThrow("only they move it");
+    await expect(agent.take(id)).rejects.toThrow("only they move it");
+    agent.link(id, "https://formstr.app", "");
+    ben.busy.clear();
+    ben.work.turnEnded("s1", { stopReason: "end_turn" });
+    // Nothing was said about it yet, so Karm does.
+    await until(() => card(asha, "Budget")!.comments.some((c) => /is done for now/.test(c.text)));
+    expect(card(asha, "Budget")).toMatchObject({ column: "todo", assignees: [asha.pubkey] });
+    expect(card(asha, "Budget")!.links).toHaveLength(1);
+    // With both their names on it, either's agent may.
     ben.boards.setAssigned(ben.id, id, ben.pubkey, true);
     agent.move(id, "doing");
     expect(card(ben, "Budget")!.column).toBe("doing");
+  }, 30_000);
+
+  it("don't take over a card somebody else's agent is working on", async () => {
+    const { asha, ben } = await acme();
+    await both(asha, ben, "Budget", asha);
+    await asha.give("Budget");
+    await until(() => card(ben, "Budget")!.column === "doing");
+    await expect(ben.give("Budget")).rejects.toThrow("An agent of Asha");
+    expect(ben.started).toEqual([]);
   }, 30_000);
 
   it("never both start when two people give the same card at once", async () => {

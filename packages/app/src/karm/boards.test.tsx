@@ -206,9 +206,9 @@ describe("who wrote what", () => {
     expect(screen.getByText(/^Review by/).textContent).toBe("Review by an agent, asked for by Bob");
   });
 
-  it("offers your agents only for cards that are yours, or nobody's", () => {
+  it("offers your agents for any card, and says when they won't move it", () => {
     const [me, bob] = ["a".repeat(64), "b".repeat(64)];
-    const offered = (assignees?: string[]) => {
+    const stays = (assignees?: string[]) => {
       const { unmount } = render(
         <MemoryRouter>
           <ProjectCardDialog
@@ -223,16 +223,16 @@ describe("who wrote what", () => {
         </MemoryRouter>,
       );
       const give = !!screen.queryByRole("button", { name: "Give to an agent" });
-      // Without the button it says why.
-      expect(!!screen.queryByText(/work on cards assigned to you/)).toBe(!give);
+      expect(give).toBe(true);
+      const said = !!screen.queryByText(/can work on it but won’t move it/);
       unmount();
-      return give;
+      return said;
     };
-    expect([offered(), offered([me]), offered([me, bob]), offered([bob])]).toEqual([
-      true,
-      true,
-      true,
+    expect([stays(), stays([me]), stays([me, bob]), stays([bob])]).toEqual([
       false,
+      false,
+      false,
+      true,
     ]);
   });
 

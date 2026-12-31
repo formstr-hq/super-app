@@ -667,7 +667,7 @@ describe("projects with an account", () => {
     expect(t.use("list_cards", {})).toMatch(/assigned to npub1/);
   });
 
-  it("let an agent take a card nobody has, and keep it off somebody else's", async () => {
+  it("let an agent take a card nobody has, and keep it from moving somebody else's", async () => {
     const t = await shared();
     const [mine, free, theirs] = [await t.addCard(), await t.addCard(), await t.addCard()];
     t.projects.setShared(t.p.projectId, { coordinate: "32301:x:y", key: "nsec1" });
@@ -686,11 +686,13 @@ describe("projects with an account", () => {
       /^Taken\.[\s\S]*assigned to Alice \(who you work for\)/,
     );
     expect((await move(free)).isError).toBe(false);
-    for (const name of ["take_card", "comment_on_card"])
-      expect(await ask(name, { card_id: theirs.id, text: "Hi" })).toMatchObject({
+    for (const name of ["take_card", "move_card"])
+      expect(await ask(name, { card_id: theirs.id, column: "doing" })).toMatchObject({
         isError: true,
-        content: [{ text: expect.stringMatching(/assigned to npub1.*Alice has to be assigned/) }],
+        content: [{ text: expect.stringMatching(/assigned to npub1.*only they move it/) }],
       });
+    const note = { card_id: theirs.id, text: "Hi" };
+    expect((await ask("comment_on_card", note)).isError).toBe(false);
   });
 
   it("show an agent two accounts' comments under different names", async () => {

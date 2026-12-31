@@ -108,8 +108,8 @@ const TOOLS: Tool[] = [
     name: "take_card",
     description:
       "On a board shared with other people: assign a card that isn't assigned to anyone to the person you " +
-      "work for, so you can work on it. Only when they asked you to work on it or to pick something up. " +
-      "Cards assigned only to someone else can't be taken, or changed.",
+      "work for, so everyone sees whose it is. Do it before you start on it, only when they asked you to " +
+      "work on it or to pick something up. Cards assigned only to someone else can't be taken.",
     properties: { card_id: CARD_ID },
     required: ["card_id"],
     run: async (b, a) => {
@@ -176,9 +176,9 @@ const TOOLS: Tool[] = [
 const BOARD_INSTRUCTIONS =
   "The board of the Karm project this conversation is about. Use it when work belongs to a card: " +
   "move the card to doing when you start, comment briefly on what happened, and move it to review " +
-  "when you're finished. If other people share the board, only work on cards assigned to the person you " +
-  "work for. When they ask you to pick something up, choose one that isn't assigned and take_card it " +
-  "first. Don't add cards the person didn't ask for. In a git repository, put notes and " +
+  "when you're finished. If other people share the board, only move cards assigned to the person you " +
+  "work for. You may work on someone else's when asked, but leave it in its column. When you're asked to " +
+  "pick something up, choose one that isn't assigned and take_card it first. Don't add cards the person didn't ask for. In a git repository, put notes and " +
   "research in the project's .karm/ folder, which git ignores, unless they're meant to be committed.";
 /** Agents read the tools once, when they start; the person can add the conversation to a project later. */
 const NO_BOARD_INSTRUCTIONS =

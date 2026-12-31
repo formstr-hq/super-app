@@ -226,12 +226,12 @@ export function ProjectCardDialog({
   const columns = useContext(ColumnsContext);
   const finished = isFinished(columns, card.column);
   const findings = hasFindings(card);
-  // An agent works for you, so on a shared board only on cards that are yours.
+  // Your agent can work on somebody else's card, but where it stands is up to them.
   const others = card.assignees ?? [];
   const notMine = !!me && others.length > 0 && !others.includes(me);
   const reviewing = card.column === "review" && !activity;
   // Its conversation can take a message whenever the agent isn't in the middle of one.
-  const canReply = !!card.sessionId && !activity && !finished && !notMine;
+  const canReply = !!card.sessionId && !activity && !finished;
 
   return (
     <AccountsShown.Provider value={accountsOn(card)}>
@@ -369,7 +369,7 @@ export function ProjectCardDialog({
                 Accept, move to Done
               </Button>
             )}
-            {(give || board) && !activity && !finished && !reviewing && !notMine && (
+            {(give || board) && !activity && !finished && !reviewing && (
               <Button
                 variant={card.agent ? "outlined" : "contained"}
                 disabled={busy || (agents.length === 0 && !board)}
@@ -393,8 +393,7 @@ export function ProjectCardDialog({
 
           {notMine && !finished && (give || board) && (
             <Typography sx={{ fontSize: 13, color: "text.secondary", mt: 1 }}>
-              Your agents work on cards assigned to you. To have one work on this, add yourself with
-              “Change people”.
+              This card isn’t assigned to you, so your agents can work on it but won’t move it.
             </Typography>
           )}
 
