@@ -16,6 +16,14 @@ const LIST = 33302;
 /** Comfortably under what relays take. */
 const FULL = 56 * 1024;
 
+/** Ours: other Concord apps skip it. */
+const LAST_EPOCH = "karm_last_epoch";
+/** When we stopped being in one, in milliseconds, and with which keys. */
+export interface Left {
+  at: number;
+  epoch: number;
+}
+
 type Json = Record<string, unknown>;
 interface Entry extends Json {
   community_id: string;
@@ -130,24 +138,27 @@ export class OrgList {
     return parts.filter((p) => p.index < last.doc.frags).sort((a, b) => a.index - b.index);
   }
 
-  /** The organizations this account is in, with the newest keys known for each. */
-  async load(): Promise<Membership[]> {
+  /** The organizations this account is in, with the newest keys known for each, and those it was in. */
+  async load(): Promise<{ orgs: Membership[]; left: Map<string, Left> }> {
     const parts = await this.read();
     const left = leftAt(parts);
     const best = new Map<string, Entry>();
     for (const e of parts.flatMap((p) => p.doc.entries)) {
       const old = best.get(idOf(e));
-      if (e.added_at > (left.get(idOf(e)) ?? 0) && (!old || newer(e.current, old.current) > 0))
+      if (e.added_at > (left.get(idOf(e))?.at ?? 0) && (!old || newer(e.current, old.current) > 0))
         best.set(idOf(e), e);
     }
-    return [...best.values()].flatMap((e) => membershipOf(e) ?? []);
+    return {
+      orgs: [...best.values()].flatMap((e) => membershipOf(e) ?? []),
+      left: new Map([...left].filter(([id]) => !best.has(id))),
+    };
   }
 
   /** Joined, or its keys or name changed. Doesn't bring back one that was left, unless `joined`. */
   save = (m: Membership, joined = false): Promise<void> =>
     this.change((parts) => {
       const id = bytesToHex(communityId(m.owner, hexToBytes(m.salt)));
-      const removedAt = leftAt(parts).get(id) ?? 0;
+      const removedAt = leftAt(parts).get(id)?.at ?? 0;
       const at = parts.find((p) => p.doc.entries.some((e) => idOf(e) === id));
       const old = at?.doc.entries.find((e) => idOf(e) === id);
       const live = !!old && old.added_at > removedAt;
@@ -191,7 +202,8 @@ export class OrgList {
       return { ...part, doc: { ...part.doc, entries } };
     });
 
-  leave = (id: string): Promise<void> =>
+  /** `epoch`: which keys we had last, to tell a used invitation from a new one. */
+  leave = (id: string, epoch = 0): Promise<void> =>
     this.change((parts) => {
       const part = parts.find((p) => p.doc.entries.some((e) => idOf(e) === id));
       if (!part) return null;
@@ -199,7 +211,11 @@ export class OrgList {
       const gone = part.doc.entries.find((e) => idOf(e) === id)!;
       const tombstones = [
         ...part.doc.tombstones.filter((t) => idOf(t) !== id),
-        { community_id: b64(id), removed_at: Math.max(Date.now(), gone.added_at) },
+        {
+          community_id: b64(id),
+          removed_at: Math.max(Date.now(), gone.added_at),
+          [LAST_EPOCH]: Math.max(epoch, epochOf(gone.current)),
+        },
       ];
       return { ...part, doc: { ...part.doc, entries, tombstones } };
     });
@@ -225,10 +241,11 @@ export class OrgList {
   }
 }
 
-function leftAt(parts: Part[]): Map<string, number> {
-  const left = new Map<string, number>();
+function leftAt(parts: Part[]): Map<string, Left> {
+  const left = new Map<string, Left>();
   for (const t of parts.flatMap((p) => p.doc.tombstones))
-    left.set(idOf(t), Math.max(left.get(idOf(t)) ?? 0, t.removed_at));
+    if (t.removed_at > (left.get(idOf(t))?.at ?? 0))
+      left.set(idOf(t), { at: t.removed_at, epoch: Number(t[LAST_EPOCH]) || 0 });
   return left;
 }
 const sorted = (v: Json): Json =>

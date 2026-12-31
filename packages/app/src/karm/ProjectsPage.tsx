@@ -72,24 +72,22 @@ export function ProjectsPage() {
   }, [connect]);
 
   const { chosen, orgs, pubkey } = useChosenOrg();
-  if (pubkey && chosen !== PERSONAL)
-    return (
-      <KarmScreen>
-        <OrgSwitcher />
-        <OrgProjects key={chosen} org={orgs.find((o) => o.id === chosen)} />
-      </KarmScreen>
-    );
-  if (!projects)
-    return (
-      <KarmScreen>
-        {pubkey && <OrgSwitcher />}
-        <ProjectsUnavailable />
-      </KarmScreen>
-    );
   // Those in an organization are shown there, for as long as they're in it.
   const elsewhere = (p: Project) =>
     !!p.shared?.org && !p.shared.removed && !!pubkey && p.account?.pubkey === pubkey;
-  return <ProjectsView projects={projects.filter((p) => !elsewhere(p))} />;
+  // One switcher for all of them: it has dialogs, which stay open when what's below it changes.
+  return (
+    <KarmScreen>
+      {(pubkey || projects) && <OrgSwitcher />}
+      {pubkey && chosen !== PERSONAL ? (
+        <OrgProjects key={chosen} org={orgs.find((o) => o.id === chosen)} />
+      ) : projects ? (
+        <ProjectsView projects={projects.filter((p) => !elsewhere(p))} />
+      ) : (
+        <ProjectsUnavailable />
+      )}
+    </KarmScreen>
+  );
 }
 
 /** Projects on this computer, plus the account's shared ones it doesn't have. */
@@ -125,8 +123,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
   );
 
   return (
-    <KarmScreen>
-      <OrgSwitcher />
+    <>
       <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2.5 }}>
         <Typography component="h1" variant="h5" sx={{ fontWeight: 600, flex: 1 }}>
           Projects
@@ -207,6 +204,6 @@ function ProjectsView({ projects }: { projects: Project[] }) {
           onSaved={(p) => navigate(`/projects/${p.id}`)}
         />
       )}
-    </KarmScreen>
+    </>
   );
 }

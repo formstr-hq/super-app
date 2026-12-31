@@ -8,7 +8,7 @@ import { boardOf, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { generateSecretKey, SimplePool, type Event, type Filter } from "nostr-tools";
 import { useWebSocketImplementation as setWebSocket } from "nostr-tools/pool";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 
 import { testRelay } from "./testRelay.js";
@@ -357,6 +357,25 @@ describe("an organization", () => {
     await expect(Org.join(old, dev.signer, dev.net)).rejects.toThrow("too old");
     await o.caraOrg.sync();
     expect((await joinLatest(dev)).epoch).toBe(1);
+  });
+
+  it("can renew the keys on a relay that refuses old events", async () => {
+    const o = await acme();
+    const now = Date.now();
+    // As relay.formstr.app does after an hour. Everything here was made two hours ago.
+    relay.refuses = (e) => e.created_at * 1000 < now + 3_600_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: now + 7_200_000 });
+    try {
+      await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+      await o.caraOrg.sync();
+      expect(o.caraOrg.epoch).toBe(1);
+      expect(o.caraOrg.projects().map((p) => p.name)).toEqual(["Website"]);
+      const { org } = await another(o);
+      expect(org.projects().map((p) => p.name)).toEqual(["Website"]);
+    } finally {
+      vi.useRealTimers();
+      relay.refuses = () => false;
+    }
   });
 
   it("can let somebody removed back in", async () => {

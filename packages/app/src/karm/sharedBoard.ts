@@ -137,6 +137,7 @@ export function readCards(
         agent: worker?.[1] || undefined,
         agentName: nameOf(worker?.[4]),
         model: nameOf(worker?.[5]),
+        workingUntil: worker?.[6] || undefined,
         runFor: HEX.test(worker?.[2] ?? "")
           ? { pubkey: worker![2], name: names.get(worker![2]) ?? nameOf(worker![3]) }
           : undefined,

@@ -38,16 +38,16 @@ beforeEach(async () => {
   me = signerOf();
   acme = (await Org.create("Acme", signerOf(), net, ["wss://r.example"])).membership();
 });
-const names = async () => (await new OrgList(me, net).load()).map((m) => m.name);
+const names = async () => (await new OrgList(me, net).load()).orgs.map((m) => m.name);
 
 it("has the same organizations on another device, with their newest keys", async () => {
   const list = new OrgList(me, net);
   await list.save(acme, true);
-  expect(await new OrgList(me, net).load()).toEqual([acme]);
+  expect((await new OrgList(me, net).load()).orgs).toEqual([acme]);
   await list.save({ ...acme, root: "ab".repeat(32), epoch: 1 });
   // A device that's behind doesn't undo it.
   await list.save(acme);
-  expect((await list.load())[0]).toMatchObject({ epoch: 1, root: "ab".repeat(32) });
+  expect((await list.load()).orgs[0]).toMatchObject({ epoch: 1, root: "ab".repeat(32) });
 });
 
 it("doesn't write when nothing changed", async () => {

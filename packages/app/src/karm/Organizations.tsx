@@ -35,6 +35,7 @@ import {
   addProjectTo,
   chooseOrg,
   createOrg,
+  newOrgKey,
   declineOrg,
   joinOrg,
   loadOrgs,
@@ -219,31 +220,35 @@ const keyFile = (name: string, key: string): [string, string] => [
   `Organization key of ${name}\n\n${key}\n\nTogether with its passphrase, this key owns the organization. Keep them in different places.\nTo share it with another owner, send the key one way and the passphrase another way.\n`,
 ];
 
-/** First its name and passphrase, then the key that owns it, which has to be saved. */
+/** Its name and passphrase, then the key that owns it. Only once that's saved is it made. */
 function NewOrg({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [key, setKey] = useState<string | null>(null);
+  const [key, setKey] = useState<ReturnType<typeof newOrgKey> | null>(null);
   const [saved, setSaved] = useState(false);
   const fits = new TextEncoder().encode(name.trim()).length <= 64;
   const good = !!name.trim() && fits && passphrase.length >= MIN_PASSWORD && passphrase === again;
 
-  const make = async () => {
+  const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setProblem(null);
     try {
-      // Locking the key keeps the page busy for a moment.
-      await letPaint();
-      setKey(await createOrg(name.trim(), passphrase));
+      await work();
     } catch (e) {
       setProblem(notSaved(e));
     } finally {
       setBusy(false);
     }
   };
+  const makeKey = () =>
+    run(async () => {
+      // Locking the key keeps the page busy for a moment.
+      await letPaint();
+      setKey(newOrgKey(passphrase));
+    });
 
   if (key)
     return (
@@ -251,10 +256,10 @@ function NewOrg({ onClose }: { onClose: () => void }) {
         <DialogTitle sx={{ fontSize: 18 }}>Save the organization key</DialogTitle>
         <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           <Typography sx={{ fontSize: 14 }}>
-            {name.trim()} is ready, and you’re its admin. This key owns it: you need it to make
-            others admins. It only opens with your passphrase.
+            This key will own {name.trim()}: you need it to make others admins. It only opens with
+            your passphrase.
           </Typography>
-          <RecoveryKey value={key} file={keyFile(name.trim(), key)} />
+          <RecoveryKey value={key.locked} file={keyFile(name.trim(), key.locked)} />
           <Typography sx={{ fontSize: 14 }}>
             Karm doesn’t keep it, and can’t show it again. To share ownership, send the key one way
             and the passphrase another way.
@@ -263,10 +268,23 @@ function NewOrg({ onClose }: { onClose: () => void }) {
             control={<Checkbox checked={saved} onChange={(e) => setSaved(e.target.checked)} />}
             label="I’ve saved the key and the passphrase"
           />
+          <Problem text={problem} />
         </DialogContent>
         <DialogActions>
-          <Button variant="contained" disabled={!saved} onClick={onClose}>
-            Done
+          <Button color="inherit" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={!saved || busy}
+            onClick={() =>
+              void run(async () => {
+                await createOrg(name.trim(), key.secret);
+                onClose();
+              })
+            }
+          >
+            {busy ? "Creating…" : "Create organization"}
           </Button>
         </DialogActions>
       </Dialog>
@@ -277,7 +295,7 @@ function NewOrg({ onClose }: { onClose: () => void }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (good) void make();
+          if (good) void makeKey();
         }}
       >
         <DialogTitle sx={{ fontSize: 18 }}>New organization</DialogTitle>
@@ -312,7 +330,7 @@ function NewOrg({ onClose }: { onClose: () => void }) {
             Cancel
           </Button>
           <Button type="submit" variant="contained" disabled={!good || busy}>
-            {busy ? "Creating…" : "Create organization"}
+            {busy ? "One moment…" : "Continue"}
           </Button>
         </DialogActions>
       </form>

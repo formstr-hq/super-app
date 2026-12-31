@@ -241,6 +241,18 @@ export class Org {
   static idOf = ({ owner, salt }: Pick<Membership, "owner" | "salt">): string =>
     bytesToHex(communityId(owner, hexToBytes(salt)));
 
+  /** Is this Karm's, rather than another Concord app's? Undefined if the relays don't have it. */
+  static async isKarms(
+    keys: Membership,
+    signer: Signer,
+    relays: Relays,
+  ): Promise<boolean | undefined> {
+    const org = await Org.open(keys, signer, relays);
+    const editions = await org.editions();
+    if (!editions.length) return undefined;
+    return !!foldRoster(org.cid, keys.owner, editions).metadata()?.custom?.["karm/org"];
+  }
+
   /** What to keep on this device, secret. */
   membership = (): Membership => ({ ...this.keys });
 

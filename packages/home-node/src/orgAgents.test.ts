@@ -217,6 +217,33 @@ describe("agents on an organization's project", () => {
     expect(ben.started).toEqual([]);
   }, 30_000);
 
+  it("don't start on your own card either while somebody else's agent is on it", async () => {
+    const { asha, ben } = await acme();
+    await both(asha, ben, "Budget", asha);
+    await ben.give("Budget");
+    await until(() => card(asha, "Budget")!.runFor);
+    await expect(asha.give("Budget")).rejects.toThrow("An agent of Ben");
+    expect(asha.started).toEqual([]);
+    expect(card(ben, "Budget")!.sessionId).toBe("s1");
+    // Once it's done, anybody's may.
+    ben.busy.clear();
+    ben.work.turnEnded("s1", { stopReason: "end_turn" });
+    await until(() =>
+      asha.give("Budget").then(
+        () => true,
+        () => false,
+      ),
+    );
+  }, 30_000);
+
+  it("say once that they're done, however long the conversation goes on", async () => {
+    const { asha, ben } = await acme();
+    await both(asha, ben, "Budget", asha);
+    await ben.give("Budget");
+    for (let i = 0; i < 3; i++) ben.work.turnEnded("s1", { stopReason: "end_turn" });
+    expect(card(ben, "Budget")!.comments).toHaveLength(1);
+  }, 30_000);
+
   it("never both start when two people give the same card at once", async () => {
     const { asha, ben } = await acme();
     for (const n of [1, 2, 3]) {

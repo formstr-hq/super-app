@@ -119,7 +119,10 @@ export class CardWork {
     private readonly startLimitMs = 60_000,
     /** Long enough for somebody else's claim to a card, made at the same moment, to arrive. */
     private readonly claimMs = 1500,
-  ) {}
+  ) {
+    this.sayWhoWorks();
+    setInterval(() => this.sayWhoWorks(), WORKING_MS / 3).unref();
+  }
 
   // ── Whose card it is ──
 
@@ -133,13 +136,39 @@ export class CardWork {
     return `This card is assigned to ${who}, so only they move it. You can still work on it: comment on it when you're done.`;
   }
 
-  /** Two agents of different people on one card would lose track of each other's conversation. */
-  private checkNotBusyElsewhere(projectId: string, cardId: string, person?: Account): void {
-    const card = this.boards.card(projectId, cardId);
-    const { runFor } = card;
-    if (!this.notTheirs(projectId, card, person) || card.column !== "doing") return;
-    if (card.agent && runFor && runFor.pubkey !== person?.pubkey)
-      throw new Error(`An agent of ${accountName(runFor, person)} is working on this card.`);
+  /**
+   * Two agents on one card would lose track of each other's conversation. Not
+   * said by a computer that went off halfway for long: it has to say it again.
+   */
+  private async checkNotBusyElsewhere(projectId: string, cardId: string): Promise<void> {
+    if (!this.projects.find(projectId).shared) return;
+    // Without the relays, what's known here has to do.
+    await this.talk.upToDate?.(projectId, cardId)?.catch(() => {});
+    const { workingUntil, sessionId, runFor } = this.boards.card(projectId, cardId);
+    if (sessionId || !(Date.parse(workingUntil ?? "") > Date.now())) return;
+    const me = this.projects.accountOf(projectId);
+    throw new Error(
+      `An agent of ${runFor ? accountName(runFor, me) : "somebody else"} is working on this card.`,
+    );
+  }
+
+  private readonly workingUntil = () => new Date(Date.now() + WORKING_MS).toISOString();
+
+  /** Say again that agents here are working, or that they aren't since Karm was closed. */
+  private sayWhoWorks(): void {
+    for (const p of this.projects.list())
+      try {
+        if (!p.shared) continue;
+        for (const c of this.boards.get(p.id).cards)
+          if (c.sessionId && c.workingUntil)
+            this.boards.setWorking(
+              p.id,
+              c.id,
+              this.talk.busy(c.sessionId) ? this.workingUntil() : undefined,
+            );
+      } catch {
+        /* a damaged board says so when it's opened */
+      }
   }
 
   /**
@@ -454,6 +483,8 @@ export class CardWork {
     const taken = !end.error && end.stopReason !== "cancelled" && end.stopReason !== "refusal";
     if (passing && taken && this.boards.get(projectId).cards.some((c) => c.id === passing.cardId))
       this.boards.markSent(projectId, passing.cardId, passing.comments);
+    for (const c of this.boards.get(projectId).cards)
+      if (c.sessionId === sessionId && c.workingUntil) this.boards.setWorking(projectId, c.id);
     const all = this.boards.get(projectId).cards;
     // Only the review itself: the person may go on talking to the reviewer after it.
     const reviewed = this.before.has(sessionId)
@@ -461,12 +492,15 @@ export class CardWork {
       : undefined;
     if (reviewed) this.reviewEnded(projectId, reviewed, sessionId, end);
     const person = asked?.by ?? this.accountIn(projectId, sessionId);
-    // Somebody else's stays where they have it, so it can be in any column.
+    // Somebody else's stays where they have it, so it can be in any column. Only
+    // the work itself: the person may go on talking to the agent after it.
     const cards = all.filter(
       (c) =>
         c.sessionId === sessionId &&
         (c.column === "doing" ||
-          (this.notTheirs(projectId, c, person) && !this.finished(projectId, c))),
+          (this.before.has(sessionId) &&
+            this.notTheirs(projectId, c, person) &&
+            !this.finished(projectId, c))),
     );
     for (const card of cards) {
       const me = this.accountIn(projectId, sessionId);
@@ -653,7 +687,7 @@ export class CardWork {
     try {
       const person = asked?.by ?? this.projects.accountOf(project.id);
       await this.claim(project.id, card.id, person);
-      this.checkNotBusyElsewhere(project.id, card.id, person);
+      await this.checkNotBusyElsewhere(project.id, card.id);
       const {
         sessionId,
         agent,
@@ -664,6 +698,7 @@ export class CardWork {
       const me = this.accountIn(project.id, sessionId);
       const agentName = this.talk.agentName(agent);
       this.boards.assign(project.id, card.id, agent, sessionId, me, { agentName, model: working });
+      if (project.shared) this.boards.setWorking(project.id, card.id, this.workingUntil());
       if (asked) {
         const whose = me ? `${accountName(me, me)}'s ` : "";
         const what = `${whose}${agentName}${working ? ` (${working})` : ""}`;
@@ -714,6 +749,7 @@ export class CardWork {
       const me = this.projects.accountOf(project.id);
       this.boards.grant(project.id, card.sessionId, me);
       this.boards.setRunFor(project.id, card.id, me);
+      if (project.shared) this.boards.setWorking(project.id, card.id, this.workingUntil());
       const next = this.moveIfTheirs(project.id, card.id, "doing", me);
       const findings = this.pass(next, card.sessionId);
       this.send(next, card.sessionId, [
@@ -781,6 +817,8 @@ export class CardWork {
   }
 }
 
+/** For how long others take a computer's word that its agent is working. Said again well before. */
+const WORKING_MS = 30 * 60_000;
 const MAX_INSTRUCTIONS = 4000;
 /** A little under what a comment may hold. */
 const MAX_ANSWER = 7900;

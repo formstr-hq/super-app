@@ -86,11 +86,12 @@ export async function seal(
   return { seal: signed, rumor: withId };
 }
 
+/** Dated now, also around something signed long ago: some relays refuse old events. What's inside keeps its date. */
 export const wrap = (sealed: Event, to: Stream): Event =>
   finalizeEvent(
     {
       kind: WRAP,
-      created_at: sealed.created_at,
+      created_at: now(),
       tags: [["p", getPublicKey(generateSecretKey())]],
       content: nip44.v2.encrypt(JSON.stringify(sealed), to.read.conv),
     },

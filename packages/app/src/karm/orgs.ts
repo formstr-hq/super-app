@@ -17,6 +17,7 @@ import {
   RemovedError,
   type Channel,
   type Invitation,
+  type Left,
   type Membership,
   type Relays,
 } from "@formstr/concord";
@@ -119,6 +120,22 @@ const declinedOf = (account: string): string[] =>
 const invitationId = (i: Invitation) => `${orgIdOf(i)}:${i.from}:${i.at}`;
 
 let list = new OrgList(signer, relays);
+/** Those this account was in, by id. */
+let ended = new Map<string, Left>();
+/** Which are Karm's: other Concord apps make chat groups the same way. */
+const karms = new Map<string, boolean>();
+async function isKarms(keys: Membership): Promise<boolean | undefined> {
+  const id = Org.idOf(keys);
+  const known = karms.get(id) ?? (await Org.isKarms(keys, signer, relays));
+  if (known !== undefined) karms.set(id, known);
+  return known;
+}
+/** Let us in once already. After a removal the keys change, so a new one has newer keys. */
+function isUsed({ bundle, at }: Invitation): boolean {
+  const end = ended.get(Org.idOf(bundle));
+  if (!end || bundle.epoch > end.epoch) return false;
+  return bundle.epoch < end.epoch || at * 1000 <= end.at;
+}
 
 /** Keep an organization's keys: here at once, and in the account's list for its other devices. */
 function keeper(account: string, idOf: () => string) {
@@ -220,8 +237,9 @@ async function forget(org: Org, removed: boolean): Promise<void> {
     version: s.version + 1,
     ...(removed ? { removedFrom: [...s.removedFrom, org.name] } : {}),
   }));
+  ended.set(org.id, { at: Date.now(), epoch: org.epoch });
   listeners.forEach((l) => l(org.id));
-  await list.leave(org.id).catch(() => {});
+  await list.leave(org.id, org.epoch).catch(() => {});
 }
 
 // ── Listening for news ──
@@ -287,6 +305,7 @@ export async function loadOrgs(account: string): Promise<void> {
   if (get().account !== account) {
     for (const id of [...watches.keys()]) unlisten(id);
     list = new OrgList(signer, relays);
+    ended = new Map();
     set((s) => ({ ...EMPTY, account, version: s.version + 1 }));
   }
   set({ loading: true, problem: null });
@@ -307,12 +326,16 @@ export async function loadOrgs(account: string): Promise<void> {
     for (const keys of await keptOf(account)) await put(keys);
     // One made or joined meanwhile isn't in the answer yet.
     const before = new Set(get().orgs);
-    const saved = await list.load();
+    const { orgs: saved, left: over } = await list.load();
     if (stale()) return;
-    for (const keys of saved) await put(keys);
-    const ids = new Set(await Promise.all(saved.map(async (k) => (await open(account, k)).id)));
-    // Left on another device.
-    const gone = (org: Org) => before.has(org) && !ids.has(org.id);
+    ended = over;
+    for (const keys of saved) {
+      const known = get().orgs.some((o) => o.id === Org.idOf(keys));
+      if (known || (await isKarms(keys)) !== false) await put(keys);
+    }
+    if (stale()) return;
+    // Left on another device. Only if the list says so: without the list nothing is thrown away.
+    const gone = (org: Org) => before.has(org) && over.has(org.id);
     for (const org of get().orgs)
       if (gone(org)) {
         unlisten(org.id);
@@ -321,6 +344,7 @@ export async function loadOrgs(account: string): Promise<void> {
     set((s) => ({ orgs: s.orgs.filter((o) => !gone(o)), loaded: true }));
     const { chosen } = get();
     if (chosen !== PERSONAL && !get().orgs.some((o) => o.id === chosen)) chooseOrg(PERSONAL);
+    const endedBefore = ended.size;
     await Promise.all([
       findInvitations().catch(() => {}),
       ...get().orgs.map((org) =>
@@ -330,6 +354,8 @@ export async function loadOrgs(account: string): Promise<void> {
         ),
       ),
     ]);
+    // What we just learned we're no longer in can have invited us again.
+    if (ended.size > endedBefore && !stale()) await findInvitations().catch(() => {});
   } catch (e) {
     if (!stale()) set({ problem: message(e) });
   } finally {
@@ -340,7 +366,11 @@ export async function loadOrgs(account: string): Promise<void> {
 async function findInvitations(): Promise<void> {
   const { account } = get();
   if (!account) return;
-  const found = await Org.invitations(signer, relays);
+  const all = await Org.invitations(signer, relays);
+  const theirs = await Promise.all(
+    all.map(async (i) => !isUsed(i) && (await isKarms(i.bundle)) === true),
+  );
+  const found = all.filter((_, n) => theirs[n]);
   if (get().account !== account) return;
   const declined = declinedOf(account);
   const seen = new Set<string>();
@@ -393,15 +423,21 @@ async function me(): Promise<string> {
 }
 
 async function enter(account: string, invitation: Invitation): Promise<Org> {
-  let id = "";
+  const id = Org.idOf(invitation.bundle);
   const org = await Org.join(
     invitation,
     signer,
     relays,
     keeper(account, () => id),
   );
-  id = org.id;
-  await list.save(org.membership(), true);
+  try {
+    await list.save(org.membership(), true);
+  } catch (e) {
+    // Not in it after all, as far as the person knows: they're told to try again.
+    localStorage.removeItem(fileOf(account, id));
+    throw e;
+  }
+  ended.delete(id);
   await keeper(account, () => id)(org.membership());
   return org;
 }
@@ -418,16 +454,23 @@ function show(org: Org): void {
 }
 
 /**
- * Make an organization, with its own new key. Whoever has that key owns it, so
- * it's only ever given out locked with a passphrase, and never kept here. The
- * person who makes it works in it as an admin.
+ * A key to own a new organization with. Whoever has it owns it, so it's only
+ * ever given out locked with a passphrase, and never kept here.
  */
-export async function createOrg(name: string, passphrase: string): Promise<string> {
-  const account = await me();
+export function newOrgKey(passphrase: string): { secret: Uint8Array; locked: string } {
   const secret = generateSecretKey();
-  const locked = lockKey(nip19.nsecEncode(secret), passphrase);
+  return { secret, locked: lockKey(nip19.nsecEncode(secret), passphrase) };
+}
+
+/**
+ * Make an organization, once its key has been saved. The person who makes it
+ * works in it as an admin, and is one before it's in their list: if this stops
+ * halfway, they're not left with one nobody can manage. It can be done again.
+ */
+export async function createOrg(name: string, secret: Uint8Array): Promise<void> {
+  const account = await me();
   const owner = await Org.create(name, new LocalSigner(secret), relays, SHARED_BOARD_RELAYS);
-  const admin = await owner.addAdminRole();
+  await owner.giveRoles(account, [await owner.addAdminRole()]);
   const { owner: from, ...keys } = owner.membership();
   const { salt, root, epoch, controlPk, name: called } = keys;
   const org = await enter(account, {
@@ -435,11 +478,8 @@ export async function createOrg(name: string, passphrase: string): Promise<strin
     at: 0,
     bundle: { owner: from, salt, root, epoch, controlPk, relays: keys.relays, name: called },
   });
-  await owner.giveRoles(account, [admin]);
-  await org.sync();
   show(org);
   void syncOrg(org).catch(() => {});
-  return locked;
 }
 
 export async function joinOrg(invitation: Invitation): Promise<void> {

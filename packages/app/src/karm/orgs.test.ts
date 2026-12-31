@@ -13,6 +13,8 @@ const world = vi.hoisted(() => ({
   events: [] as Event[],
   sk: null as unknown as ReturnType<typeof generateSecretKey>,
   down: false,
+  /** Nothing can be sent from this event on. */
+  sends: Infinity,
 }));
 
 /** One relay for everyone, and whoever is signed in signs. */
@@ -32,7 +34,7 @@ vi.mock("./sharing", async () => {
       return world.events.filter((e) => matchFilter(f, e));
     },
     publish: async (_: string[], e: Event) => {
-      if (world.down) throw new Error("No relay accepted the change");
+      if (world.down || world.sends-- <= 0) throw new Error("No relay accepted the change");
       if (e.kind >= 30000)
         world.events = world.events.filter(
           (x) => x.kind !== e.kind || x.pubkey !== e.pubkey || d(x) !== d(e),
@@ -69,6 +71,7 @@ import {
   leaveOrg,
   loadOrgs,
   makeAdmin,
+  newOrgKey,
   orgBoards,
   PERSONAL,
   removeMember,
@@ -100,12 +103,15 @@ let key: string;
 beforeEach(async () => {
   world.events = [];
   world.down = false;
+  world.sends = Infinity;
   localStorage.clear();
   chooseOrg(PERSONAL);
   asha = person();
   ben = person();
   await as(asha);
-  key = await createOrg("Acme", "correct horse");
+  const made = newOrgKey("correct horse");
+  key = made.locked;
+  await createOrg("Acme", made.secret);
 });
 const join = async (who: Person) => {
   await inviteTo(state().orgs[0], who.pubkey);
@@ -225,6 +231,84 @@ describe("organizations in the app", () => {
     await removeMember(await as(asha), ben.pubkey);
     await as(computer);
     expect(state().orgs).toEqual([]);
+  });
+
+  it("never leaves an organization nobody can manage when making it stops halfway", async () => {
+    let made = false;
+    for (let sends = 0; !made; sends++) {
+      await as(person());
+      world.sends = sends;
+      made = await createOrg("Half", generateSecretKey()).then(
+        () => true,
+        () => false,
+      );
+      world.sends = Infinity;
+      const pubkey = state().account!;
+      useOrgsStore.setState({ account: null });
+      await loadOrgs(pubkey);
+      for (const org of state().orgs)
+        expect([sends, roleIn(org, pubkey).role]).toEqual([sends, "admin"]);
+    }
+  });
+
+  it("doesn't show a used invitation again after leaving, or being removed", async () => {
+    await join(ben);
+    await leaveOrg(state().orgs[0]);
+    for (const device of ["same", "new"] as const) {
+      await as(ben, device);
+      expect([device, state().invitations]).toEqual([device, []]);
+    }
+    // Invitations are dated in whole seconds.
+    await new Promise((r) => setTimeout(r, 1000));
+    await inviteTo(await as(asha), ben.pubkey);
+    await as(ben);
+    await joinOrg(state().invitations[0]);
+    await removeMember(await as(asha), ben.pubkey);
+    for (const device of ["same", "same", "new"] as const) {
+      await as(ben, device);
+      expect([device, state().invitations]).toEqual([device, []]);
+    }
+  });
+
+  it("shows a new invitation, also one sent before the old membership was seen to end", async () => {
+    await join(ben);
+    await removeMember(await as(asha), ben.pubkey);
+    await inviteTo(state().orgs[0], ben.pubkey);
+    await as(ben);
+    expect(state().removedFrom).toEqual(["Acme"]);
+    expect(state().invitations).toHaveLength(1);
+    await joinOrg(state().invitations[0]);
+    expect(state().orgs).toHaveLength(1);
+  });
+
+  it("leaves groups made by other Concord apps to those apps", async () => {
+    const { signer, teamRelays } = await import("./sharing");
+    const { Org, OrgList } = await import("@formstr/concord");
+    const net = {
+      query: (f: Filter) => teamRelays.querySync([], f),
+      publish: (e: Event) => teamRelays.publish([], e),
+    };
+    const chat = await Org.create("Chat", signer, net, ["wss://r"]);
+    const raw = chat as unknown as { edit(vsk: number, id: string, c: unknown): Promise<void> };
+    await raw.edit(0, chat.id, { name: "Chat", relays: ["wss://r"] });
+    await chat.invite(ben.pubkey);
+    await as(ben);
+    expect(state().invitations).toEqual([]);
+    // Joined in the other app, which uses the same list.
+    await new OrgList(signer, net).save(chat.membership(), true);
+    for (const device of ["same", "new"] as const) {
+      await as(ben, device);
+      expect(state().orgs.map((o) => o.name)).toEqual([]);
+    }
+    expect((await new OrgList(signer, net).load()).orgs).toHaveLength(1);
+  });
+
+  it("keeps an organization's keys when the account's list can't be found", async () => {
+    world.events = world.events.filter((e) => e.kind !== 33302);
+    for (let i = 0; i < 2; i++) {
+      await as(asha);
+      expect(state().orgs.map((o) => o.name)).toEqual(["Acme"]);
+    }
   });
 
   it("keeps showing organizations when no relay can be reached", async () => {
