@@ -162,8 +162,10 @@ interface AgentState {
   connect(): Promise<void>;
   /** Check the connection, or try again, right now. */
   retryNow(): void;
-  /** `voice`: you said it, and will hear the reply (conversation mode). */
-  send(text: string, opts?: { voice?: boolean }): void;
+  /** `voice`: you said it, and will hear the reply (conversation mode). `steer`: send it now. */
+  send(text: string, opts?: { voice?: boolean; steer?: boolean }): void;
+  /** Send a queued message now, interrupting what the agent is doing. */
+  sendNow(id: string): Promise<void>;
   /** Your answer about a message that waits for one (`unsent: "ask"`). */
   sendWaiting(id: string, yes: boolean): void;
   answer(id: string, optionId: string | null): void;
@@ -425,7 +427,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }, SLOW_MS);
     try {
       const extra = [m.about?.intro, m.voice && VOICE_INTRO].filter(Boolean).join("\n\n");
-      const stop = await c.prompt(m.text, extra || undefined, c.messageIds ? m.id : undefined);
+      const stop = await c.prompt(
+        m.text,
+        extra || undefined,
+        c.messageIds ? m.id : undefined,
+        m.steer ? { steer: true } : undefined,
+      );
       arrived(m.id);
       if (!stillActive()) return;
       if (stop === "max_tokens" || stop === "max_turn_requests")
@@ -973,6 +980,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         text: t,
         about: get().about,
         ...(opts?.voice ? { voice: true } : {}),
+        ...(opts?.steer ? { steer: true } : {}),
         at: Date.now(),
       };
       addUnsent(message);
@@ -992,6 +1000,16 @@ export const useAgentStore = create<AgentState>((set, get) => {
       set({ about: null });
       if (client) flush();
       else if (!connecting) get().retryNow();
+    },
+
+    async sendNow(id) {
+      const c = client;
+      if (!c) return;
+      try {
+        await c.steer(id);
+      } catch {
+        /* the connection handles it; the message stays queued */
+      }
     },
 
     sendWaiting(id, yes) {

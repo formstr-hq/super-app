@@ -80,6 +80,8 @@ export interface LiveSession {
   cwd?: string;
   /** A permission question is waiting for an answer. */
   waiting: boolean;
+  /** Messages waiting for the current turn: their `_meta.karm.messageId`s. */
+  queued?: string[];
 }
 
 /** What session/new and session/load answer with (any of these, by agent age). */
@@ -454,14 +456,33 @@ export class AcpClient {
    * `extra` goes to the agent as a second block (e.g. what the project is).
    * With an id, sending the same message again is safe (if `messageIds`).
    */
-  async prompt(text: string, extra?: string, messageId?: string): Promise<StopReason> {
+  async prompt(
+    text: string,
+    extra?: string,
+    messageId?: string,
+    opts?: { steer?: boolean },
+  ): Promise<StopReason> {
     if (!this.sessionId) throw new Error("call connect() first");
+    const meta = {
+      ...(messageId ? { messageId } : {}),
+      ...(opts?.steer ? { steer: true } : {}),
+    };
     const res = await this.peer.request<{ stopReason: StopReason }>("session/prompt", {
       sessionId: this.sessionId,
       prompt: [{ type: "text", text }, ...(extra ? [{ type: "text", text: extra }] : [])],
-      ...(messageId ? { _meta: { karm: { messageId } } } : {}),
+      ...(Object.keys(meta).length ? { _meta: { karm: meta } } : {}),
     });
     return res.stopReason;
+  }
+
+  /** Interrupt the current turn and send a queued message next. */
+  async steer(messageId: string): Promise<boolean> {
+    if (!this.sessionId) return false;
+    const res = await this.peer.request<{ steered?: boolean }>("_karm/steer", {
+      sessionId: this.sessionId,
+      messageId,
+    });
+    return !!res?.steered;
   }
 
   /** Interrupt the current turn (notification, no response). */

@@ -49,6 +49,8 @@ export class Computer {
   old = false;
   /** Everything the computer sends gets lost. */
   mute = false;
+  /** Conversations whose running turn was cancelled. */
+  readonly cancels: string[] = [];
   private pendingPrompts: Array<{ sessionId: string; answer: (result: unknown) => void }> = [];
   private stopNow: (() => void) | null = null;
   hub: AgentHub | null = null;
@@ -170,6 +172,15 @@ export class Computer {
             say(id, "agent_message_chunk", `re: ${text}`);
             if (!this.busy) answer({ stopReason: "end_turn" });
             else this.pendingPrompts.push({ sessionId: id, answer });
+          }
+          if (m.method === "session/cancel") {
+            this.cancels.push(id);
+            const remaining: typeof this.pendingPrompts = [];
+            for (const p of this.pendingPrompts) {
+              if (p.sessionId === id) p.answer({ stopReason: "cancelled" });
+              else remaining.push(p);
+            }
+            this.pendingPrompts = remaining;
           }
         }),
     };

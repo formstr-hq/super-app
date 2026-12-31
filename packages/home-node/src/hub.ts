@@ -26,6 +26,9 @@
  * - A message with an id (`_meta.karm.messageId`) reaches the agent once, however
  *   often it's sent: devices send again when they can't tell whether it arrived.
  *   `_karm/accepted` says it did.
+ * - A message sent while the agent is working waits its turn. With
+ *   `_meta.karm.steer`, or `_karm/steer` for one already queued, the current turn
+ *   is interrupted and that message goes next.
  * - Conversations about a project get that project's board as tools (an MCP
  *   server on this computer), and Formstr Pages if it keeps its docs there. A card given to an agent becomes a
  *   conversation the hub starts itself (cardWork.ts), and so does each run of a
@@ -107,6 +110,8 @@ export interface LiveSessionInfo {
   cwd?: string;
   /** Waiting for someone to answer a permission question. */
   waiting: boolean;
+  /** Messages waiting for the current turn: their `_meta.karm.messageId`s. */
+  queued?: string[];
 }
 
 interface Client {
@@ -174,6 +179,8 @@ interface Live {
   busy: boolean;
   /** Messages the agent hasn't finished answering. */
   prompts: number;
+  /** Prompts waiting for the one in flight to finish: ACP takes one at a time. */
+  queued: Array<{ id: string; pending: Pending }>;
   /** What the agent has said since its last tool call: at the end of its turn, its answer. */
   answer: string;
   cwd?: string;
@@ -182,6 +189,8 @@ interface Live {
   /** The agent used notify_user during this turn, so its end needn't notify again. */
   notified?: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** Waiting for the agent to stop after a cancel; closed if it doesn't. */
+  stopTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface Running {
@@ -444,8 +453,19 @@ export class AgentHub {
         // A device that just reconnected can still have its old connection here.
         .filter((name, i, all) => all.indexOf(name) === i);
       const waiting = [...this.permissions.values()].some((p) => p.sessionId === s.id);
+      const queued = s.queued
+        .map((item) => messageIdOf(item.pending.params))
+        .filter((id): id is string => !!id);
       if (devices.length || s.busy || waiting)
-        out.push({ sessionId: s.id, agent: s.agent, busy: s.busy, devices, cwd: s.cwd, waiting });
+        out.push({
+          sessionId: s.id,
+          agent: s.agent,
+          busy: s.busy,
+          devices,
+          cwd: s.cwd,
+          waiting,
+          ...(queued.length ? { queued } : {}),
+        });
     }
     return out;
   }
@@ -541,6 +561,7 @@ export class AgentHub {
     for (const [sid, s] of this.sessions) {
       if (s.agent !== agentId) continue;
       clearTimeout(s.idleTimer);
+      clearTimeout(s.stopTimer);
       this.sessions.delete(sid);
       if (s.busy) this.turnEnded(sid, { error: { message: `${name} closed` } });
       for (const c of this.clients.values())
@@ -585,7 +606,12 @@ export class AgentHub {
       // Notifications (session/cancel, …) go to the conversation's agent.
       if (!msg.method) return;
       const params = this.withWorkFolder(msg.params);
-      if (msg.method === "session/cancel") this.dropQuestions(String(params?.sessionId), true);
+      if (msg.method === "session/cancel") {
+        const sessionId = String(params?.sessionId ?? "");
+        const s = sessionId ? this.sessions.get(sessionId) : undefined;
+        if (s) this.clearQueued(s);
+        this.dropQuestions(sessionId, true);
+      }
       const agent = this.agentFor(params);
       if (agent) this.running.get(agent)?.link.send({ ...msg, params });
       return;
@@ -694,6 +720,7 @@ export class AgentHub {
       const known = ids.filter((id) => typeof id === "string" && this.accepted.has(id));
       return client.device.send({ jsonrpc: "2.0", id: msg.id, result: { ids: known } });
     }
+    if (method === "_karm/steer") return this.steer(client, msg.id!, msg.params);
     if (method === "_karm/delete_session")
       return void this.deleteSession(client, msg.params).then(
         () => client.device.send({ jsonrpc: "2.0", id: msg.id, result: {} }),
@@ -733,12 +760,34 @@ export class AgentHub {
     }
 
     if (method === "session/prompt" && params?.sessionId) {
-      this.session(params.sessionId, agentId);
+      const s = this.session(params.sessionId, agentId);
+      const queued = s.prompts > 0;
+      const steer = msg.params?._meta?.karm?.steer === true;
       if (messageId) {
         this.accepted.add(messageId);
         this.sayAccepted(client, messageId);
       }
       this.promptStarted(params.sessionId, params.prompt ?? [], client, messageId);
+      if (queued) {
+        // An agent runs one prompt at a time; this one goes as soon as it's free.
+        const id = this.nextId("d");
+        const pending: Pending = {
+          agent: agentId,
+          client,
+          clientId: msg.id!,
+          method,
+          params,
+        };
+        this.pending.set(id, pending);
+        if (steer) {
+          s.queued.unshift({ id, pending });
+          this.cancelTurn(params.sessionId, s);
+        } else {
+          s.queued.push({ id, pending });
+          this.announce();
+        }
+        return;
+      }
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
@@ -939,14 +988,67 @@ export class AgentHub {
     const s = this.sessions.get(sessionId);
     const run = s && this.running.get(s.agent);
     if (!s?.busy || !run) return;
+    this.clearQueued(s);
+    this.cancelTurn(sessionId, s);
+  }
+
+  /** Interrupt the agent's current turn; close it if it doesn't stop. */
+  private cancelTurn(sessionId: string, s: Live): void {
+    const run = this.running.get(s.agent);
+    if (!s.busy || !run) return;
     run.link.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     // It may be waiting for one of these.
     this.dropQuestions(sessionId);
     this.notifications.removePermissions(sessionId);
     this.announce();
-    setTimeout(() => {
+    clearTimeout(s.stopTimer);
+    s.stopTimer = setTimeout(() => {
       if (this.sessions.get(sessionId) === s && s.busy) run.link.stop();
-    }, this.opts.stopMs ?? STOP_MS).unref?.();
+    }, this.opts.stopMs ?? STOP_MS);
+    s.stopTimer.unref?.();
+  }
+
+  /** Messages waiting their turn are cancelled along with the work. */
+  private clearQueued(s: Live): void {
+    if (!s.queued.length) return;
+    const dropped = s.queued.splice(0);
+    const cancelled: RpcMessage = { result: { stopReason: "cancelled" } };
+    for (const item of dropped) {
+      this.pending.delete(item.id);
+      const { pending } = item;
+      if (pending.done) pending.done(cancelled);
+      else {
+        if (
+          pending.client &&
+          pending.clientId !== null &&
+          this.clients.has(pending.client.device.id)
+        )
+          pending.client.device.send({ jsonrpc: "2.0", id: pending.clientId, ...cancelled });
+        s.prompts = Math.max(0, s.prompts - 1);
+        s.busy = s.prompts > 0;
+      }
+    }
+    this.announce();
+  }
+
+  /** Send a queued message now: put it first, and interrupt what the agent is doing. */
+  private steer(client: Client, clientId: RpcId, params: unknown): void {
+    const p = (params ?? {}) as { sessionId?: unknown; messageId?: unknown };
+    const sessionId = typeof p.sessionId === "string" ? p.sessionId : "";
+    const messageId = typeof p.messageId === "string" ? p.messageId : "";
+    const s = sessionId ? this.sessions.get(sessionId) : undefined;
+    const at =
+      s && messageId ? s.queued.findIndex((q) => messageIdOf(q.pending.params) === messageId) : -1;
+    if (!s || at < 0) {
+      client.device.send({ jsonrpc: "2.0", id: clientId, result: { steered: false } });
+      return;
+    }
+    if (at > 0) {
+      const [item] = s.queued.splice(at, 1);
+      s.queued.unshift(item);
+    }
+    this.cancelTurn(sessionId, s);
+    client.device.send({ jsonrpc: "2.0", id: clientId, result: { steered: true } });
   }
 
   /** Stop asking this conversation's questions, or only the hub's own. */
@@ -995,10 +1097,28 @@ export class AgentHub {
   private say(sessionId: string, prompt: Said[], from = "the board"): void {
     const agentId = this.sessions.get(sessionId)?.agent;
     if (!agentId) return this.turnEnded(sessionId, { error: { message: "it closed" } });
-    this.session(sessionId, agentId);
+    const s = this.session(sessionId, agentId);
+    const queued = s.prompts > 0;
     this.promptStarted(sessionId, prompt, undefined, undefined, from);
-    void this.ask(agentId, "session/prompt", { sessionId, prompt }).then((answer) => {
-      this.promptEnded(sessionId, answer);
+    const answer = new Promise<RpcMessage>((done) => {
+      const run = this.running.get(agentId);
+      if (!run) return done({ error: { code: -32000, message: "agent stopped" } });
+      const id = this.nextId("h");
+      const params = { sessionId, prompt };
+      const pending: Pending = {
+        agent: agentId,
+        client: null,
+        clientId: null,
+        method: "session/prompt",
+        params,
+        done,
+      };
+      this.pending.set(id, pending);
+      if (queued) s.queued.push({ id, pending });
+      else run.link.send({ jsonrpc: "2.0", id, method: "session/prompt", params });
+    });
+    void answer.then((msg) => {
+      this.promptEnded(sessionId, msg);
       if (!this.isViewed(sessionId)) this.maybeIdle(sessionId);
     });
   }
@@ -1044,7 +1164,9 @@ export class AgentHub {
   private promptEnded(sessionId: string, answer: RpcMessage): void {
     const s = this.sessions.get(sessionId);
     if (!s) return; // its agent stopped; agentGone has dealt with it
-    // A message sent mid-turn overlaps the first: busy until the last one is done.
+    clearTimeout(s.stopTimer);
+    s.stopTimer = undefined;
+    // A queued message starts now: busy until the last one is done.
     const wasBusy = s.busy;
     s.prompts = Math.max(0, s.prompts - 1);
     s.busy = s.prompts > 0;
@@ -1058,8 +1180,39 @@ export class AgentHub {
         this.announceTurnDone(sessionId, answer);
         this.notifyTurnDone(sessionId, answer);
       }
+    } else {
+      this.startNextPrompt(s);
     }
     this.announce();
+  }
+
+  /** Send a conversation's next queued prompt to its agent. */
+  private startNextPrompt(s: Live): void {
+    const next = s.queued.shift();
+    if (!next) return;
+    const run = this.running.get(next.pending.agent);
+    if (run) {
+      // The next message's answer (and notification) start fresh.
+      s.answer = "";
+      s.notified = false;
+      run.link.send({
+        jsonrpc: "2.0",
+        id: next.id,
+        method: next.pending.method,
+        params: next.pending.params,
+      });
+      return;
+    }
+    // The agent stopped just now; fail this one like the others.
+    this.pending.delete(next.id);
+    const error = { code: -32000, message: "agent stopped" };
+    const { pending } = next;
+    if (pending.done) pending.done({ error });
+    else {
+      if (pending.client && pending.clientId !== null && this.clients.has(pending.client.device.id))
+        pending.client.device.send({ jsonrpc: "2.0", id: pending.clientId, error });
+      this.promptEnded(s.id, { error });
+    }
   }
 
   /** Tell the person an agent finished, unless it already notified them itself. */
@@ -1201,6 +1354,7 @@ export class AgentHub {
     if (live && run && caps.close) await this.ask(agentId, "session/close", { sessionId });
     if (live) {
       clearTimeout(live.idleTimer);
+      clearTimeout(live.stopTimer);
       this.sessions.delete(sessionId);
     }
 
@@ -1596,8 +1750,7 @@ export class AgentHub {
         break;
       }
       case "session/prompt":
-        this.promptEnded(p.params?.sessionId, msg);
-        break;
+        break; // answered below, after the device hears back
       case "session/set_config_option":
         if (ok && p.params?.configId !== "mode" && typeof p.params?.value === "string")
           this.opts.remember?.(agentId, p.params.configId, p.params.value);
@@ -1626,6 +1779,7 @@ export class AgentHub {
 
     if (p.client && p.clientId !== null && this.clients.has(p.client.device.id))
       p.client.device.send({ ...msg, id: p.clientId });
+    if (p.method === "session/prompt") this.promptEnded(p.params?.sessionId, msg);
   }
 
   private askPermission(agentId: string, msg: RpcMessage): void {
@@ -1797,7 +1951,7 @@ export class AgentHub {
   private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, agent, busy: false, prompts: 0, answer: "", replayTo: null };
+      s = { id, agent, busy: false, prompts: 0, queued: [], answer: "", replayTo: null };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);

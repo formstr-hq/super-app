@@ -254,28 +254,144 @@ describe("AgentHub", () => {
     expect(live.params.sessions[0]).toMatchObject({ sessionId: "s1", devices: ["Phone"] });
   });
 
-  it("stays busy until every overlapping message is answered", async () => {
+  it("queues a message sent while the agent is working, and stays busy until both are answered", async () => {
     const { agent, hub, phone, p } = await setup();
     await open(agent, p, 1);
-    const ask = (id: number) => {
+    const ask = (id: number) =>
       p.receive({
         jsonrpc: "2.0",
         id,
         method: "session/prompt",
-        params: { sessionId: "s1", prompt: [{ type: "text", text: "hi" }] },
+        params: { sessionId: "s1", prompt: [{ type: "text", text: `hi ${id}` }] },
       });
-      return agent.last("session/prompt").id;
-    };
-    const first = ask(2);
-    const second = ask(3);
+    ask(2);
+    const first = agent.last("session/prompt").id;
+    // Sent mid-turn: the agent only gets one prompt at a time.
+    ask(3);
+    expect(agent.received.filter((m) => m.method === "session/prompt")).toHaveLength(1);
     agent.say({ jsonrpc: "2.0", id: first, result: { stopReason: "end_turn" } });
     await tick();
+    expect(phone.response(2)?.result).toMatchObject({ stopReason: "end_turn" });
     expect(hub.live()[0].busy).toBe(true);
     expect(phone.inbox.filter((m) => m.method === "_karm/turn_done")).toHaveLength(0);
-    agent.say({ jsonrpc: "2.0", id: second, result: { stopReason: "end_turn" } });
+    const prompts = agent.received.filter((m) => m.method === "session/prompt");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].params.prompt[0].text).toBe("hi 3");
+    agent.say({ jsonrpc: "2.0", id: prompts[1].id, result: { stopReason: "end_turn" } });
     await tick();
+    expect(phone.response(3)?.result).toMatchObject({ stopReason: "end_turn" });
     expect(hub.live()[0].busy).toBe(false);
     expect(phone.inbox.filter((m) => m.method === "_karm/turn_done")).toHaveLength(1);
+  });
+
+  it("sends a queued message now, ahead of earlier queued ones, when steered", async () => {
+    const { agent, hub, phone, p } = await setup();
+    await open(agent, p, 1);
+    const ask = (id: number, text: string, messageId: string) =>
+      p.receive({
+        jsonrpc: "2.0",
+        id,
+        method: "session/prompt",
+        params: {
+          sessionId: "s1",
+          prompt: [{ type: "text", text }],
+          _meta: { karm: { messageId } },
+        },
+      });
+    ask(2, "first", "m1");
+    const first = agent.last("session/prompt").id;
+    ask(3, "second", "m2");
+    ask(4, "third", "m3");
+    expect(hub.live()[0].queued).toEqual(["m2", "m3"]);
+
+    p.receive({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "_karm/steer",
+      params: { sessionId: "s1", messageId: "m3" },
+    });
+    expect(phone.response(5)?.result).toEqual({ steered: true });
+    expect(agent.last("session/cancel").params).toEqual({ sessionId: "s1" });
+    agent.say({ jsonrpc: "2.0", id: first, result: { stopReason: "cancelled" } });
+    await tick();
+    let prompts = agent.received.filter((m) => m.method === "session/prompt");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].params.prompt[0].text).toBe("third");
+    expect(hub.live()[0].queued).toEqual(["m2"]);
+
+    agent.say({ jsonrpc: "2.0", id: prompts[1].id, result: { stopReason: "end_turn" } });
+    await tick();
+    prompts = agent.received.filter((m) => m.method === "session/prompt");
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2].params.prompt[0].text).toBe("second");
+    agent.say({ jsonrpc: "2.0", id: prompts[2].id, result: { stopReason: "end_turn" } });
+    await tick();
+    expect(hub.live()[0].busy).toBe(false);
+    expect(phone.response(3)?.result).toMatchObject({ stopReason: "end_turn" });
+    expect(phone.response(4)?.result).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("interrupts the agent for a new message marked steer", async () => {
+    const { agent, hub, phone, p } = await setup();
+    await open(agent, p, 1);
+    p.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/prompt",
+      params: { sessionId: "s1", prompt: [{ type: "text", text: "first" }] },
+    });
+    const first = agent.last("session/prompt").id;
+    p.receive({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "session/prompt",
+      params: {
+        sessionId: "s1",
+        prompt: [{ type: "text", text: "urgent" }],
+        _meta: { karm: { messageId: "m2", steer: true } },
+      },
+    });
+    expect(agent.last("session/cancel").params).toEqual({ sessionId: "s1" });
+    expect(hub.live()[0].queued).toEqual(["m2"]);
+    agent.say({ jsonrpc: "2.0", id: first, result: { stopReason: "cancelled" } });
+    await tick();
+    const prompts = agent.received.filter((m) => m.method === "session/prompt");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].params.prompt[0].text).toBe("urgent");
+    agent.say({ jsonrpc: "2.0", id: prompts[1].id, result: { stopReason: "end_turn" } });
+    await tick();
+    expect(phone.response(3)?.result).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("cancels queued messages when the conversation is stopped", async () => {
+    const { agent, hub, phone, p } = await setup();
+    await open(agent, p, 1);
+    const ask = (id: number, text: string, messageId: string) =>
+      p.receive({
+        jsonrpc: "2.0",
+        id,
+        method: "session/prompt",
+        params: {
+          sessionId: "s1",
+          prompt: [{ type: "text", text }],
+          _meta: { karm: { messageId } },
+        },
+      });
+    ask(2, "first", "m1");
+    const first = agent.last("session/prompt").id;
+    ask(3, "second", "m2");
+    ask(4, "third", "m3");
+    expect(hub.live()[0].queued).toEqual(["m2", "m3"]);
+
+    p.receive({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s1" } });
+    expect(phone.response(3)?.result).toEqual({ stopReason: "cancelled" });
+    expect(phone.response(4)?.result).toEqual({ stopReason: "cancelled" });
+    expect(hub.live()[0].queued).toBeUndefined();
+    expect(agent.last("session/cancel").params).toEqual({ sessionId: "s1" });
+    agent.say({ jsonrpc: "2.0", id: first, result: { stopReason: "cancelled" } });
+    await tick();
+    expect(hub.live()[0].busy).toBe(false);
+    expect(agent.received.filter((m) => m.method === "session/prompt")).toHaveLength(1);
   });
 
   it("announces a finished turn to every device, even after moving to another conversation", async () => {

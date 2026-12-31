@@ -15,8 +15,10 @@ describe("reconnecting", () => {
     state().send("and this");
     await new Promise((r) => setTimeout(r, 1500));
     await relay.start();
+    // The computer takes it while still working on the first; it runs next.
+    await until(() => !said()[1].unsent, 8000);
+    computer.finishTurn("s1");
     await until(() => computer.prompts.length === 2, 8000);
-    await until(() => !said()[1].unsent);
     expect(computer.loads).toEqual([]);
     expect(said()).toEqual([{ text: "long job" }, { text: "and this" }]);
     expect(state().trouble).toBeNull();
