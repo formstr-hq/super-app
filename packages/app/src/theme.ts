@@ -139,8 +139,9 @@ export function getTheme(mode: "light" | "dark"): Theme {
       MuiSwitch: {
         styleOverrides: {
           switchBase: {
-            "&.Mui-checked": { color: "var(--fs-accent)" },
-            "&.Mui-checked + .MuiSwitch-track": { backgroundColor: "var(--fs-accent)" },
+            // Pairing is outside the frame that sets the accent.
+            "&.Mui-checked": { color: `var(--fs-accent, ${c.ink})` },
+            "&.Mui-checked + .MuiSwitch-track": { backgroundColor: `var(--fs-accent, ${c.ink})` },
           },
         },
       },

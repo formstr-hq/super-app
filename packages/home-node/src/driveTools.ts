@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 import type { Drive, DriveLogin } from "./driveFiles.js";
+import { NotAllowedHere, Questions, type Asking, type Question } from "./questions.js";
 import { allowedUnasked } from "./taskAccess.js";
 
 const str = (description: string) => ({ type: "string", description });
@@ -59,44 +60,15 @@ export const DRIVE_INSTRUCTIONS =
 
 /** Files are encrypted in memory. */
 const MAX_BYTES = 100 * 1024 * 1024;
-/** An answer to a call the agent gave up on is kept this long for when it tries again. */
-const KEEP_MS = 10 * 60_000;
-
 type Kind = "list" | "download" | "upload";
-
-export interface Question {
-  /** What the agent wants to do, after "wants to". */
-  wants: string;
-  /** Exactly what it's about. */
-  detail: string;
-  /** Whether "always" can be answered. */
-  always: boolean;
-}
-
-export interface Answer {
-  /** "once", "always", or something else for no. */
-  option: string | null;
-  /** The device that answered. */
-  peer: string;
-}
-
-/** The app no longer lets this conversation use its login (it was restarted, say): ask again. */
-export class NotAllowedHere extends Error {}
 
 export interface DriveHost {
   /** The conversation's folder. */
   folder(sessionId: string): string;
   /** Ask the person. The answer is null if the question was dropped. */
-  ask(sessionId: string, question: Question): { answer: Promise<Answer | null>; drop(): void };
+  ask(sessionId: string, question: Question): Asking;
   /** The login on the device that said yes. */
   login(sessionId: string, peer: string): DriveLogin;
-}
-
-interface Asked {
-  answer: Promise<Answer | null>;
-  drop(): void;
-  /** The agent gave up on the call, but may make it again. */
-  left?: ReturnType<typeof setTimeout>;
 }
 
 interface Request extends Question {
@@ -107,14 +79,15 @@ interface Request extends Question {
 export class DriveTools {
   /** "Always here", by conversation: the device that said it, for each kind. */
   private readonly always = new Map<string, Map<Kind, string>>();
-  /** Questions, by what they're about, so that a call made again doesn't ask twice. */
-  private readonly asked = new Map<string, Asked>();
+  private readonly questions: Questions;
 
   constructor(
     private readonly drive: Drive,
     private readonly host: DriveHost,
-    private readonly keepMs = KEEP_MS,
-  ) {}
+    keepMs?: number,
+  ) {
+    this.questions = new Questions(keepMs);
+  }
 
   /** The conversation was deleted. */
   forget(sessionId: string): void {
@@ -138,57 +111,16 @@ export class DriveTools {
         this.always.get(sessionId)?.delete(request.kind);
       }
     }
-    const answer = await this.ask(sessionId, request, signal);
-    if (answer?.option !== "once" && answer?.option !== "always")
-      throw new Error(
-        answer
-          ? "The person said no. Don't try again unless they ask you to."
-          : "The question was cancelled before the person answered.",
-      );
+    const answer = await this.questions.allowed(
+      [sessionId, request.kind, request.wants, request.detail],
+      () => this.host.ask(sessionId, request),
+      signal,
+    );
     if (answer.option === "always" && request.always) {
       const kinds = this.always.get(sessionId) ?? new Map<Kind, string>();
       this.always.set(sessionId, kinds.set(request.kind, answer.peer));
     }
     return request.run(this.host.login(sessionId, answer.peer));
-  }
-
-  private async ask(
-    sessionId: string,
-    request: Request,
-    signal?: AbortSignal,
-  ): Promise<Answer | null> {
-    const key = JSON.stringify([sessionId, request.kind, request.wants, request.detail]);
-    let asked = this.asked.get(key);
-    // One yes is for one call, so only a call that was given up on is picked up again.
-    if (asked?.left) {
-      clearTimeout(asked.left);
-      asked.left = undefined;
-    } else {
-      asked = this.host.ask(sessionId, request);
-      this.asked.set(key, asked);
-    }
-    const mine = asked;
-    const forget = () => {
-      if (this.asked.get(key) === mine) this.asked.delete(key);
-    };
-    return new Promise((done, fail) => {
-      const leave = () => {
-        mine.left = setTimeout(() => {
-          forget();
-          mine.drop();
-        }, this.keepMs);
-        mine.left.unref?.();
-        fail(new Error("The agent stopped waiting."));
-      };
-      if (signal?.aborted) return leave();
-      signal?.addEventListener("abort", leave, { once: true });
-      void mine.answer.then((answer) => {
-        if (signal?.aborted) return; // kept for the next call
-        signal?.removeEventListener("abort", leave);
-        forget();
-        done(answer);
-      });
-    });
   }
 
   /** Check a call and say what it's about, before anything is asked. */

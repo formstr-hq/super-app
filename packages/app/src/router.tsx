@@ -9,6 +9,9 @@ const AgentPage = lazy(() => import("./karm/AgentPage").then((m) => ({ default: 
 const ConnectionsPage = lazy(() =>
   import("./karm/ConnectionsPage").then((m) => ({ default: m.ConnectionsPage })),
 );
+const DownloadPage = lazy(() =>
+  import("./karm/DownloadPage").then((m) => ({ default: m.DownloadPage })),
+);
 const DevicesPage = lazy(() =>
   import("./karm/DevicesPage").then((m) => ({ default: m.DevicesPage })),
 );
@@ -75,6 +78,14 @@ export const routes: RouteObject[] = [
     element: (
       <LazyRoute>
         <PairPage />
+      </LazyRoute>
+    ),
+  },
+  {
+    path: "/download",
+    element: (
+      <LazyRoute>
+        <DownloadPage />
       </LazyRoute>
     ),
   },

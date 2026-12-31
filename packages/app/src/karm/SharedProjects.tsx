@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { GetKarm } from "./KarmScreen";
 import { isDesktopApp } from "./platform";
 import { message, Problem, SearchField } from "./projectParts";
 import { matches } from "./projects";
@@ -166,6 +167,9 @@ export function SharedProjectsList({
           >
             Connect to my computer
           </Button>
+          <Box sx={{ mt: 1.5 }}>
+            <GetKarm />
+          </Box>
         </Box>
       )}
     </>

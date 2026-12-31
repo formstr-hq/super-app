@@ -15,9 +15,11 @@ import { getTransportIdentity } from "../ai/acp/transportIdentity";
 import { useAuthStore } from "../stores";
 
 import { useAgentStore } from "./agentStore";
+import { FormstrApps } from "./FormstrApps";
 import { saveHomeNode } from "./homeNodeLink";
 import { publishPairedNode } from "./homeNodeSync";
 import { KarmAccount } from "./KarmAccount";
+import { GetKarm } from "./KarmScreen";
 import { deviceName, devicePlatform, isPhoneApp } from "./platform";
 
 type Step =
@@ -26,6 +28,7 @@ type Step =
   | { name: "paste" }
   | { name: "waiting"; pictures: Array<{ emoji: string; name: string }> | null }
   | { name: "done"; computer: string }
+  | { name: "apps" }
   | { name: "failed"; why: string };
 
 function Pictures({ pictures }: { pictures: Array<{ emoji: string; name: string }> }) {
@@ -147,6 +150,35 @@ function Scanner({
           border: "3px solid rgba(255,255,255,.85)",
         }}
       />
+    </Box>
+  );
+}
+
+/** The last step: what agents there can use of yours. On already, so it can be skipped. */
+function AppsStep({ onDone }: { onDone: () => void }) {
+  const connect = useAgentStore((s) => s.connect);
+  const status = useAgentStore((s) => s.status);
+  useEffect(() => {
+    void connect();
+  }, [connect]);
+  return (
+    <Box sx={{ pt: 4 }}>
+      <FormstrApps
+        otherwise={
+          <Typography variant="h5" role="status" sx={{ fontWeight: 600, textAlign: "center" }}>
+            {status === "connecting" ? "Connecting…" : "Ready when you are"}
+          </Typography>
+        }
+      />
+      <Button
+        variant="contained"
+        size="large"
+        fullWidth
+        sx={{ py: 1.5, mt: 3, borderRadius: 3 }}
+        onClick={onDone}
+      >
+        Start
+      </Button>
     </Box>
   );
 }
@@ -286,9 +318,9 @@ export function PairPage() {
           <Button sx={{ mt: 1 }} onClick={() => navigate("/projects")}>
             Use Karm without a computer
           </Button>
-          <Typography variant="caption" color="text.secondary" sx={{ textAlign: "center", mt: 1 }}>
-            On your computer: open Karm, then “Connect a device”.
-          </Typography>
+          <Box sx={{ textAlign: "center", mt: 1.5 }}>
+            <GetKarm />
+          </Box>
         </>,
       );
     case "scan":
@@ -325,7 +357,8 @@ export function PairPage() {
             Paste the link
           </Typography>
           <Typography color="text.secondary" sx={{ mb: 2 }}>
-            On your computer, under the code, use “Copy the link” and send it to this device.
+            In Karm on your computer, go to Devices and choose “Connect a device”. Under the code,
+            use “Copy the link” and send it to this device.
           </Typography>
           <TextField
             multiline
@@ -346,6 +379,9 @@ export function PairPage() {
           <Button sx={{ mt: 1 }} onClick={() => setStep({ name: "scan" })}>
             Use the camera instead
           </Button>
+          <Box sx={{ textAlign: "center", mt: 2 }}>
+            <GetKarm />
+          </Box>
         </>,
       );
     }
@@ -405,12 +441,14 @@ export function PairPage() {
             size="large"
             fullWidth
             sx={{ py: 1.5, borderRadius: 3 }}
-            onClick={() => navigate("/agent")}
+            onClick={() => setStep({ name: "apps" })}
           >
-            Start
+            Next
           </Button>
         </Box>,
       );
+    case "apps":
+      return page(<AppsStep onDone={() => navigate("/agent")} />);
     case "failed":
       return page(
         <Box sx={{ textAlign: "center", pt: 8 }}>

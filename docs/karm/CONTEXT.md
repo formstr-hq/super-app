@@ -673,6 +673,27 @@ Agents can list, open and upload files in the person's encrypted Drive: `list_dr
 - **Limits:** 100 MB a file. What keeps an agent out is that Karm holds the login; a program the person signed in
   themselves (`npx @formstr/mcp login`) doesn't go through this.
 
+### Formstr apps for agents, and getting Karm (branch `feat/karm-setup-apps-download`, 31 Dec)
+
+Agents can use the person's Forms, Calendar, Pages and Polls. They're on unless turned off, next to Drive, in the last step
+of connecting a device and under Connections (`FormstrApps.tsx`; kept on the computer in `formstr-apps.json`). "You use
+this" means the account has published something of that app's (`hasUsed`); that needs no unlocking.
+
+- **On, but nothing without a yes.** Karm asks as for Drive (`home-node/src/formstrApps.ts`, sharing `questions.ts`).
+  Looking can be allowed "always here", for one app in one conversation; making, changing and sharing are asked about each
+  time, with everything the call would do.
+- **The app does it, not the computer** (`app/src/karm/formstrLogin.ts`): `_karm/apps/run` runs one of `@formstr/agent`'s
+  tools on the device that said yes, with its login. The app only runs the exact call allowed there, and writes the
+  question itself from that call, so the computer can't show one thing and run another. Karm has to be open there.
+- **Two tools, not fifty:** `list_formstr_tools` and `use_formstr_app`. The app says which tools there are
+  (`_karm/apps/tools`) and what a call is (`_karm/apps/describe`), so a new tool needs only an app update.
+- **Not the public `@formstr/mcp`:** it would need the person's key on the computer, in a process the agent starts.
+- **Older Karm on the computer:** the list isn't shown, and pairing ends as before.
+- **`/download`** offers the newest installer for this computer from GitHub's releases (`downloads.ts`), with what to click
+  past while builds aren't signed; a phone gets the link to open on the computer. If GitHub doesn't answer, it links to
+  the releases. It's linked wherever Karm asks you to connect to a computer, except in the desktop app.
+- **Left out:** Kanban, Sheets and Mail, which `@formstr/agent` has no tools for.
+
 ### Review recordings (branch `feat/karm-review-videos`, 29 Dec)
 
 - **Review videos, screenshots and sounds play inline from Formstr Drive.** The home node finds media files named in

@@ -94,7 +94,7 @@ function authorize(signer: NostrSigner, verb: string, hash: string): Promise<Eve
 }
 
 /** The account's signer. If there's none now, show sign-in (or unlock) and wait for it. */
-function signedIn(): Promise<NostrSigner> {
+export function signedIn(): Promise<NostrSigner> {
   const now = signerManager.getSignerIfAvailable();
   if (now) return Promise.resolve(now);
   const { openAuthModal, pubkey } = useAuthStore.getState();
@@ -106,7 +106,7 @@ function signedIn(): Promise<NostrSigner> {
         resolve(signer);
       } else if (!s.authModalOpen) {
         stop();
-        reject(new Error("Sign-in was closed, so Karm can't open the Drive."));
+        reject(new Error("Sign-in was closed, so Karm can't use it."));
       }
     });
     openAuthModal(pubkey ? "unlock" : "login");

@@ -48,6 +48,7 @@ import {
   type ConversationTabsState,
 } from "./conversationTabState";
 import { allowDrive, driveLogin } from "./driveLogin";
+import type { AppCall } from "./formstrLogin";
 import { savedHomeNode, setActiveHomeNode } from "./homeNodeLink";
 import { ensureNodeAccess, rememberNodeAccess } from "./nodeAccess";
 import {
@@ -239,10 +240,18 @@ export function karmRequest<T>(method: string, params: Record<string, unknown> =
   return client.karm<T>(method, params);
 }
 
+/** Loaded when first needed: it has every Formstr app's tools in it. */
+const allowApp = async (sessionId: string, call: AppCall, always: boolean) =>
+  (await import("./formstrLogin")).allowApp(sessionId, call, always);
+
+const describeApp = async (call: AppCall) =>
+  (await import("./formstrLogin")).describeCall(call.tool, call.arguments);
+
 /** Karm's own tools in plain words; other tools keep their title. */
 export function toolTitle(title: string | undefined): string | undefined {
   const drive = /^mcp__karm__(list|download|upload)_drive_files?$/.exec(title ?? "");
   if (drive) return `Drive: ${drive[1] === "list" ? "list files" : `${drive[1]} file`}`;
+  if (/^mcp__karm__(list_formstr_tools|use_formstr_app)$/.test(title ?? "")) return "Formstr apps";
   const board = /^mcp__karm__(\w+)$/.exec(title ?? "");
   return board ? `Board: ${board[1].replace(/_/g, " ")}` : title;
 }
@@ -852,15 +861,17 @@ export const useAgentStore = create<AgentState>((set, get) => {
               waiting.delete(item.id);
               patch(item.id, { answer: optionId ?? "reject", by } as Partial<AgentItem>);
             },
-            onPermissionRequest(req) {
+            async onPermissionRequest(req) {
+              // What you say yes to is what this device would do, not what the computer calls it.
+              const about = req.app && (await describeApp(req.app));
               streaming = null;
               const id = uuid();
               push({
                 kind: "permission",
                 id,
                 toolCallId: req.toolCallId,
-                title: req.title ?? "Use a tool",
-                detail: describe(req.title, req.rawInput),
+                title: about ? `Your agent wants to ${about.wants}` : (req.title ?? "Use a tool"),
+                detail: about ? about.detail : describe(req.title, req.rawInput),
                 options: req.options,
               });
               return new Promise((resolve) =>
@@ -868,11 +879,18 @@ export const useAgentStore = create<AgentState>((set, get) => {
                   const kind = req.options.find((o) => o.optionId === optionId)?.kind;
                   if (req.drive && req.sessionId && kind?.startsWith("allow"))
                     allowDrive(req.sessionId, kind === "allow_always");
+                  if (req.app && req.sessionId && kind?.startsWith("allow"))
+                    return void allowApp(req.sessionId, req.app, kind === "allow_always").then(
+                      () => resolve(optionId),
+                      () => resolve(null),
+                    );
                   resolve(optionId);
                 }),
               );
             },
             onDrive: driveLogin,
+            onApps: async (what, params) =>
+              (await import("./formstrLogin")).formstrLogin(what, params),
           });
           await c.initialize();
           set({ agents: c.agents });

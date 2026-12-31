@@ -13,6 +13,7 @@ import type { Card } from "./boards.js";
 import { assignedTo, cardText, othersNote, titleOf } from "./cardText.js";
 import { columnLabel, COLUMNS, type Column } from "./columns.js";
 import { DRIVE_INSTRUCTIONS, DRIVE_TOOLS } from "./driveTools.js";
+import { FORMSTR_INSTRUCTIONS, FORMSTR_TOOLS } from "./formstrApps.js";
 
 export const MCP_NAME = "karm";
 export const MCP_PATH = "/mcp";
@@ -39,6 +40,8 @@ export interface AgentTools {
   notify(input: { title: string; body?: string }): { devices: number };
   /** Use the person's Drive. Karm asks them first, so this can take as long as they do. */
   drive?(tool: string, args: Record<string, unknown>): Promise<string>;
+  /** Use their other Formstr apps, asked about in the same way. */
+  apps?(tool: string, args: Record<string, unknown>): Promise<string>;
 }
 
 const str = (description: string) => ({ type: "string", description });
@@ -189,10 +192,10 @@ const NOTIFY_TOOL = {
 
 /**
  * The names Claude Code gives these tools; Karm allows them without asking. For
- * the Drive tools that's because Karm then asks itself, whatever the agent does.
+ * the Drive and Formstr tools that's because Karm then asks itself, whatever the agent does.
  */
 const CLAUDE_NAMES = new Set(
-  [...TOOLS, NOTIFY_TOOL, ...DRIVE_TOOLS]
+  [...TOOLS, NOTIFY_TOOL, ...DRIVE_TOOLS, ...FORMSTR_TOOLS]
     .map((t) => t.name)
     .map((name) => `mcp__${MCP_NAME}__${name}`),
 );
@@ -221,7 +224,12 @@ interface McpMessage {
 export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | Promise<object> {
   if (msg.id === undefined || msg.id === null) return null;
   const reply = (body: object) => ({ jsonrpc: "2.0", id: msg.id, ...body });
-  const available = [...TOOLS, NOTIFY_TOOL, ...(tools.drive ? DRIVE_TOOLS : [])];
+  const available = [
+    ...TOOLS,
+    NOTIFY_TOOL,
+    ...(tools.drive ? DRIVE_TOOLS : []),
+    ...(tools.apps ? FORMSTR_TOOLS : []),
+  ];
   switch (msg.method) {
     case "initialize":
       return reply({
@@ -233,6 +241,7 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | P
             tools.board ? BOARD_INSTRUCTIONS : NO_BOARD_INSTRUCTIONS,
             NOTIFY_INSTRUCTIONS,
             tools.drive && DRIVE_INSTRUCTIONS,
+            tools.apps && FORMSTR_INSTRUCTIONS,
           ]
             .filter(Boolean)
             .join(" "),
@@ -276,8 +285,12 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | P
             "No devices are connected right now; the notification will appear when one reconnects.",
           );
         }
-        if (tools.drive && DRIVE_TOOLS.some((t) => t.name === msg.params?.name))
-          return tools.drive(String(msg.params!.name), args).then(
+        const asks = [
+          { tools: DRIVE_TOOLS, run: tools.drive },
+          { tools: FORMSTR_TOOLS, run: tools.apps },
+        ].find((set) => set.tools.some((t) => t.name === msg.params?.name))?.run;
+        if (asks)
+          return asks(String(msg.params!.name), args).then(
             (text) => say(text),
             (e: Error) => say(e.message, true),
           );
