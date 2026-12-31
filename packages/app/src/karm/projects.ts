@@ -38,6 +38,8 @@ export interface Project {
     progress?: { done: number; total: number };
     problem?: string;
     removed?: boolean;
+    /** Because it was deleted for everyone. */
+    deleted?: boolean;
   };
   conversations: KeptConversation[];
   /** How many cards its board has in the columns every board has; missing if its Karm is too old for boards. */

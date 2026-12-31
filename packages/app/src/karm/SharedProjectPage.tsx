@@ -1,5 +1,5 @@
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -7,6 +7,7 @@ import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou } from "./assignees";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
+import { DeleteProject, useWaysToDelete } from "./DeleteProject";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote } from "./MoveProject";
@@ -94,6 +95,8 @@ function BoardPage({
       over = true;
     };
   }, [connected, coordinate, pubkey, locked]);
+  const [deleting, setDeleting] = useState(false);
+  const ways = useWaysToDelete(coordinate ? { coordinate, org } : undefined, false);
   const localProject = async (folder?: string) => {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
     return org
@@ -142,13 +145,35 @@ function BoardPage({
       {!pubkey && <Typography color="text.secondary">Sign in to see this project.</Typography>}
       {opened && writes && (
         <CardWritesContext.Provider value={writes}>
-          <Typography
-            component="h1"
-            variant="h5"
-            sx={{ fontWeight: 600, overflowWrap: "anywhere" }}
-          >
-            {opened.board.title}
-          </Typography>
+          <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
+            <Typography
+              component="h1"
+              variant="h5"
+              sx={{ fontWeight: 600, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}
+            >
+              {opened.board.title}
+            </Typography>
+            {ways.length > 0 && (
+              <Button
+                size="small"
+                color="inherit"
+                startIcon={<Trash2 size={15} />}
+                onClick={() => setDeleting(true)}
+                sx={{ flexShrink: 0, mt: 0.25 }}
+              >
+                {ways[0] === "leave" ? "Leave" : "Delete"}
+              </Button>
+            )}
+          </Box>
+          {deleting && (
+            <DeleteProject
+              name={opened.board.title}
+              shared={{ coordinate: coordinate!, org }}
+              board={opened.board}
+              onClose={() => setDeleting(false)}
+              onDeleted={() => navigate("/projects")}
+            />
+          )}
           {opened.board.description && (
             <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>
               {opened.board.description}

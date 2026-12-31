@@ -80,6 +80,8 @@ export const movedFrom = (project: Channel): string | undefined => {
 
 /** Relays hand out events by date, a few hundred at a time, so don't write faster than that. */
 const PER_SECOND = 90;
+/** Each takes a few round trips, which would add up one after the other. */
+const AT_ONCE = 8;
 
 /**
  * Copy the cards and comments of one board to another, under the names of who
@@ -115,10 +117,17 @@ export async function copyBoard(
         .map((c) => () => sdk.updateComment(to, underTheirName({ ...c, boardCoordinate }, me), {})),
     ];
     if (!writes.length) return;
-    for (const [done, write] of writes.entries()) {
+    for (let done = 0; done < writes.length; done += AT_ONCE) {
       onProgress(done, writes.length);
-      if ((done + 1) % PER_SECOND === 0) await new Promise((r) => setTimeout(r, 1000));
-      await write();
+      const began = Date.now();
+      // All of them, also when one fails: nothing may still be on its way when it's done again.
+      const sent = await Promise.allSettled(
+        writes.slice(done, done + AT_ONCE).map((write) => write()),
+      );
+      const failed = sent.find((r) => r.status === "rejected");
+      if (failed) throw failed.reason;
+      const early = (AT_ONCE * 1000) / PER_SECOND - (Date.now() - began);
+      if (early > 0) await new Promise((r) => setTimeout(r, early));
     }
   }
 }

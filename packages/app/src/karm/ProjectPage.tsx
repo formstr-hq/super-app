@@ -3,10 +3,6 @@ import {
   Button,
   ButtonBase,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   IconButton,
   Tab,
   Tabs,
@@ -25,6 +21,7 @@ import { AssignedToYou, assignedTo, CardRow } from "./assignees";
 import { saveColumns, useBoard, useCardActivity, type ProjectCard } from "./boards";
 import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
+import { DeleteProject } from "./DeleteProject";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
@@ -38,7 +35,6 @@ import { ProjectDialog } from "./ProjectDialog";
 import { DocRow, ProjectDoc, ProjectDocs, useDocs } from "./ProjectDocs";
 import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import {
-  deleteProject,
   projectIntro,
   readContext,
   saveContext,
@@ -606,34 +602,18 @@ export function ProjectPage() {
         ))}
       {moving && <MoveProject project={project} onClose={() => setMoving(false)} />}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
-      <Dialog open={deleting} onClose={() => setDeleting(false)}>
-        <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>
-        <DialogContent>
-          <Typography sx={{ fontSize: 14 }}>
-            {project.shared?.org
-              ? "The project is taken off your computer, and stays in the organization. Its folder, files and conversations stay too."
-              : "The project is removed from every device. Its folder, files and conversations stay."}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button color="inherit" onClick={() => setDeleting(false)}>
-            Keep it
-          </Button>
-          <Button
-            color="error"
-            variant="contained"
-            onClick={() => {
-              setDeleting(false);
-              deleteProject(project.id).then(
-                () => navigate("/projects"),
-                (e) => setProblem(message(e)),
-              );
-            }}
-          >
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {deleting && (
+        <DeleteProject
+          name={project.name}
+          project={project}
+          shared={project.shared?.removed ? undefined : project.shared}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => {
+            if (org) chooseOrg(org.id);
+            navigate("/projects");
+          }}
+        />
+      )}
     </KarmScreen>
   );
   return (
@@ -674,13 +654,15 @@ function SharedNote({
       setChecking(false);
     }
   };
-  const text = shared.removed
-    ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
-    : shared.problem
-      ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
-      : shared.waiting
-        ? sendingText(shared)
-        : upToDate("The shared board is up to date", checkedAt);
+  const text = shared.deleted
+    ? "This project was deleted for everyone. This is the board as it was, and changes stay on this computer."
+    : shared.removed
+      ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
+      : shared.problem
+        ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
+        : shared.waiting
+          ? sendingText(shared)
+          : upToDate("The shared board is up to date", checkedAt);
   if (shared.removed)
     return (
       <Typography role="status" sx={{ my: 1, fontSize: 13, color: "text.secondary" }}>

@@ -259,4 +259,22 @@ describe("an organization", () => {
       await Promise.all(Array.from({ length: 62 }, (_, n) => o.ashaOrg.post(general, `${i + n}`)));
     expect((await o.ashaOrg.messages(general)).length).toBe(620);
   }, 60_000);
+
+  it("deletes a project for everyone, for good, and only an admin can", async () => {
+    const o = await acme();
+    const [{ id }] = o.ashaOrg.projects();
+    await o.ashaOrg.addProject("App");
+    await expect(o.benOrg.deleteProject(id)).rejects.toThrow("Only an owner or an admin");
+    await o.ashaOrg.deleteProject(id);
+    await o.ashaOrg.deleteProject(id);
+    const names = (org: Org) => org.projects().map((p) => p.name);
+    // Also with new keys, and for somebody who comes later.
+    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.caraPcOrg.sync();
+    const { org: later } = await another(o);
+    for (const org of [o.ashaOrg, o.caraPcOrg, later]) {
+      expect(names(org)).toEqual(["App"]);
+      expect(org.roster.isDeleted(id)).toBe(true);
+    }
+  });
 });

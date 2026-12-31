@@ -491,6 +491,19 @@ export class Org {
     return this.channel(id);
   }
 
+  /** For everyone in it. Its cards stay on the relays, but nobody's app shows them any more. */
+  async deleteProject(id: string): Promise<void> {
+    await this.sync();
+    if (!this.can(CAN.MANAGE_CHANNELS))
+      throw new Error("Only an owner or an admin can delete a project.");
+    // Somebody else was first, or it's the second try.
+    if (this.roster.isDeleted(id)) return;
+    this.channel(id);
+    const old = JSON.parse(this.roster.heads.get(id)!.content) as Record<string, unknown>;
+    await this.edit(VSK.CHANNEL, id, { ...old, deleted: true });
+    await this.sync();
+  }
+
   /**
    * Remove people for good, with their computers. Everyone left is sent new
    * keys, so nothing written from now on can be read with the old ones.

@@ -376,6 +376,7 @@ describe("moving a project into an organization", () => {
         projectId: "p1",
         org: org.id,
         coordinate: `32301:${org.membership().owner}:${project.id}`,
+        moving: true,
       },
     ]);
   });

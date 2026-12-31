@@ -368,6 +368,30 @@ describe("a shared project", () => {
     expect(titled(a, "By Bo")!.author?.account?.pubkey).toBe(b.pubkey);
   });
 
+  it("knows a deleted board from one it can't reach, and keeps the cards here", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    a.boards.add(a.id, { title: "Plan" });
+    const board = await shared(a, b);
+    await until(() => titled(b, "Plan"));
+    // Only its owner can: somebody else saying so changes nothing.
+    await expect(b.app.deleteBoard(board)).rejects.toThrow();
+    const signer = new LocalSigner();
+    const fake = await signer.signEvent({
+      kind: 5,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [["a", `32301:${board.pubkey}:${board.id}`]],
+      content: "",
+    });
+    relay.events.set(fake.id, fake);
+    await ask(b, "refresh");
+    expect(b.team.status(b.id)).not.toHaveProperty("removed");
+
+    await a.app.deleteBoard(board);
+    await until(() => b.team.status(b.id)?.deleted);
+    expect(b.team.status(b.id)).toMatchObject({ removed: true, waiting: false });
+    expect(titled(b, "Plan")).toBeTruthy();
+  });
+
   it("keeps the computer's key private, and never has the person's", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];
     await shared(a, b);

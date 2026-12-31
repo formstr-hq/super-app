@@ -491,11 +491,19 @@ export async function changeProjectColumns(
   await karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
 }
 
+/** Come off a shared board, and take it off this account's list. */
+export async function leaveSharedBoard(board: KanbanBoard): Promise<void> {
+  await teamSdk.changeTeam(board, { remove: [await signer.getPublicKey()] });
+  await teamSdk.leaveBoard(board);
+}
+
+/** Its owner's alone. What was on it stays encrypted on the relays, but nobody's app opens it. */
+export const deleteSharedBoard = (board: KanbanBoard): Promise<void> => teamSdk.deleteBoard(board);
+
 /** Leave a shared project. The cards stay here, as they are now. */
 export async function leaveProject(project: Project, board: KanbanBoard): Promise<void> {
-  const me = await meIn(project);
-  await teamSdk.changeTeam(board, { remove: [me] });
-  await teamSdk.leaveBoard(board);
+  await meIn(project);
+  await leaveSharedBoard(board);
   await karmRequest("share/stop", { projectId: project.id });
 }
 

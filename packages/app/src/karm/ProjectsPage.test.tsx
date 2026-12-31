@@ -15,6 +15,7 @@ vi.mock("./orgs", async (original) => {
   };
 });
 vi.mock("./SharedProjects", () => ({
+  OldBoards: () => null,
   SharedProjects: () => null,
   SharedProjectsList: () => null,
   useSharedProjects: () => ({ boards: [] }),

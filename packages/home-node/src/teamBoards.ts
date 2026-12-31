@@ -38,7 +38,7 @@ import { nip19, type Event } from "nostr-tools";
 import WebSocket from "ws";
 
 import type { BoardStore } from "./boards.js";
-import { OrgsHere } from "./orgsHere.js";
+import { DeletedError, OrgsHere } from "./orgsHere.js";
 import type { Project, ProjectStore } from "./projects.js";
 import {
   applyRemote,
@@ -70,6 +70,8 @@ export interface SharedStatus {
   problem?: string;
   /** We're no longer on it, or this computer isn't. The board stays as it was. */
   removed?: boolean;
+  /** Because it was deleted for everyone. */
+  deleted?: boolean;
 }
 
 /** Something on a card that no relay is known to have yet. */
@@ -192,15 +194,24 @@ export class TeamBoards {
     return [account.pubkey, shared.org];
   }
 
-  /** The board as it is now, or null if the relays don't have it. */
-  private openBoard(
+  /** The board as it is now, or null if the relays don't have it. DeletedError if it's gone for good. */
+  private async openBoard(
     projectId: string,
-    shared: NonNullable<Project["shared"]>,
+    { coordinate, key }: NonNullable<Project["shared"]>,
   ): Promise<KanbanBoard | null> {
     const inOrg = this.orgOf(projectId);
-    return inOrg
-      ? this.orgs.board(...inOrg, shared.coordinate.split(":")[2])
-      : this.run(projectId).sdk.openTeam(shared.coordinate, shared.key);
+    const [, owner, id] = coordinate.split(":");
+    if (inOrg) return this.orgs.board(...inOrg, id);
+    const { sdk, relays } = this.run(projectId);
+    const board = await sdk.openTeam(coordinate, key);
+    if (board) return board;
+    const deletions = await relays.querySync(this.deps.relays, {
+      kinds: [KANBAN_KINDS.deletion],
+      authors: [owner],
+      "#a": [coordinate],
+    });
+    if (deletions.length) throw new DeletedError();
+    return null;
   }
 
   status(projectId: string): SharedStatus | undefined {
@@ -292,7 +303,7 @@ export class TeamBoards {
     const { shared } = this.deps.projects.find(projectId);
     if (!shared) return false;
     const board = await this.openBoard(projectId, shared).catch((e: unknown) => {
-      if (e instanceof RemovedError) return null;
+      if (e instanceof RemovedError || e instanceof DeletedError) return null;
       throw e;
     });
     if (!board || board.team!.lastChange < this.state(projectId).lastChange)
@@ -415,12 +426,13 @@ export class TeamBoards {
       throw new Error("This project is already in an organization.");
     const state = this.state(projectId);
     const here = new Map(boards.get(projectId).cards.map((c) => [c.id, c]));
-    // What isn't there goes out as new. Of what's on both, the newer one stays.
+    // What isn't there goes out as new. What's on both stays as it is there, as
+    // people went on with it. Only who moves it may have changed it since the copy.
     const agreed = Object.fromEntries(
       Object.entries(state.agreed).flatMap(([id, a]): [string, Synced][] => {
         const r = there.get(id);
         if (!r) return [];
-        const newer = (here.get(id)?.updatedAt ?? "") > r.updatedAt;
+        const newer = params.moving === true && (here.get(id)?.updatedAt ?? "") > r.updatedAt;
         const said = new Set(r.comments.map((c) => c.id));
         return [
           [
@@ -496,8 +508,8 @@ export class TeamBoards {
 
     const { sdk } = run;
     const state = this.state(projectId);
-    const gone = () => {
-      run.status = { waiting: false, removed: true };
+    const gone = (deleted = false) => {
+      run.status = { waiting: false, removed: true, ...(deleted ? { deleted } : {}) };
       run.watch?.unsub();
       run.watch = undefined;
       run.requests?.unsub();
@@ -508,6 +520,7 @@ export class TeamBoards {
       board = await this.openBoard(projectId, project.shared);
     } catch (e) {
       if (e instanceof RemovedError) return gone();
+      if (e instanceof DeletedError) return gone(true);
       throw e;
     }
     // A relay that can't be reached answers "nothing", which mustn't look like being removed.

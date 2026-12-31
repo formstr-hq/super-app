@@ -8,6 +8,7 @@ import {
   DialogContent,
   DialogTitle,
   FormControlLabel,
+  LinearProgress,
   MenuItem,
   TextField,
   Typography,
@@ -52,7 +53,7 @@ export function MoveProject({ project, onClose }: { project: Project; onClose: (
   const [chosen, setChosen] = useState(targets[0]?.id ?? "");
   const [people, setPeople] = useState<string[] | null>(project.shared ? null : []);
   const [invite, setInvite] = useState<string[]>([]);
-  const [step, setStep] = useState<string | null>(null);
+  const [step, setStep] = useState<{ text: string; done?: number; total?: number } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [notInvited, setNotInvited] = useState<string[]>([]);
   const [shared] = useState(!!project.shared);
@@ -83,12 +84,12 @@ export function MoveProject({ project, onClose }: { project: Project; onClose: (
 
   const move = async () => {
     setProblem(null);
-    setStep("Starting…");
+    setStep({ text: "Starting…" });
     try {
-      await moveProject(project, org, setStep);
+      await moveProject(project, org, (text, progress) => setStep({ text, ...progress }));
       const failed: string[] = [];
       for (const person of invite.filter((p) => outside.includes(p))) {
-        setStep("Inviting…");
+        setStep({ text: "Inviting…" });
         await inviteTo(org, person).catch(() => failed.push(person));
       }
       chooseOrg(org.id);
@@ -185,9 +186,20 @@ export function MoveProject({ project, onClose }: { project: Project; onClose: (
           </Box>
         )}
         {step && (
-          <Typography role="status" sx={{ mt: 2, fontSize: 14, color: "text.secondary" }}>
-            {step}
-          </Typography>
+          <Box sx={{ mt: 2 }}>
+            <LinearProgress
+              aria-label="Moving"
+              {...(step.total
+                ? { variant: "determinate", value: (100 * step.done!) / step.total }
+                : {})}
+            />
+            <Typography role="status" sx={{ mt: 1, fontSize: 14 }}>
+              {step.text}
+            </Typography>
+            <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+              Keep Karm open until it’s done.
+            </Typography>
+          </Box>
         )}
         <Problem text={problem} />
       </DialogContent>

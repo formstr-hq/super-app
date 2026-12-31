@@ -233,6 +233,11 @@ export class Roster {
       custom: v.custom as Record<string, unknown> | undefined,
     };
   }
+  /** Said to be gone, rather than not being known here. */
+  isDeleted(channel: string): boolean {
+    const e = this.heads.get(channel);
+    return e?.vsk === VSK.CHANNEL && json(e.content)?.deleted === true;
+  }
   channels(): Channel[] {
     return [...this.heads.values()].flatMap((e) => {
       const v = e.vsk === VSK.CHANNEL ? json(e.content) : null;

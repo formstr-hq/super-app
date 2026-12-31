@@ -174,6 +174,15 @@ describe("agents on an organization's project", () => {
     await until(() => card(ben, "Plan")!.comments.some((c) => c.text === "Any news?"));
   }, 30_000);
 
+  it("keep the board on this computer when the project is deleted, and say so", async () => {
+    const { asha, ben, ashaOrg } = await acme();
+    await both(asha, ben, "Plan");
+    await ashaOrg.deleteProject(ashaOrg.projects()[0].id);
+    await until(() => ben.team.status(ben.id)?.deleted);
+    expect(ben.team.status(ben.id)).toMatchObject({ removed: true, waiting: false });
+    expect(card(ben, "Plan")).toBeTruthy();
+  }, 30_000);
+
   it("take a card nobody has, so everyone sees whose it is", async () => {
     const { asha, ben } = await acme();
     const id = await both(asha, ben, "Plan");
@@ -352,10 +361,10 @@ describe("moving a project into an organization", () => {
       name: "Website",
       account: { pubkey: p.pubkey, name: p.name },
     }).id);
-  async function move(p: Person, org: Org, coordinate: string) {
+  async function move(p: Person, org: Org, coordinate: string, moving = false) {
     const { pubkey, name } = await ask(p, "computer", { org: org.id });
     await org.inviteComputer(pubkey, name);
-    await ask(p, "move", { org: org.id, coordinate });
+    await ask(p, "move", { org: org.id, coordinate, moving });
   }
   const settled = (p: Person) => until(() => p.team.status(p.id)?.waiting === false);
   const inOrg = async (o: { benOrg: Org; ben: Person }) => {
@@ -374,7 +383,7 @@ describe("moving a project into an organization", () => {
     const plan = asha.boards.add(asha.id, { title: "Plan", column: "todo" });
     asha.boards.comment(asha.id, plan.id, "person", "Asha", "By Monday");
     await asha.give("Plan");
-    await move(asha, o.ashaOrg, o.coordinate);
+    await move(asha, o.ashaOrg, o.coordinate, true);
     await settled(asha);
     const { cards, comments } = await inOrg(o);
     expect(cards.map((c) => [c.id, c.status])).toEqual([[plan.id, "doing"]]);
@@ -436,7 +445,7 @@ describe("moving a project into an organization", () => {
     await new Promise((r) => setTimeout(r, 1100));
     asha.boards.update(asha.id, id, { title: "Better plan" });
     await settled(asha);
-    await move(asha, o.ashaOrg, o.coordinate);
+    await move(asha, o.ashaOrg, o.coordinate, true);
     await settled(asha);
 
     const { cards, comments } = await inOrg(o);
@@ -447,11 +456,13 @@ describe("moving a project into an organization", () => {
     expect(comments.map((c) => [c.content, c.authorPubkey])).toEqual([["Said by Ben", ben.pubkey]]);
 
     // Ben is still on the old one, and adds to it. Asha goes on in the organization.
+    asha.boards.move(asha.id, byBen, "review");
+    await settled(asha);
+    await new Promise((r) => setTimeout(r, 1100));
+    // Later than that, but only a comment: it doesn't undo the move.
     ben.boards.add(ben.id, { title: "Added late" });
     ben.boards.comment(ben.id, byBen, "person", "Ben", "Said late");
     await settled(ben);
-    asha.boards.move(asha.id, byBen, "review");
-    await settled(asha);
     await move(ben, o.benOrg, o.coordinate);
     await until(() => card(ben, "Better plan") && card(ben, "Ben's")?.column === "review");
     await until(() => card(asha, "Added late"));

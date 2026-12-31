@@ -15,6 +15,13 @@ import { mainRelays, SharedRelays } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-sdk";
 import { nip19 } from "nostr-tools";
 
+/** Somebody who may deleted the project for everyone. */
+export class DeletedError extends Error {
+  constructor() {
+    super("This project was deleted.");
+  }
+}
+
 interface Kept {
   secret: string;
   keys?: Membership;
@@ -114,6 +121,7 @@ export class OrgsHere {
   async board(person: string, org: string, project: string): Promise<KanbanBoard> {
     const now = await this.latest(person, org);
     const found = now.projects().find((p) => p.id === project);
+    if (now.roster.isDeleted(project)) throw new DeletedError();
     if (!found) throw new Error("This project isn't in the organization any more.");
     return boardOf(now, found);
   }

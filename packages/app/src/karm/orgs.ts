@@ -645,7 +645,7 @@ const movingKey = (project: Project, org: Org) => `karm-moving:${project.id}:${o
 export async function moveProject(
   project: Project,
   org: Org,
-  onStep: (text: string) => void = () => {},
+  onStep: (text: string, progress?: { done: number; total: number }) => void = () => {},
 ): Promise<void> {
   const account = await meIn(project);
   if (!mayManage(org))
@@ -691,21 +691,22 @@ export async function moveProject(
   const { id } = target;
   if (old) {
     await copyBoard(teamSdk, account, old, boardOf(org, target), (done, total) =>
-      onStep(`Copying cards and comments: ${done} of ${total}`),
+      onStep(`Copying cards and comments: ${done} of ${total}`, { done, total }),
     );
     const from = movedMark(coordinateOf(old), old.team!.firstKey);
     await change(org, () => org.changeProject(id, { from }));
   }
   onStep("Switching your computer to it…");
-  await switchTo(project.id, org, id);
+  await switchTo(project.id, org, id, true);
   localStorage.removeItem(movingKey(project, org));
 }
 
-const switchTo = (projectId: string, org: Org, id: string) =>
+const switchTo = (projectId: string, org: Org, id: string, moving = false) =>
   karmRequest("share/move", {
     projectId,
     org: org.id,
     coordinate: `32301:${org.membership().owner}:${id}`,
+    moving,
   });
 
 export interface Moved {
@@ -721,6 +722,8 @@ export function movedTo(orgs: Org[], coordinate: string, firstKey: string): Move
   }
   return undefined;
 }
+
+export const deleteOrgProject = (org: Org, id: string) => change(org, () => org.deleteProject(id));
 
 /** Its owner moved it: use it there on this computer too. */
 export async function followProject(project: Project, { org, id }: Moved): Promise<void> {

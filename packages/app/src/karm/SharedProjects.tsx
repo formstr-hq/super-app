@@ -62,17 +62,44 @@ export function useSharedProjects() {
   const orgs = useOrgsStore((s) => s.orgs);
   const version = useOrgsStore((s) => s.version);
   // One that moved into an organization is shown there.
-  const boards = useMemo(
-    () => all && all.filter((b) => !b.team || !movedTo(orgs, coordinateOf(b), b.team.firstKey)),
+  const { boards, old } = useMemo(() => {
+    const moved = (b: KanbanBoard) => !!b.team && !!movedTo(orgs, coordinateOf(b), b.team.firstKey);
+    return {
+      boards: all && all.filter((b) => !moved(b)),
+      // Only its owner can still do something about what's left of it.
+      old: (all ?? []).filter((b) => b.pubkey === pubkey && moved(b)),
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- organizations change in place
-    [all, orgs, version],
-  );
+  }, [all, orgs, version, pubkey]);
 
   const canLook = !!(pubkey && !locked && signerManager.getSignerIfAvailable());
   const pending = canLook && boards === null && !problem;
   /** There may be more than `boards`. */
   const incomplete = busy || pending || !!problem || missed || locked;
-  return { boards, busy, problem, missed, locked, look, pending, incomplete };
+  return { boards, old, busy, problem, missed, locked, look, pending, incomplete };
+}
+
+/** What's left on the relays of shared projects that moved: whoever wasn't invited along still has it. */
+export function OldBoards({ boards }: { boards: KanbanBoard[] }) {
+  const navigate = useNavigate();
+  if (!boards.length) return null;
+  return (
+    <Box sx={{ mt: 4 }}>
+      <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+        Old boards of projects you moved. People you didn’t invite along still have them:
+      </Typography>
+      {boards.map((b) => (
+        <Button
+          key={b.id}
+          size="small"
+          color="inherit"
+          onClick={() => navigate(`/projects/shared/${b.id}`)}
+        >
+          {b.title}
+        </Button>
+      ))}
+    </Box>
+  );
 }
 
 /** The list of shared projects, for a page that also shows other things. */

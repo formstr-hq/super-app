@@ -14,7 +14,7 @@ import { PERSONAL, useOrgsStore } from "./orgs";
 import { ProjectDialog } from "./ProjectDialog";
 import { SearchField } from "./projectParts";
 import { matches, type Project } from "./projects";
-import { SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
+import { OldBoards, SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
 import { coordinateOf } from "./sharing";
 
 /** Why projects can't be shown yet, or null when they can. */
@@ -198,6 +198,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
           <SharedProjectsList state={shared} exclude={localShared} query={query} />
         </Box>
       )}
+      {!q && <OldBoards boards={shared.old} />}
       {creating && (
         <ProjectDialog
           onClose={() => setCreating(false)}
