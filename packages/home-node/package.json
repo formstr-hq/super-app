@@ -18,6 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@formstr/concord": "workspace:*",
     "@formstr/core": "workspace:*",
     "@formstr/drive-sdk": "file:vendor/formstr-drive-sdk-0.2.2.tgz",
     "@formstr/kanban-sdk": "file:vendor/formstr-kanban-sdk-0.3.0.tgz",

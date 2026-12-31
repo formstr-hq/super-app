@@ -226,6 +226,28 @@ importers:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@25.6.0)(jiti@2.6.1)(jsdom@25.0.1)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.0)
 
+  packages/concord:
+    dependencies:
+      '@noble/hashes':
+        specifier: ^2.0.1
+        version: 2.0.1
+      '@scure/base':
+        specifier: ^2.0.0
+        version: 2.0.0
+      nostr-tools:
+        specifier: ^2.16.0
+        version: 2.24.3(typescript@5.9.3)
+    devDependencies:
+      '@types/node':
+        specifier: ^25.6.0
+        version: 25.6.0
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@25.6.0)(jiti@2.6.1)(jsdom@25.0.1)(lightningcss@1.32.0)(tsx@4.22.4)(yaml@2.9.0)
+
   packages/core:
     dependencies:
       '@noble/hashes':
@@ -250,6 +272,9 @@ importers:
 
   packages/home-node:
     dependencies:
+      '@formstr/concord':
+        specifier: workspace:*
+        version: link:../concord
       '@formstr/core':
         specifier: workspace:*
         version: link:../core
