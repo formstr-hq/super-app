@@ -4,10 +4,15 @@
  * organization instead of from whoever made the board. Prototype.
  */
 import type { KanbanSDK } from "@formstr/kanban-sdk";
-import { type Column, type KanbanBoard } from "@formstr/kanban-sdk";
+import {
+  type Column,
+  type KanbanBoard,
+  type KanbanCard,
+  type KanbanComment,
+} from "@formstr/kanban-sdk";
 import { nip19 } from "nostr-tools";
 
-import { groupFromSecret } from "./derive.js";
+import { bytesToHex, groupFromSecret, sha256, utf8ToBytes } from "./derive.js";
 import type { Org } from "./org.js";
 import { CAN, type Channel } from "./roster.js";
 
@@ -58,6 +63,82 @@ export function boardOf(org: Org, project: Channel): KanbanBoard {
   };
 }
 
+// ── Shared projects that moved into an organization ──
+
+/**
+ * What a project in an organization says about the shared board it was before.
+ * People who were on that one recognise it, by its key; it tells the others
+ * nothing, and nobody who wasn't on it can claim it.
+ */
+export const movedMark = (coordinate: string, firstKey: string): string =>
+  bytesToHex(sha256(utf8ToBytes(`karm/moved ${coordinate} ${firstKey}`)));
+
+export const movedFrom = (project: Channel): string | undefined => {
+  const mark = (project.custom?.["karm/project"] as { from?: unknown } | undefined)?.from;
+  return typeof mark === "string" ? mark : undefined;
+};
+
+/** Relays hand out events by date, a few hundred at a time, so don't write faster than that. */
+const PER_SECOND = 90;
+
+/**
+ * Copy the cards and comments of one board to another, under the names of who
+ * wrote them. That takes an admin of the other one. What's there already isn't
+ * sent again, so it can stop and go on; what changes meanwhile goes along.
+ */
+export async function copyBoard(
+  sdk: KanbanSDK,
+  me: string,
+  from: KanbanBoard,
+  to: KanbanBoard,
+  onProgress: (done: number, total: number) => void = () => {},
+): Promise<void> {
+  const boardCoordinate = `32301:${to.pubkey}:${to.id}`;
+  for (let round = 0; round < 5; round++) {
+    const [cards, comments, cardsThere, commentsThere] = await Promise.all([
+      sdk.fetchCards(from),
+      sdk.fetchComments(from),
+      sdk.fetchCards(to),
+      sdk.fetchComments(to),
+    ]);
+    const copied = new Map(cardsThere.map((c) => [c.id, c.createdAt]));
+    const has = new Set(commentsThere.map((c) => `${c.id} ${c.authorPubkey} ${c.content}`));
+    const kept = cards.filter((c) => !c.binned || copied.has(c.id));
+    const ids = new Set(kept.map((c) => c.id));
+    const writes = [
+      // A copy is always dated later than what it's of.
+      ...kept
+        .filter((c) => !(copied.get(c.id)! > c.createdAt))
+        .map((c) => () => sdk.updateCard(to, { ...madeBy(c), boardCoordinate }, {})),
+      ...comments
+        .filter((c) => ids.has(c.cardId) && !has.has(`${c.id} ${c.authorPubkey} ${c.content}`))
+        .map((c) => () => sdk.updateComment(to, underTheirName({ ...c, boardCoordinate }, me), {})),
+    ];
+    if (!writes.length) return;
+    for (const [done, write] of writes.entries()) {
+      onProgress(done, writes.length);
+      if ((done + 1) % PER_SECOND === 0) await new Promise((r) => setTimeout(r, 1000));
+      await write();
+    }
+  }
+}
+
+/** Its author as a person: the key of their computer means nothing on another board. */
+function madeBy(c: KanbanCard): KanbanCard {
+  const rest = c.rawTags.filter((t) => t[0] !== "original-author" && t[0] !== "rotated-author");
+  return { ...c, rawTags: [...rest, ["original-author", c.authorPubkey]] };
+}
+
+/** The library only lets authors change comments; the tags say whose it is. */
+function underTheirName(c: KanbanComment, me: string): KanbanComment {
+  const rest = c.rawTags.filter((t) => t[0] !== "rotated-author" && t[0] !== "written");
+  const theirs = [
+    ["rotated-author", c.authorPubkey],
+    ["written", String(c.createdAt)],
+  ];
+  return { ...c, authorPubkey: me, rawTags: [...rest, ...theirs] };
+}
+
 /**
  * Remove people, and keep the work they did. Only what members signed counts,
  * so whoever removes them signs theirs again. Before the removal, not after:
@@ -90,15 +171,7 @@ async function keepWorkOf(org: Org, sdk: KanbanSDK, people: string[]): Promise<v
     for (const card of await sdk.fetchCards(board))
       if (gone.has(card.pubkey) || Object.values(card.changedBy ?? {}).some((p) => gone.has(p)))
         await sdk.updateCard(board, card, {});
-    for (const c of await sdk.fetchComments(board)) {
-      if (!gone.has(c.pubkey)) continue;
-      const rest = c.rawTags.filter((t) => t[0] !== "rotated-author" && t[0] !== "written");
-      const theirs = [
-        ["rotated-author", c.authorPubkey],
-        ["written", String(c.createdAt)],
-      ];
-      // The library only lets authors change comments; the tags say whose it is.
-      await sdk.updateComment(board, { ...c, authorPubkey: me, rawTags: [...rest, ...theirs] }, {});
-    }
+    for (const c of await sdk.fetchComments(board))
+      if (gone.has(c.pubkey)) await sdk.updateComment(board, underTheirName(c, me), {});
   }
 }

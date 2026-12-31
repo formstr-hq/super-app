@@ -2,11 +2,12 @@ import { signerManager } from "@formstr/core";
 import type { KanbanBoard } from "@formstr/kanban-team";
 import { Box, Button, ButtonBase, CircularProgress, Typography } from "@mui/material";
 import { ChevronRight } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { movedTo, useOrgsStore } from "./orgs";
 import { isDesktopApp } from "./platform";
 import { message, Problem, SearchField } from "./projectParts";
 import { matches } from "./projects";
@@ -20,7 +21,7 @@ import { cachedSdk, coordinateOf, mySharedProjects, teamRelays } from "./sharing
 export function useSharedProjects() {
   const pubkey = useAuthStore((s) => s.pubkey);
   const locked = useAuthStore((s) => s.locked);
-  const [boards, setBoards] = useState<KanbanBoard[] | null>(null);
+  const [all, setBoards] = useState<KanbanBoard[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [missed, setMissed] = useState(false);
@@ -57,6 +58,15 @@ export function useSharedProjects() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a counter, not an element
     return () => void latest.current++;
   }, [pubkey, locked, look]);
+
+  const orgs = useOrgsStore((s) => s.orgs);
+  const version = useOrgsStore((s) => s.version);
+  // One that moved into an organization is shown there.
+  const boards = useMemo(
+    () => all && all.filter((b) => !b.team || !movedTo(orgs, coordinateOf(b), b.team.firstKey)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- organizations change in place
+    [all, orgs, version],
+  );
 
   const canLook = !!(pubkey && !locked && signerManager.getSignerIfAvailable());
   const pending = canLook && boards === null && !problem;

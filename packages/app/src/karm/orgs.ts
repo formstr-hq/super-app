@@ -21,7 +21,14 @@ import {
   type Membership,
   type Relays,
 } from "@formstr/concord";
-import { boardOf, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
+import {
+  boardOf,
+  copyBoard,
+  movedFrom,
+  movedMark,
+  removeFromOrg,
+  shutOutLeavers,
+} from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -32,12 +39,24 @@ import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { useAuthStore } from "../stores";
 
 import { karmRequest } from "./agentStore";
-import { columnsOn, columnsProblem, COLUMNS, inOrder, withColumnChanges } from "./columns";
+import {
+  columnsOn,
+  columnsProblem,
+  COLUMNS,
+  inOrder,
+  readColumns,
+  withColumnChanges,
+  type Column,
+} from "./columns";
 import { message } from "./projectParts";
+import type { Project } from "./projects";
 import {
   attachProject,
   coordinateOf,
+  meIn,
   NotOnProjectError,
+  openShared,
+  setAccount,
   signer,
   teamRelays,
   teamSdk,
@@ -582,27 +601,132 @@ export async function attachOrgProject(
     board,
     { coordinate, key: "", org: orgId },
     async (projectId) => {
-      const computer = await karmRequest<{ pubkey: string; name: string }>("share/computer", {
-        projectId,
-      });
-      const account = await signer.getPublicKey();
-      await change(org, async () => {
-        await org.sync();
-        const known = org
-          .members()
-          .some((m) => m.pubkey === computer.pubkey && m.computerOf === account);
-        if (!known) await org.inviteComputer(computer.pubkey, computer.name);
-      });
+      await bringComputer(org, projectId);
       await karmRequest("share/start", { projectId, coordinate, key: "" });
       // Its cards count here once we know it's in.
       void syncOrg(org).catch(() => {});
     },
     folder,
   ).catch((e: unknown) => {
-    if (message(e).includes("key is missing"))
-      throw new Error("Agents need the latest Karm on your computer for this. Update it there.");
+    if (message(e).includes("key is missing")) throw new Error(TOO_OLD);
     throw e;
   });
+}
+const TOO_OLD = "This needs the latest Karm on your computer. Update it there.";
+
+/** Let the connected computer into an organization, as this account's. */
+async function bringComputer(org: Org, projectId: string): Promise<void> {
+  const computer = await karmRequest<{ pubkey: string; name: string; org?: string }>(
+    "share/computer",
+    { projectId, org: org.id },
+  );
+  // An older one answers with a key for something else.
+  if (computer.org !== org.id) throw new Error(TOO_OLD);
+  const account = await signer.getPublicKey();
+  await change(org, async () => {
+    await org.sync();
+    const known = org
+      .members()
+      .some((m) => m.pubkey === computer.pubkey && m.computerOf === account);
+    if (!known) await org.inviteComputer(computer.pubkey, computer.name);
+  });
+}
+
+// ── Moving a project into one ──
+
+const movingKey = (project: Project, org: Org) => `karm-moving:${project.id}:${org.id}`;
+
+/**
+ * Move a project on the connected computer into an organization. The computer
+ * sends the cards of one that's only there. Of a shared one they're copied
+ * here first, as only an admin can keep other people's names on what they
+ * wrote. The old board isn't changed. Stopped halfway, it can be done again.
+ */
+export async function moveProject(
+  project: Project,
+  org: Org,
+  onStep: (text: string) => void = () => {},
+): Promise<void> {
+  const account = await meIn(project);
+  if (!mayManage(org))
+    throw new Error("Only an admin of the organization can move projects into it.");
+  await setAccount(project, account);
+  let old: KanbanBoard | null = null;
+  if (project.shared) {
+    if (project.shared.coordinate.split(":")[1] !== account)
+      throw new Error("Only the owner of a shared project can move it.");
+    onStep("Checking that everything is on the shared board…");
+    const now = await karmRequest<{ waiting: boolean; problem?: string }>("share/refresh", {
+      projectId: project.id,
+    });
+    if (now.waiting || now.problem)
+      throw new Error(
+        `Not everything is on the shared board yet. ${now.problem ?? "Try again in a moment."}`,
+      );
+    old = (await openShared(project)).board;
+  }
+  onStep("Adding your computer to the organization…");
+  await bringComputer(org, project.id);
+
+  onStep("Adding the project…");
+  const columns = inOrder(
+    old
+      ? columnsOn(old)
+      : readColumns(
+          (await karmRequest<{ columns?: Column[] }>("board/get", { projectId: project.id }))
+            .columns,
+        ),
+  );
+  const begun = localStorage.getItem(movingKey(project, org));
+  let target = org.projects().find((p) => p.id === begun);
+  if (!target) {
+    target = await change(org, () =>
+      org.addProject(project.name, { columns, goal: project.goal ?? "" }),
+    );
+    localStorage.setItem(movingKey(project, org), target.id);
+  } else if (
+    JSON.stringify(columnsOn(boardOf(org, target))) !== JSON.stringify(readColumns(columns))
+  )
+    await change(org, () => org.changeProject(begun!, { columns }));
+  const { id } = target;
+  if (old) {
+    await copyBoard(teamSdk, account, old, boardOf(org, target), (done, total) =>
+      onStep(`Copying cards and comments: ${done} of ${total}`),
+    );
+    const from = movedMark(coordinateOf(old), old.team!.firstKey);
+    await change(org, () => org.changeProject(id, { from }));
+  }
+  onStep("Switching your computer to it…");
+  await switchTo(project.id, org, id);
+  localStorage.removeItem(movingKey(project, org));
+}
+
+const switchTo = (projectId: string, org: Org, id: string) =>
+  karmRequest("share/move", {
+    projectId,
+    org: org.id,
+    coordinate: `32301:${org.membership().owner}:${id}`,
+  });
+
+export interface Moved {
+  org: Org;
+  id: string;
+}
+/** Where a shared project went, if it's in one of this account's organizations now. */
+export function movedTo(orgs: Org[], coordinate: string, firstKey: string): Moved | undefined {
+  const mark = movedMark(coordinate, firstKey);
+  for (const org of orgs) {
+    const found = org.ready && org.projects().find((p) => movedFrom(p) === mark);
+    if (found) return { org, id: found.id };
+  }
+  return undefined;
+}
+
+/** Its owner moved it: use it there on this computer too. */
+export async function followProject(project: Project, { org, id }: Moved): Promise<void> {
+  await setAccount(project, await meIn(project));
+  await bringComputer(org, project.id);
+  await switchTo(project.id, org, id);
 }
 
 /** A project's board in an organization, for `useSharedProject`. */

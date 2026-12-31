@@ -50,6 +50,11 @@ vi.mock("./sharing", async () => {
     teamRelays,
     teamSdk,
     NotOnProjectError: class extends Error {},
+    meIn: signer.getPublicKey,
+    setAccount: async () => {},
+    openShared: async ({ shared }: { shared: { coordinate: string; key: string } }) => ({
+      board: await teamSdk.openTeam(shared.coordinate, shared.key),
+    }),
     coordinateOf: (b: { pubkey: string; id: string }) => `32301:${b.pubkey}:${b.id}`,
     attachProject: async (_: unknown, _link: unknown, connect: (id: string) => Promise<void>) => {
       await connect("local");
@@ -71,6 +76,8 @@ import {
   leaveOrg,
   loadOrgs,
   makeAdmin,
+  movedTo,
+  moveProject,
   newOrgKey,
   orgBoards,
   PERSONAL,
@@ -78,6 +85,7 @@ import {
   roleIn,
   useOrgsStore,
 } from "./orgs";
+import type { Project } from "./projects";
 import { teamSdk } from "./sharing";
 
 const person = () => {
@@ -202,9 +210,9 @@ describe("organizations in the app", () => {
   it("brings somebody's computer in for their agents, once, and it leaves with them", async () => {
     const computer = person();
     const asked: string[] = [];
-    vi.mocked(karmRequest).mockImplementation(async (what: string) => {
+    vi.mocked(karmRequest).mockImplementation(async (what: string, params) => {
       asked.push(what);
-      return { pubkey: computer.pubkey, name: "laptop" };
+      return { pubkey: computer.pubkey, name: "laptop", org: params?.org };
     });
     const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
     await join(ben);
@@ -317,5 +325,119 @@ describe("organizations in the app", () => {
     expect(state().orgs.map((o) => o.name)).toEqual(["Acme"]);
     expect(state().problem).toMatch(/reach/);
     expect(state().chosen).not.toBe(PERSONAL);
+  });
+});
+
+describe("moving a project into an organization", () => {
+  const computer = person().pubkey;
+  const asked = () => vi.mocked(karmRequest).mock.calls.map(([what]) => what);
+  beforeEach(() => {
+    vi.mocked(karmRequest).mockReset();
+    vi.mocked(karmRequest).mockImplementation(async (what, params) =>
+      what === "share/computer"
+        ? { pubkey: computer, name: "laptop", org: params?.org }
+        : what === "share/refresh"
+          ? { waiting: false }
+          : {},
+    );
+  });
+  const local = { id: "p1", name: "Website", goal: "Live" } as Project;
+  /** Asha's, with Ben on it and a card and a comment of his. */
+  async function sharedWithBen() {
+    let board = await teamSdk.createTeamBoard({
+      title: "Website",
+      columns: [{ id: "todo", name: "To do", order: 0 }],
+    });
+    board = await teamSdk.changeTeam(board, { add: [{ pubkey: ben.pubkey, role: "participant" }] });
+    world.sk = ben.sk;
+    const card = await teamSdk.createCard(board, {
+      title: "Ben's",
+      description: "",
+      status: "todo",
+    });
+    await teamSdk.createComment(board, card.id, { content: "By Ben" });
+    world.sk = asha.sk;
+    const shared = {
+      coordinate: `32301:${board.pubkey}:${board.id}`,
+      key: board.team!.firstKey,
+      waiting: false,
+    };
+    return { board, project: { ...local, shared } as Project };
+  }
+
+  it("makes the project there, and has the computer switch to it", async () => {
+    const [org] = state().orgs;
+    await moveProject(local, org);
+    const [project] = org.projects();
+    expect(project.name).toBe("Website");
+    expect(vi.mocked(karmRequest).mock.calls.at(-1)).toEqual([
+      "share/move",
+      {
+        projectId: "p1",
+        org: org.id,
+        coordinate: `32301:${org.membership().owner}:${project.id}`,
+      },
+    ]);
+  });
+
+  it("copies a shared one under everyone's names, and only people from it learn where it went", async () => {
+    const { board, project } = await sharedWithBen();
+    const before = await teamSdk.fetchCards(board);
+    const [org] = state().orgs;
+    await moveProject(project, org);
+    const there = await orgBoards(org.id)(org.projects()[0].id).open();
+    expect((await teamSdk.fetchCards(there)).map((c) => [c.title, c.authorPubkey])).toEqual([
+      ["Ben's", ben.pubkey],
+    ]);
+    expect((await teamSdk.fetchComments(there)).map((c) => [c.content, c.authorPubkey])).toEqual([
+      ["By Ben", ben.pubkey],
+    ]);
+    // The old one is as it was.
+    expect(await teamSdk.fetchCards(board)).toEqual(before);
+
+    const { coordinate, key: firstKey } = project.shared as unknown as {
+      coordinate: string;
+      key: string;
+    };
+    expect(movedTo([org], coordinate, firstKey)).toMatchObject({ id: org.projects()[0].id });
+    expect(movedTo([org], coordinate, "nsec1another")).toBeUndefined();
+    expect(JSON.stringify(org.projects()[0].custom)).not.toContain(coordinate);
+  });
+
+  it("goes on where it stopped, wherever that was, with one project in the end", async () => {
+    const { project } = await sharedWithBen();
+    const [org] = state().orgs;
+    let stops = 0;
+    for (let after = 0; ; after++) {
+      world.sends = after;
+      const done = await moveProject(project, org).then(
+        () => true,
+        () => false,
+      );
+      world.sends = Infinity;
+      if (done) break;
+      if (++stops > 30) throw new Error("never finishes");
+    }
+    expect(stops).toBeGreaterThan(3);
+    expect(org.projects()).toHaveLength(1);
+    const there = await orgBoards(org.id)(org.projects()[0].id).open();
+    expect(await teamSdk.fetchCards(there)).toHaveLength(1);
+    expect(await teamSdk.fetchComments(there)).toHaveLength(1);
+  });
+
+  it("doesn't begin with changes unsent, for somebody else's board, or with an older computer", async () => {
+    const { project } = await sharedWithBen();
+    const [org] = state().orgs;
+    vi.mocked(karmRequest).mockResolvedValueOnce({ waiting: true });
+    await expect(moveProject(project, org)).rejects.toThrow("Not everything is on");
+    vi.mocked(karmRequest).mockImplementation(async () => ({ pubkey: computer, name: "old" }));
+    await expect(moveProject(local, org)).rejects.toThrow("latest Karm");
+    const theirs = {
+      ...local,
+      shared: { coordinate: `32301:${ben.pubkey}:x`, waiting: false },
+    } as Project;
+    await expect(moveProject(theirs, org)).rejects.toThrow("Only the owner");
+    expect(org.projects()).toHaveLength(0);
+    expect(asked()).not.toContain("share/move");
   });
 });

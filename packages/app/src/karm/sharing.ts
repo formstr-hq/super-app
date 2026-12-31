@@ -111,7 +111,7 @@ export const mayRemove = (me: Role | undefined, them: Person) =>
 export const coordinateOf = (board: KanbanBoard) => `32301:${board.pubkey}:${board.id}`;
 
 /** The signed-in account, which has to be the one the project uses. */
-async function meIn(project: Project): Promise<string> {
+export async function meIn(project: Project): Promise<string> {
   const me = await signer.getPublicKey();
   if (project.account && project.account.pubkey !== me)
     throw new Error(
@@ -121,7 +121,7 @@ async function meIn(project: Project): Promise<string> {
 }
 
 /** Record work in the project as this account, which has to be on the computer. */
-async function setAccount(project: Project, me: string): Promise<void> {
+export async function setAccount(project: Project, me: string): Promise<void> {
   if (project.account) return;
   const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
   if (!accounts.includes(me))

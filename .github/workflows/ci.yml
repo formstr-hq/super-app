@@ -44,6 +44,7 @@ jobs:
       - run: pnpm --filter @formstr/core test:coverage
       - run: pnpm --filter @formstr/app test
       - run: pnpm --filter @formstr/concord test
+      - run: pnpm --filter @formstr/home-node test
 
       - run: pnpm build
 

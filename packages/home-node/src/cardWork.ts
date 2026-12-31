@@ -160,12 +160,12 @@ export class CardWork {
       try {
         if (!p.shared) continue;
         for (const c of this.boards.get(p.id).cards)
-          if (c.sessionId && c.workingUntil)
-            this.boards.setWorking(
-              p.id,
-              c.id,
-              this.talk.busy(c.sessionId) ? this.workingUntil() : undefined,
-            );
+          if (c.sessionId) {
+            // Also when it began before the project was shared.
+            const busy = this.talk.busy(c.sessionId);
+            if (busy || c.workingUntil)
+              this.boards.setWorking(p.id, c.id, busy ? this.workingUntil() : undefined);
+          }
       } catch {
         /* a damaged board says so when it's opened */
       }

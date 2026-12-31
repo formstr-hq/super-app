@@ -16,6 +16,8 @@ import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { useAuthStore } from "../stores";
+
 import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
@@ -26,6 +28,7 @@ import { ago } from "./ConversationList";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
+import { MovedNote, MoveProject, useMoveTargets } from "./MoveProject";
 import { OrgPeople } from "./OrgPeople";
 import { chooseOrg, useOrgs, useOrgsStore } from "./orgs";
 import { PeopleDialog } from "./PeopleDialog";
@@ -313,7 +316,7 @@ function useMayChangeColumns(project: Project | undefined, showing: boolean): bo
   return !!project && (!shared || may);
 }
 
-/** Only for projects in one: others have no use for them. */
+/** Which there are, and what changes in them. */
 function KeepOrgsUpToDate() {
   useOrgs();
   return null;
@@ -331,6 +334,8 @@ export function ProjectPage() {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [people, setPeople] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const signedIn = useAuthStore((s) => !!s.pubkey);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -339,6 +344,7 @@ export function ProjectPage() {
 
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
+  const mayMove = useMoveTargets(project).length > 0;
   const board = useBoard(id ?? "");
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
@@ -404,7 +410,7 @@ export function ProjectPage() {
 
   const page = (
     <KarmScreen wide={view === "board"}>
-      {project.shared?.org && <KeepOrgsUpToDate />}
+      {signedIn && <KeepOrgsUpToDate />}
       {back}
       <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
         <Typography
@@ -417,6 +423,11 @@ export function ProjectPage() {
         {!older && (org || !project.shared?.org) && (
           <Button size="small" onClick={() => setPeople(true)} sx={{ flexShrink: 0, mt: 0.25 }}>
             {project.shared ? "People" : "Share"}
+          </Button>
+        )}
+        {!older && mayMove && (
+          <Button size="small" onClick={() => setMoving(true)} sx={{ flexShrink: 0, mt: 0.25 }}>
+            Move
           </Button>
         )}
         <IconButton onClick={() => setEditing(true)} aria-label="Edit project" title="Edit">
@@ -446,6 +457,9 @@ export function ProjectPage() {
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
+      {project.shared && !project.shared.org && !project.shared.removed && !moving && (
+        <MovedNote key={project.id} coordinate={project.shared.coordinate} project={project} />
+      )}
       {project.shared && (
         <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
       )}
@@ -590,6 +604,7 @@ export function ProjectPage() {
         ) : (
           <PeopleDialog project={project} onClose={() => setPeople(false)} />
         ))}
+      {moving && <MoveProject project={project} onClose={() => setMoving(false)} />}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
       <Dialog open={deleting} onClose={() => setDeleting(false)}>
         <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>

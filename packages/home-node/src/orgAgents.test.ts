@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Org, type Relays } from "@formstr/concord";
-import { removeFromOrg } from "@formstr/concord/board";
+import { boardOf, copyBoard, removeFromOrg } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { SimplePool, type Filter } from "nostr-tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -328,4 +328,143 @@ describe("agents on an organization's project", () => {
     expect(readFileSync(join(dir, file), "utf8")).not.toContain(theirs);
     expect(asha.team.status(asha.id)!.problem).toBeUndefined();
   }, 30_000);
+});
+
+describe("moving a project into an organization", () => {
+  const COLUMNS = ["todo", "doing", "review", "done"].map((id, order) => ({ id, name: id, order }));
+  /** An organization with a new, empty project in it, and nobody's computer. */
+  async function empty() {
+    const [key, asha, ben] = [await person("Key"), await person("Asha"), await person("Ben")];
+    const byKey = await Org.create("Acme", key.signer, key.net, [relay.url]);
+    const admin = await byKey.addAdminRole();
+    await byKey.invite(asha.pubkey);
+    const ashaOrg = await join_(asha);
+    await byKey.giveRoles(asha.pubkey, [admin]);
+    await ashaOrg.sync();
+    const project = await ashaOrg.addProject("Website", { columns: COLUMNS });
+    await ashaOrg.invite(ben.pubkey);
+    const benOrg = await join_(ben);
+    const coordinate = `32301:${ashaOrg.membership().owner}:${project.id}`;
+    return { asha, ben, ashaOrg, benOrg, coordinate, project };
+  }
+  const local = (p: Person) =>
+    void (p.id = p.projects.save({
+      name: "Website",
+      account: { pubkey: p.pubkey, name: p.name },
+    }).id);
+  async function move(p: Person, org: Org, coordinate: string) {
+    const { pubkey, name } = await ask(p, "computer", { org: org.id });
+    await org.inviteComputer(pubkey, name);
+    await ask(p, "move", { org: org.id, coordinate });
+  }
+  const settled = (p: Person) => until(() => p.team.status(p.id)?.waiting === false);
+  const inOrg = async (o: { benOrg: Org; ben: Person }) => {
+    await o.benOrg.sync();
+    const board = boardOf(o.benOrg, o.benOrg.projects()[0]);
+    return {
+      cards: await o.ben.sdk.fetchCards(board),
+      comments: await o.ben.sdk.fetchComments(board),
+    };
+  };
+
+  it("takes the cards of one that was only on this computer, and its agent goes on", async () => {
+    const o = await empty();
+    const { asha } = o;
+    local(asha);
+    const plan = asha.boards.add(asha.id, { title: "Plan", column: "todo" });
+    asha.boards.comment(asha.id, plan.id, "person", "Asha", "By Monday");
+    await asha.give("Plan");
+    await move(asha, o.ashaOrg, o.coordinate);
+    await settled(asha);
+    const { cards, comments } = await inOrg(o);
+    expect(cards.map((c) => [c.id, c.status])).toEqual([[plan.id, "doing"]]);
+    expect(comments.map((c) => c.content)).toContain("By Monday");
+    expect(card(asha, "Plan")!.sessionId).toBe("s1");
+    // Asking twice is fine; into another one isn't.
+    await ask(asha, "move", { org: o.ashaOrg.id, coordinate: o.coordinate });
+    await expect(
+      ask(asha, "move", { org: o.ashaOrg.id, coordinate: `${o.coordinate}x` }),
+    ).rejects.toThrow("already in an organization");
+  }, 30_000);
+
+  it("changes nothing if the computer can't get in", async () => {
+    const o = await empty();
+    local(o.asha);
+    o.asha.boards.add(o.asha.id, { title: "Plan" });
+    await expect(
+      ask(o.asha, "move", { org: o.ashaOrg.id, coordinate: o.coordinate }),
+    ).rejects.toThrow("hasn't been added");
+    expect(o.asha.projects.find(o.asha.id).shared).toBeUndefined();
+    expect(card(o.asha, "Plan")).toBeTruthy();
+  }, 30_000);
+
+  it("takes a shared one along for everybody who switches, and leaves the old board alone", async () => {
+    const o = await empty();
+    const { asha, ben } = o;
+    const cara = await person("Cara");
+    let old = await asha.sdk.createTeamBoard({ title: "Website", columns: COLUMNS }, relay.url);
+    old = await asha.sdk.changeTeam(old, {
+      add: [ben, cara].map(({ pubkey }) => ({ pubkey, role: "participant" as const })),
+    });
+    const coordinate = `32301:${old.pubkey}:${old.id}`;
+    const key = old.team!.firstKey;
+    for (const p of [asha, ben, cara]) {
+      local(p);
+      const { pubkey, name } = await ask(p, "computer");
+      old = await p.sdk.changeTeam((await p.sdk.openTeam(coordinate, key))!, {
+        addComputers: [{ pubkey, name }],
+      });
+      await ask(p, "start", { coordinate, key });
+    }
+    const id = await both(asha, ben, "Plan");
+    ben.boards.comment(ben.id, id, "person", "Ben", "Said by Ben");
+    const byBen = ben.boards.add(ben.id, { title: "Ben's" }).id;
+    await until(
+      () =>
+        card(asha, "Ben's") && card(asha, "Plan")!.comments.some((c) => c.text === "Said by Ben"),
+    );
+    await settled(asha);
+
+    const target = () => boardOf(o.ashaOrg, o.ashaOrg.projects()[0]);
+    old = (await asha.sdk.openTeam(coordinate, key))!;
+    await copyBoard(asha.sdk, asha.pubkey, old, target());
+    // Again sends nothing.
+    const sent = relay.events.size;
+    await copyBoard(asha.sdk, asha.pubkey, old, target());
+    expect(relay.events.size).toBe(sent);
+    // Changed between the copy and the switch.
+    await new Promise((r) => setTimeout(r, 1100));
+    asha.boards.update(asha.id, id, { title: "Better plan" });
+    await settled(asha);
+    await move(asha, o.ashaOrg, o.coordinate);
+    await settled(asha);
+
+    const { cards, comments } = await inOrg(o);
+    expect(cards.map((c) => [c.title, c.authorPubkey]).sort()).toEqual([
+      ["Ben's", ben.pubkey],
+      ["Better plan", asha.pubkey],
+    ]);
+    expect(comments.map((c) => [c.content, c.authorPubkey])).toEqual([["Said by Ben", ben.pubkey]]);
+
+    // Ben is still on the old one, and adds to it. Asha goes on in the organization.
+    ben.boards.add(ben.id, { title: "Added late" });
+    ben.boards.comment(ben.id, byBen, "person", "Ben", "Said late");
+    await settled(ben);
+    asha.boards.move(asha.id, byBen, "review");
+    await settled(asha);
+    await move(ben, o.benOrg, o.coordinate);
+    await until(() => card(ben, "Better plan") && card(ben, "Ben's")?.column === "review");
+    await until(() => card(asha, "Added late"));
+    await until(() => card(asha, "Ben's")!.comments.some((c) => c.text === "Said late"));
+    expect(card(asha, "Plan")).toBeUndefined();
+    expect(ben.boards.get(ben.id).cards).toHaveLength(3);
+
+    // Cara wasn't invited: still on the old board, as it was, and it still works.
+    await ask(cara, "refresh");
+    expect(card(cara, "Ben's")?.column).toBe("todo");
+    cara.boards.add(cara.id, { title: "Cara's" });
+    await settled(cara);
+    expect(cara.team.status(cara.id)).toMatchObject({ waiting: false });
+    expect((await inOrg(o)).cards.map((c) => c.title)).not.toContain("Cara's");
+  }, 60_000);
 });

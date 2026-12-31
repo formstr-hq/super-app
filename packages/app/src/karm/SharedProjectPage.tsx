@@ -9,7 +9,8 @@ import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
-import { attachOrgProject, orgBoards, useOrgsStore } from "./orgs";
+import { MovedNote } from "./MoveProject";
+import { attachOrgProject, orgBoards, useOrgs, useOrgsStore } from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
@@ -21,6 +22,8 @@ import { useSharedProject, type BoardSource } from "./useSharedProject";
 /** A shared project on a device that isn't connected to a computer: its board. */
 export function SharedProjectPage() {
   const { id = "" } = useParams();
+  // It may have moved into one of them.
+  useOrgs();
   return <BoardPage id={id} />;
 }
 
@@ -160,6 +163,9 @@ function BoardPage({
                 }`
               : "Agents, docs and conversations are on your computer. Connect to it to use them."}
           </Typography>
+          {!org && opened.board.team && (
+            <MovedNote coordinate={coordinate!} firstKey={opened.board.team.firstKey} />
+          )}
           <SyncLine
             current={current}
             saving={saving}
