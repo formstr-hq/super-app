@@ -4,6 +4,7 @@ import { createBrowserRouter, Navigate, type RouteObject } from "react-router-do
 
 import { homeRoute } from "./karm/homeRoute";
 import { AppShell } from "./layout";
+import { WithNews } from "./layout/WithNews";
 
 const AgentPage = lazy(() => import("./karm/AgentPage").then((m) => ({ default: m.AgentPage })));
 const ConnectionsPage = lazy(() =>
@@ -72,8 +73,7 @@ function LazyRoute({ children }: { children: ReactNode }) {
   return <Suspense fallback={<RouteFallback />}>{children}</Suspense>;
 }
 
-/** Exported so tests can mount the same tree in a memory router. */
-export const routes: RouteObject[] = [
+const pages: RouteObject[] = [
   {
     path: "/pair",
     element: (
@@ -207,5 +207,8 @@ export const routes: RouteObject[] = [
     ],
   },
 ];
+
+/** Exported so tests can mount the same tree in a memory router. */
+export const routes: RouteObject[] = [{ element: <WithNews />, children: pages }];
 
 export const router = createBrowserRouter(routes);

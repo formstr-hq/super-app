@@ -532,11 +532,16 @@ and without the list of who's on the board every card signed by a computer looks
     After someone is taken off the addresses change, and it says to open Karm.
   - "Stay connected in the background" is the existing foreground service: messages at once, and calls ring. On by itself only
     with a paired computer. Ringing a phone without it would need a push server.
+  - Android's web view **freezes a page a minute after it's out of sight**, so that service alone wasn't enough, for agents'
+    updates either. While it runs, the plugin tells the web view it's still showing (`handleOnStop`), and `realVisibility.ts`
+    gives the page the truth.
+  - Android tucks a call's banner away after about 5 seconds. It goes on ringing, with Join and Decline in the shade.
 - **Meet** (`karm/meet/`): Formstr Meet's own protocol, so a Karm call and nostr-meet.vercel.app are the same room. The link
   shared is the standalone app's, which works without Karm. The call lives in `meetStore`, not the page, so it goes on
   while you use the rest of Karm (`CallBar`).
   - Signalling goes over relays; sound and picture directly between people. There's no TURN server, so some strict
     networks can't connect. Not taken over from the standalone app: captions, recording and reactions.
+  - **Android 17** keeps an app from everyone on the same Wi-Fi until it's allowed (`ACCESS_LOCAL_NETWORK`), so joining asks.
   - Where the web view can't make calls (usually Linux's), the page offers the same meeting in a browser.
 - **`keepListening`** instead of the pool's `enableReconnect`, which after a drop asks only for events dated after the last
   one, and so misses some.

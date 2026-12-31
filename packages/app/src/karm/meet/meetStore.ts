@@ -4,6 +4,8 @@
  */
 import { create } from "zustand";
 
+import { allowLocalNetwork } from "../notifications";
+
 import { MeetRoom, type Peer, type PersonState } from "./room";
 
 const NAME = "karm:meet-name";
@@ -142,6 +144,8 @@ export const useMeetStore = create<MeetStore>((set, get) => {
       set({ stage: "joining", problem: null });
       tab ??= takeTab();
       try {
+        await allowLocalNetwork();
+        if (mine !== turn) return;
         const joined = await MeetRoom.join(secret, tab, {
           track: (kind) => (kind === "audio" ? microphone() : (screen ?? camera())),
           state: () => ({ ...get().me, name: get().me.name.trim() || "Guest" }),

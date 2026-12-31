@@ -68,6 +68,7 @@ interface KarmNotificationsPlugin {
     chat?: string;
     ring?: boolean;
   }): Promise<void>;
+  allowLocalNetwork?(): Promise<void>;
   watchChats?(options: { chats?: WatchedChat[]; live: boolean }): Promise<void>;
   dismiss?(options: { id?: number }): Promise<void>;
   setBackground?(options: { active: boolean }): Promise<{ active?: boolean }>;
@@ -385,6 +386,16 @@ export function subscribeNotificationToasts(listener: NotificationListener): () 
 export function subscribeOpenNotification(listener: NotificationListener): () => void {
   openListeners.add(listener);
   return () => openListeners.delete(listener);
+}
+
+/** Before a call: Android 17 keeps an app from the others on the same Wi-Fi until it's allowed. */
+export async function allowLocalNetwork(): Promise<void> {
+  if (!isPhoneApp()) return;
+  try {
+    await phoneNotifications().allowLocalNetwork?.();
+  } catch {
+    /* an older phone build; calls with people elsewhere work */
+  }
 }
 
 const pageListeners = new Set<(path: string) => void>();

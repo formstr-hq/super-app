@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.webkit.WebView;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
@@ -31,10 +33,17 @@ import org.json.JSONException;
 @CapacitorPlugin(
     name = "KarmNotifications",
     permissions = {
-        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(alias = "localNetwork", strings = { KarmNotificationsPlugin.LOCAL_NETWORK })
     }
 )
 public class KarmNotificationsPlugin extends Plugin {
+
+    static final String LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
+    private static final int ANDROID_17 = 37;
+
+    /** By then Android has told the page that it's out of sight. */
+    private static final long HIDDEN_AFTER_MS = 1_000;
 
     private static final String PREFS = "karm_notifications";
     private static final String HANDLED_TAPS = "handled_taps";
@@ -90,6 +99,22 @@ public class KarmNotificationsPlugin extends Plugin {
         call.resolve(status());
     }
 
+    /**
+     * From Android 17 on, an app may not reach anything on the same Wi-Fi without
+     * asking. A call between two people there couldn't connect. Whatever the
+     * answer, calls with people elsewhere work.
+     */
+    @PluginMethod
+    public void allowLocalNetwork(PluginCall call) {
+        if (Build.VERSION.SDK_INT < ANDROID_17 || getPermissionState("localNetwork") == PermissionState.GRANTED) call.resolve();
+        else requestPermissionForAlias("localNetwork", call, "localNetworkCallback");
+    }
+
+    @PermissionCallback
+    private void localNetworkCallback(PluginCall call) {
+        call.resolve();
+    }
+
     @PluginMethod
     public void notify(PluginCall call) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getPermissionState("notifications") != PermissionState.GRANTED) {
@@ -143,6 +168,23 @@ public class KarmNotificationsPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         KarmChatWorker.karmIsOpen = true;
+    }
+
+    /**
+     * A minute after a page goes out of sight, Android's web view stops it, and
+     * then neither messages nor calls arrive. So it isn't told while Karm should
+     * stay connected. The page hears the truth another way (realVisibility.ts).
+     */
+    @Override
+    protected void handleOnStop() {
+        if (!KarmBackgroundService.running) return;
+        WebView page = getBridge().getWebView();
+        page.postDelayed(
+            () -> {
+                if (!KarmChatWorker.karmIsOpen) page.dispatchWindowVisibilityChanged(View.VISIBLE);
+            },
+            HIDDEN_AFTER_MS
+        );
     }
 
     /** Until now everything was shown in Karm. */
