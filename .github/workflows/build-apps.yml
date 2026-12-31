@@ -314,9 +314,8 @@ jobs:
           printf '%s\n' "${files[@]}"
           cat > notes.md <<NOTES
           Karm ${version}, from \`main\` at ${short}. A platform missing below didn't build
-          this time. This is an unsigned pre-release: signing, notarization and promotion to a
-          stable release are done by the Formstr Deployer. Installed apps update only from
-          promoted stable releases.
+          this time. This is an unsigned pre-release. Installed apps update only from promoted
+          stable releases.
 
           **These builds aren't signed by a registered developer yet.** macOS will
           say it can't verify Karm: try to open it once, then go to System
