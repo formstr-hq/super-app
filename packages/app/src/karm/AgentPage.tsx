@@ -368,6 +368,12 @@ function Spoken({ text }: { text: string }) {
 }
 
 function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: boolean }) {
+  const queued = useAgentStore((s) => {
+    if (item.kind !== "user") return false;
+    const live = s.live.find((l) => l.sessionId === s.sessionId);
+    return !!live?.queued?.includes(item.id);
+  });
+  const sendNow = useAgentStore((s) => s.sendNow);
   switch (item.kind) {
     case "user":
       return (
@@ -401,6 +407,28 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
             </Typography>
           )}
           {item.unsent && <Unsent id={item.id} state={item.unsent} />}
+          {queued && (
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: 0.5,
+                mt: 0.25,
+                fontSize: 12,
+                color: "text.secondary",
+              }}
+            >
+              <Clock size={12} /> Queued
+              <Button
+                size="small"
+                title="Interrupt what the agent is doing and send this now"
+                onClick={() => void sendNow(item.id)}
+                sx={{ fontSize: 11, minWidth: 0, px: 0.75, py: 0.25, lineHeight: 1.2 }}
+              >
+                Send now
+              </Button>
+            </Box>
+          )}
         </Box>
       );
     case "agent":

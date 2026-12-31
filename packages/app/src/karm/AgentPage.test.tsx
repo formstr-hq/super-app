@@ -36,3 +36,44 @@ it("Enter doesn't send; Ctrl+Enter, ⌘+Enter and the button do", () => {
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(send).toHaveBeenCalledTimes(3);
 });
+
+it("offers Send now on a queued message", () => {
+  const sendNow = vi.fn().mockResolvedValue(undefined);
+  Element.prototype.scrollIntoView ??= () => {};
+  useSettingsStore.setState({
+    homeNodeEnabled: true,
+    homeNodes: [{ npub: "n", name: "studio-pc", relays: [], cwd: "." }],
+    activeHomeNodeNpub: "n",
+  } as never);
+  useAgentStore.setState({
+    status: "working",
+    connect: vi.fn(),
+    send: vi.fn(),
+    sendNow,
+    sessionId: "s1",
+    cwd: "/w",
+    loading: false,
+    starting: null,
+    items: [{ kind: "user", id: "m2", text: "queued" }],
+    live: [
+      {
+        sessionId: "s1",
+        agent: "claude",
+        busy: true,
+        devices: [],
+        waiting: false,
+        queued: ["m2"],
+      },
+    ],
+    tabs: [],
+    activeTabKey: null,
+    about: null,
+  } as never);
+  render(
+    <MemoryRouter>
+      <AgentPage />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Send now" }));
+  expect(sendNow).toHaveBeenCalledWith("m2");
+});

@@ -15,6 +15,8 @@ export interface Unsent {
   about?: AboutProject | null;
   /** Spoken in conversation mode: the reply will be read aloud. */
   voice?: boolean;
+  /** Interrupt the current work and send this next. */
+  steer?: boolean;
   at: number;
   /** It has been on its way at least once, so it may have arrived. */
   tried?: boolean;
