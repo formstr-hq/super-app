@@ -21,6 +21,17 @@ export { readBoard, withLeavers };
 
 const CARDS = "karm/cards";
 
+/** People's bots on a board. The library only knows them as computers. */
+export interface BoardBot {
+  pubkey: string;
+  /** Whose it is. */
+  person: string;
+  /** The computer it runs on. */
+  name: string;
+}
+export const botsOn = (board: KanbanBoard): BoardBot[] =>
+  (board.team?.computers ?? []).filter((c) => (c as { bot?: boolean }).bot);
+
 export function boardOf(org: Org, project: Channel): OrgBoard {
   const keys = org
     .secretsFor(project.id, CARDS)
@@ -58,7 +69,12 @@ export function boardOf(org: Org, project: Channel): OrgBoard {
       keys: [...keys].reverse(),
       computers: members
         .filter((m) => m.computerOf && people.includes(m.computerOf))
-        .map((m) => ({ pubkey: m.pubkey, person: m.computerOf!, name: m.computerName ?? "" })),
+        .map((m) => ({
+          pubkey: m.pubkey,
+          person: m.computerOf!,
+          name: m.computerName ?? "",
+          ...(m.bot ? { bot: true } : {}),
+        })),
       needsKey: false,
       hasCurrentKey: true,
       lastChange: org.epoch,
