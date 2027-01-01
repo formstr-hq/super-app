@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { agentDefaultEnv, bundledClaude } from "./harnesses";
+import { agentDefaultEnv, bundledClaude, detectHarnesses } from "./harnesses";
 
 describe("bundledClaude", () => {
   let dir: string;
@@ -31,6 +31,38 @@ describe("bundledClaude", () => {
     const env = bundledClaude()!.env!;
     expect(env.CLAUDE_CODE_EXECUTABLE).toBeUndefined();
     expect(env.PATH!.split(delimiter)[0]).toMatch(/karm-bun-shim/);
+  });
+});
+
+describe("detectHarnesses", () => {
+  let dir: string;
+  const install = (command: string, help: string) => {
+    writeFileSync(join(dir, command), `#!/bin/sh\necho '${help}'\n`);
+    chmodSync(join(dir, command), 0o755);
+  };
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "karm-harness-"));
+    vi.stubEnv("KARM_CLAUDE_BIN", "");
+    vi.stubEnv("PATH", dir);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("finds Antigravity and starts its ACP server", () => {
+    install("agy", "Available subcommands:\n  acp             Start the ACP stdio server");
+    expect(detectHarnesses()).toEqual([
+      {
+        id: "antigravity",
+        name: "Antigravity",
+        command: "agy",
+        args: ["acp"],
+        path: join(dir, "agy"),
+      },
+    ]);
+  });
+
+  it("skips an Antigravity without the acp subcommand", () => {
+    install("agy", "Available subcommands:\n  agents          List available agents");
+    expect(detectHarnesses()).toEqual([]);
   });
 });
 

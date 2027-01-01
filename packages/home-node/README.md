@@ -47,7 +47,8 @@ edge device (super-app)  ⇄  Nostr relays  ⇄  home-node  ⇄  opencode (ACP/s
      devices keep working as before.
    - **`harness` is optional.** If omitted, the daemon **auto-detects** installed
      ACP agents on `PATH` (opencode → `opencode acp`, Claude Code →
-     `claude-code-acp`, Gemini → `gemini --experimental-acp`) and exposes them
+     `claude-code-acp`, Antigravity → `agy acp`, Gemini →
+     `gemini --experimental-acp`) and exposes them
      zero-click, using the first as the default. To pin one explicitly:
      ```json
      "harness": { "command": "opencode", "args": ["acp"], "cwd": "/path/to/repo" }

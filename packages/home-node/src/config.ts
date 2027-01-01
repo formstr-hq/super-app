@@ -34,7 +34,7 @@ export interface HomeNodeConfig {
   owner?: string | string[];
   /**
    * The ACP harness to expose. OPTIONAL — if omitted, the daemon auto-detects
-   * installed harnesses (opencode, Claude Code, Gemini) on PATH (zero-click).
+   * installed harnesses (opencode, Claude Code, Antigravity, …) on PATH (zero-click).
    */
   harness?: HarnessConfig;
   /** Default working directory for auto-detected harnesses. */
@@ -208,7 +208,7 @@ export function resolveConfig(raw: HomeNodeConfig, path: string): ResolvedConfig
       // Not fatal: the node still runs and pairs devices; sessions fail until
       // an agent is installed (the desktop app's setup screen handles that).
       console.warn(
-        "home-node: no ACP agent found on PATH (claude-agent-acp, opencode, gemini); " +
+        "home-node: no ACP agent found on PATH (claude-agent-acp, opencode, agy, gemini); " +
           "sessions will fail until one is installed or config.harness is set",
       );
       harness = { command: "claude-agent-acp", args: [], cwd: raw.cwd };

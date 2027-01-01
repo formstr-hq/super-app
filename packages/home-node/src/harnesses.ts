@@ -61,6 +61,14 @@ export const KNOWN_HARNESSES: Array<
     probe: /--(experimental-)?acp\b/,
     newer: { match: /--acp\b/, args: ["--acp"] },
   },
+  // Google's Antigravity CLI. ACP is a subcommand; older versions don't have it.
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    command: "agy",
+    args: ["acp"],
+    probe: /^\s*acp\b/m,
+  },
   { id: "goose", name: "Goose", command: "goose", args: ["acp"], probe: /^\s*acp\b/m },
   {
     id: "qwen",
