@@ -21,6 +21,11 @@ export const MCP_PATH = "/mcp";
 export interface AgentBoard {
   /** The account the agent works for, if the project has one. */
   account(): Account | undefined;
+  /**
+   * On an organization's project, where the person allows each change: what they
+   * said no to since this was last asked. Undefined on other boards.
+   */
+  news?(): string[] | undefined;
   cards(): Card[];
   columns(): Column[];
   card(id: unknown): Card;
@@ -236,6 +241,19 @@ interface McpMessage {
   params?: Record<string, unknown>;
 }
 
+/** What an agent should know about the person allowing its changes. */
+function newsOf(board: AgentBoard, changed: boolean): string {
+  const no = board.news?.();
+  if (!no) return "";
+  return [
+    changed && "\n\nThe others on this board see it once the person allows it in Karm.",
+    no.length > 0 &&
+      `\n\nThe person said no to this, and it was undone. Don't try it again unless they ask you to:\n${no.map((n) => `- ${n}`).join("\n")}`,
+  ]
+    .filter(Boolean)
+    .join("");
+}
+
 /** Answer one MCP message; null when there's nothing to say (a notification). */
 export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | Promise<object> {
   if (msg.id === undefined || msg.id === null) return null;
@@ -303,11 +321,13 @@ export function answerMcp(tools: AgentTools, msg: McpMessage): object | null | P
         const tool = TOOLS.find((t) => t.name === msg.params?.name);
         if (!tool) return reply({ error: { code: -32602, message: "No such tool" } });
         if (!tools.board) return say(NO_BOARD, true);
-        const said = tool.run(tools.board, args);
+        const board = tools.board;
+        const said = tool.run(board, args);
+        const withNews = (text: string) => text + newsOf(board, !("readOnly" in tool));
         return typeof said === "string"
-          ? say(said)
+          ? say(withNews(said))
           : said.then(
-              (text) => say(text),
+              (text) => say(withNews(text)),
               (e: Error) => say(e.message, true),
             );
       } catch (e) {

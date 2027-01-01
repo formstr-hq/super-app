@@ -20,6 +20,7 @@ import { useNavigate } from "react-router-dom";
 import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
+import { CardAsks } from "./AskPanel";
 import { AssignDialog } from "./AssignDialog";
 import { Assignees } from "./assignees";
 import {
@@ -325,6 +326,7 @@ export function ProjectCardDialog({
               void attempt(() => assignCard(project.id, card.id, person, on))
             }
           />
+          <CardAsks projectId={project.id} cardId={card.id} />
           {(card.author || !!card.editors?.length) && (
             <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
               {card.author && (

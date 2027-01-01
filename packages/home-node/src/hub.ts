@@ -234,7 +234,12 @@ export interface HubOptions {
   /** Where scheduled tasks are kept (`_karm/scheduled/*`). Default: remembered until Karm stops. */
   scheduledFile?: string;
   /** Projects shared with other people (`_karm/share/*`), once the hub can announce changes. */
-  team?: (changed: (projectId: string) => void) => TeamBoards;
+  /** How long an organization's changes wait before the person is notified. */
+  waitingMs?: number;
+  team?: (
+    changed: (projectId: string) => void,
+    askApp: (projectId: string, enough: () => boolean) => Promise<void>,
+  ) => TeamBoards;
   /** Where agents on this computer reach the board tools (see `mcp`). */
   mcpUrl?: string;
   /** The Pages tools, for projects that keep their docs on Formstr Pages. */
@@ -271,6 +276,10 @@ const REST_MS = 5 * 60_000;
 /** Signing in or unlocking on a device can take a while; so can approving in a signer app. */
 const SIGN_IN_MS = 5 * 60_000;
 const SIGN_MS = 2 * 60_000;
+/** For an app to read a board from the relays, sign what it may, and hand it over. */
+const SYNC_MS = 45_000;
+/** Somebody looking at Karm answers sooner than this. */
+const WAITING_MS = 15_000;
 /** An agent told to stop gets this long before it's closed. */
 const STOP_MS = 5000;
 
@@ -299,6 +308,11 @@ export class AgentHub {
   readonly notifications: NotificationStore;
   private readonly models: AgentModels;
   private readonly accepted: AcceptedMessages;
+  /** Organizations' projects with changes that wait for the person. */
+  private readonly waitingFor = new Map<
+    string,
+    { timer: NodeJS.Timeout; notificationId?: string }
+  >();
   private seq = 0;
 
   constructor(private readonly opts: HubOptions) {
@@ -322,6 +336,8 @@ export class AgentHub {
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
             unpublished: (projectId) => this.team?.unpublished?.(projectId),
+            denied: (projectId) =>
+              this.team?.status(projectId)?.org ? this.team.denied(projectId) : undefined,
             upToDate: (projectId, cardId) => this.team?.upToDate?.(projectId, cardId),
             uploadMedia: async (peer, grant, file) => {
               if (!opts.drive)
@@ -357,10 +373,13 @@ export class AgentHub {
     } catch (e) {
       opts.log?.(`scheduled tasks can't be read: ${(e as Error).message}`);
     }
-    this.team = opts.team?.((projectId) => {
-      this.announceBoard(projectId);
-      this.announceProjects();
-    });
+    this.team = opts.team?.(
+      (projectId) => {
+        this.announceBoard(projectId);
+        this.announceProjects();
+      },
+      (projectId, enough) => this.askApp(projectId, enough),
+    );
   }
 
   /** An agent's call to the Karm tools. Undefined if the token opens nothing. */
@@ -1312,9 +1331,36 @@ export class AgentHub {
 
   /** Tell every device a board changed; those showing it fetch it again. */
   private announceBoard(projectId: string): void {
+    this.noteWaiting(projectId);
     const cards = this.cards?.counts(projectId);
     for (const c of this.clients.values())
       c.device.send({ jsonrpc: "2.0", method: "_karm/board", params: { projectId, cards } });
+  }
+
+  /** Changes on an organization's project that nobody allowed or refused for a while: say so once. */
+  private noteWaiting(projectId: string): void {
+    const project = this.opts.projects?.list().find((p) => p.id === projectId);
+    const waits = () => !!this.team?.status(projectId)?.waiting;
+    const before = this.waitingFor.get(projectId);
+    if (!project?.shared?.org || !waits()) {
+      clearTimeout(before?.timer);
+      this.clearNotification(before?.notificationId);
+      this.waitingFor.delete(projectId);
+      return;
+    }
+    if (before) return;
+    const entry: { timer: NodeJS.Timeout; notificationId?: string } = {
+      timer: setTimeout(() => {
+        if (this.waitingFor.get(projectId) !== entry || !waits()) return;
+        entry.notificationId = this.notify({
+          title: "An agent's changes wait for your OK",
+          body: `Open Karm to allow or deny them. Project: ${project.name}`,
+          kind: "organization",
+        }).id;
+      }, this.opts.waitingMs ?? WAITING_MS),
+    };
+    entry.timer.unref?.();
+    this.waitingFor.set(projectId, entry);
   }
 
   private projectList(): unknown[] {
@@ -1975,6 +2021,20 @@ export class AgentHub {
       openKey: async (event) => String((await ask("key", { event }, SIGN_MS)).key),
       authorize: async (verb, hash) => (await ask("authorize", { verb, hash }, SIGN_MS)).event,
     };
+  }
+
+  /** Have one of the person's apps bring an organization's project up to date. */
+  private async askApp(projectId: string, enough: () => boolean): Promise<void> {
+    const clients = [...this.clients.values()].reverse();
+    let why = "Open Karm, signed in to your account: it's what reaches the organization.";
+    let reached = false;
+    for (const client of clients) {
+      const { error } = await this.askDevice(client, "_karm/org/sync", { projectId }, SYNC_MS);
+      if (!error && enough()) return;
+      if (!error) reached = true;
+      else if (error.code !== -32601) why = error.message.replace(/^(Error: )+/, "");
+    }
+    if (!reached) throw new Error(why);
   }
 
   /** Ask one device something and wait for its answer. */

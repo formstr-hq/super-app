@@ -62,7 +62,16 @@ vi.mock("./sharing", async () => {
     },
   };
 });
-vi.mock("./agentStore", () => ({ karmRequest: vi.fn(), useAgentStore: vi.fn() }));
+vi.mock("./agentStore", () => ({
+  karmRequest: vi.fn(),
+  useAgentStore: { getState: () => ({ projects: [] }) },
+}));
+vi.mock("@formstr/core", async (real) => ({
+  ...(await real<object>()),
+  signerManager: { getSignerIfAvailable: () => ({}) },
+}));
+
+import { useAuthStore } from "../stores";
 
 import { karmRequest } from "./agentStore";
 import {
@@ -98,6 +107,7 @@ const state = () => useOrgsStore.getState();
 /** Someone opens Karm, on a new device unless it's theirs already. */
 async function as(who: Person, device: "new" | "same" = "same") {
   world.sk = who.sk;
+  useAuthStore.setState({ pubkey: who.pubkey, locked: false });
   if (device === "new")
     for (const k of Object.keys(localStorage))
       if (k.includes(who.pubkey)) localStorage.removeItem(k);
@@ -208,39 +218,47 @@ describe("organizations in the app", () => {
     expect((await teamSdk.fetchCards(his)).map((c) => c.title)).toEqual(["Card"]);
   });
 
-  it("brings somebody's computer in for their agents, once, and it leaves with them", async () => {
-    const computer = person();
-    const asked: string[] = [];
+  it("gives a computer the cards of a project, and doesn't let it in", async () => {
+    const calls: [string, unknown][] = [];
     vi.mocked(karmRequest).mockImplementation(async (what: string, params) => {
-      asked.push(what);
-      return { pubkey: computer.pubkey, name: "laptop", org: params?.org };
+      calls.push([what, params]);
+      return {};
     });
     const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
     await join(ben);
     const org = state().orgs[0];
-    // Not an admin: anybody can bring their own.
-    const attach = async () => attachOrgProject(org.id, await orgBoards(org.id)(id).open());
-    expect(await attach()).toBe("local");
-    expect(asked).toEqual(["share/computer", "share/start"]);
+    const before = org.members();
+    const sent = world.events.length;
+    expect(await attachOrgProject(org.id, await orgBoards(org.id)(id).open())).toBe("local");
+    expect(calls.map(([what]) => what)).toEqual(["share/bring"]);
+    expect(calls[0][1]).toMatchObject({ projectId: "local", account: ben.pubkey, cards: [] });
+    expect(JSON.stringify(calls)).not.toMatch(/nsec|viewKey/);
+    await org.sync();
+    expect(org.members()).toEqual(before);
+    expect(world.events).toHaveLength(sent);
+  });
 
-    // The computer comes in by itself, with the invitation.
+  it("takes out computers that came in as members before, and keeps their cards", async () => {
+    const computer = person();
+    const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    await state().orgs[0].inviteComputer(computer.pubkey, "laptop");
     await as(computer);
     await joinOrg(state().invitations[0]);
-    await as(ben);
-    const member = state()
-      .orgs[0].members()
-      .find((m) => m.pubkey === computer.pubkey);
-    expect(member).toMatchObject({ computerOf: ben.pubkey, computerName: "laptop" });
-    const before = world.events.length;
-    await attach();
-    expect(world.events.filter((e) => e.kind === 1059)).toHaveLength(
-      world.events.slice(0, before).filter((e) => e.kind === 1059).length,
-    );
+    const card = { title: "By Ben's agent", description: "", status: "todo" };
+    await teamSdk.createCard(await orgBoards(state().orgs[0].id)(id).open(), card);
 
-    await removeMember(await as(asha), ben.pubkey);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const org = await as(asha);
+    expect(org.members().some((m) => m.computerOf)).toBe(true);
+    await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 15_000);
+    random.mockRestore();
+    const cards = await teamSdk.fetchCards(await orgBoards(org.id)(id).open());
+    expect(cards.map((c) => [c.title, c.authorPubkey])).toEqual([[card.title, ben.pubkey]]);
     await as(computer);
     expect(state().orgs).toEqual([]);
-  });
+    expect((await as(ben)).projects()).toHaveLength(1);
+  }, 30_000);
 
   it("never leaves an organization nobody can manage when making it stops halfway", async () => {
     let made = false;
@@ -330,16 +348,11 @@ describe("organizations in the app", () => {
 });
 
 describe("moving a project into an organization", () => {
-  const computer = person().pubkey;
   const asked = () => vi.mocked(karmRequest).mock.calls.map(([what]) => what);
   beforeEach(() => {
     vi.mocked(karmRequest).mockReset();
-    vi.mocked(karmRequest).mockImplementation(async (what, params) =>
-      what === "share/computer"
-        ? { pubkey: computer, name: "laptop", org: params?.org }
-        : what === "share/refresh"
-          ? { waiting: false }
-          : {},
+    vi.mocked(karmRequest).mockImplementation(async (what) =>
+      what === "share/refresh" ? { waiting: false } : {},
     );
   });
   const local = { id: "p1", name: "Website", goal: "Live" } as Project;
@@ -371,15 +384,20 @@ describe("moving a project into an organization", () => {
     await moveProject(local, org);
     const [project] = org.projects();
     expect(project.name).toBe("Website");
-    expect(vi.mocked(karmRequest).mock.calls.at(-1)).toEqual([
+    const moved = vi.mocked(karmRequest).mock.calls.find(([what]) => what === "share/move");
+    expect(moved).toMatchObject([
       "share/move",
       {
+        account: asha.pubkey,
+        cards: [],
         projectId: "p1",
         org: org.id,
         coordinate: `32301:${org.membership().owner}:${project.id}`,
         moving: true,
       },
     ]);
+    // Nothing the computer gets opens the board.
+    expect(JSON.stringify(vi.mocked(karmRequest).mock.calls)).not.toMatch(/nsec|viewKey/);
   });
 
   it("copies a shared one under everyone's names, and only people from it learn where it went", async () => {
@@ -420,7 +438,8 @@ describe("moving a project into an organization", () => {
       if (done) break;
       if (++stops > 30) throw new Error("never finishes");
     }
-    expect(stops).toBeGreaterThan(3);
+    // The project, its cards, and the word that it moved.
+    expect(stops).toBeGreaterThanOrEqual(3);
     expect(org.projects()).toHaveLength(1);
     const there = await orgBoards(org.id)(org.projects()[0].id).open();
     expect(await teamSdk.fetchCards(there)).toHaveLength(1);
@@ -430,10 +449,10 @@ describe("moving a project into an organization", () => {
   it("doesn't begin with changes unsent, for somebody else's board, or with an older computer", async () => {
     const { project } = await sharedWithBen();
     const [org] = state().orgs;
-    vi.mocked(karmRequest).mockResolvedValueOnce({ waiting: true });
+    vi.mocked(karmRequest).mockResolvedValueOnce({}).mockResolvedValueOnce({ waiting: true });
     await expect(moveProject(project, org)).rejects.toThrow("Not everything is on");
-    vi.mocked(karmRequest).mockImplementation(async () => ({ pubkey: computer, name: "old" }));
-    await expect(moveProject(local, org)).rejects.toThrow("latest Karm");
+    vi.mocked(karmRequest).mockRejectedValueOnce(new Error("Update it there."));
+    await expect(moveProject(local, org)).rejects.toThrow("Update it there");
     const theirs = {
       ...local,
       shared: { coordinate: `32301:${ben.pubkey}:x`, waiting: false },
@@ -452,7 +471,12 @@ describe("moving a project into an organization", () => {
       if (k.startsWith("karm-moving")) localStorage.removeItem(k);
     await moveProject({ ...project, id: "p2" }, org);
     expect(org.projects()).toHaveLength(1);
-    expect(vi.mocked(karmRequest).mock.calls.at(-1)![1]).toMatchObject({
+    expect(
+      vi
+        .mocked(karmRequest)
+        .mock.calls.filter(([what]) => what === "share/move")
+        .at(-1)![1],
+    ).toMatchObject({
       projectId: "p2",
       coordinate: expect.stringContaining(org.projects()[0].id),
     });

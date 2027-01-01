@@ -1,19 +1,21 @@
 /**
  * Agents on an organization's projects: two people, each with an app (their own
- * key) and a computer (a home node with its own), over a real relay connection.
+ * key) and a computer (a home node, without any), over a real relay connection.
+ * The app here allows everything; what it asks is in the app's own tests.
  */
-import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Org, type Relays } from "@formstr/concord";
-import { boardOf, copyBoard, removeFromOrg } from "@formstr/concord/board";
+import { Org, RemovedError, type Relays } from "@formstr/concord";
+import { boardOf, copyBoard, removeFromOrg, withLeavers } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { SimplePool, type Filter } from "nostr-tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { BoardStore } from "./boards.js";
 import { CardWork } from "./cardWork.js";
+import type { OrgRequest } from "./orgCards.js";
 import { ProjectStore } from "./projects.js";
 import { TeamBoards } from "./teamBoards.js";
 import { testRelay } from "./testRelay.js";
@@ -54,7 +56,8 @@ async function person(name: string) {
       projects,
       boards,
       relays: [relay.url],
-      changed: () => {},
+      changed: () => me.soon(),
+      askApp: () => me.sync(),
     });
     open.push(team);
     return team;
@@ -69,9 +72,59 @@ async function person(name: string) {
     projects,
     boards,
     id: "",
-    team: start(),
+    org: undefined as Org | undefined,
+    team: undefined as unknown as TeamBoards,
     start,
+    /** The project's cards, as the app reads and hands them over. */
+    async cards(id: string) {
+      const org = me.org!;
+      try {
+        await org.sync();
+      } catch (e) {
+        if (e instanceof RemovedError) return { account: pubkey, removed: true };
+        throw e;
+      }
+      const project = org.projects().find((p) => p.id === id);
+      if (!project) return { account: pubkey, deleted: true };
+      const board = boardOf(org, project);
+      const all = await withLeavers(sdk, board);
+      const [cards, comments] = await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)]);
+      return { account: pubkey, board, cards, comments };
+    },
+    async syncNow() {
+      const shared = projects.list().find((p) => p.id === me.id)?.shared;
+      if (!me.org || !shared?.org) return;
+      let sent: string[] = [];
+      for (let round = 0; round < 5; round++) {
+        const now = await me.cards(shared.coordinate.split(":")[2]);
+        const { requests } = (await me.team.request("_karm/share/bring", {
+          projectId: me.id,
+          sent,
+          ...now,
+        })) as { requests: OrgRequest[] };
+        if (!requests.length || !now.board) return;
+        sent = requests.map((r) => r.id);
+        const raw = new Map(now.cards.map((c) => [c.id, c]));
+        for (const { cardId, kind, draft, comment } of requests)
+          if (comment) await sdk.createComment(now.board, cardId, comment);
+          else if (kind === "create")
+            await sdk.createCard(now.board, { ...draft, id: cardId } as never);
+          else if (kind === "delete") await sdk.binCard(now.board, raw.get(cardId)!);
+          else raw.set(cardId, await sdk.updateCard(now.board, raw.get(cardId)!, draft!));
+      }
+    },
+    syncing: Promise.resolve() as Promise<unknown>,
+    sync(): Promise<void> {
+      const done = me.syncing.then(() => me.syncNow());
+      me.syncing = done.catch(() => {});
+      return done;
+    },
+    soon: () => void me.sync().catch(() => {}),
   };
+  me.team = start();
+  // The app hears of news by itself; here it looks.
+  const look = setInterval(me.soon, 400);
+  open.push({ stop: () => clearInterval(look) });
   /** What its agents were started for. */
   const started: string[] = [];
   const busy = new Set<string>();
@@ -125,10 +178,8 @@ async function bring(p: Person, org: Org) {
     { coordinate, key: "", org: org.id },
   );
   p.id = linked.project.id;
-  const { pubkey, name } = await ask(p, "computer");
-  await org.inviteComputer(pubkey, name);
-  await ask(p, "start", { coordinate, key: "" });
-  return pubkey as string;
+  p.org = org;
+  await p.sync();
 }
 
 async function acme() {
@@ -294,10 +345,9 @@ describe("agents on an organization's project", () => {
     expect(ben.started).toHaveLength(1);
   }, 60_000);
 
-  it("stop for somebody who's removed, and can come back with them under a new key", async () => {
-    const { asha, ben, ashaOrg, benOrg } = await acme();
+  it("stop for somebody who's removed, and can come back with them", async () => {
+    const { asha, ben, ashaOrg } = await acme();
     await both(asha, ben, "Plan");
-    const { pubkey: first } = await ask(ben, "computer");
     await removeFromOrg(ashaOrg, asha.sdk, [ben.pubkey]);
     await until(() => ben.team.status(ben.id)!.removed);
     asha.boards.add(asha.id, { title: "After Ben" });
@@ -310,32 +360,30 @@ describe("agents on an organization's project", () => {
 
     await ashaOrg.letBackIn([ben.pubkey]);
     await ashaOrg.invite(ben.pubkey);
-    await expect(benOrg.sync()).rejects.toThrow();
-    const second = await bring(ben, await join_(ben));
-    expect(second).not.toBe(first);
+    await bring(ben, await join_(ben));
     await until(() => card(ben, "After Ben"));
     expect(ben.team.status(ben.id)!.removed).toBeUndefined();
   }, 60_000);
 
-  it("only come in when their own person invited the computer", async () => {
+  it("have nothing that opens the organization, and can't ask to be let in", async () => {
     const { asha, ben, ashaOrg } = await acme();
-    const cara = await person("Cara");
-    const [project] = ashaOrg.projects();
-    const coordinate = `32301:${ashaOrg.membership().owner}:${project.id}`;
-    cara.id = cara.projects.linkShared(
-      { name: "Website", account: { pubkey: cara.pubkey } },
-      { coordinate, key: "", org: ashaOrg.id },
-    ).project.id;
-    const { pubkey } = await ask(cara, "computer");
-    await ashaOrg.invite(pubkey);
-    await expect(ask(cara, "start", { coordinate, key: "" })).rejects.toThrow("hasn't been added");
-    // Keys are kept where only this user can read them, and the person's isn't there.
-    const dir = join(ben.dir, "shared", "organizations");
-    const [file] = readdirSync(dir).filter((f) => f.endsWith(".json"));
-    expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
-    const theirs = Buffer.from(ben.signer.getSecretKey()).toString("hex");
-    expect(readFileSync(join(dir, file), "utf8")).not.toContain(theirs);
-    expect(asha.team.status(asha.id)!.problem).toBeUndefined();
+    await both(asha, ben, "Plan");
+    await expect(ask(ben, "computer")).rejects.toThrow("too old");
+    await expect(ask(ben, "start", { coordinate: "x", key: "" })).rejects.toThrow();
+    await ashaOrg.sync();
+    const people = ashaOrg.members().map((m) => m.pubkey);
+    expect(people).toHaveLength(3); // with the organization's own key
+    expect(ashaOrg.members().some((m) => m.computerOf)).toBe(false);
+    const secrets = [
+      Buffer.from(ben.signer.getSecretKey()).toString("hex"),
+      ben.org!.membership().root,
+      ...boardOf(ben.org!, ben.org!.projects()[0]).team!.keys,
+    ];
+    for (const f of readdirSync(ben.dir, { recursive: true, withFileTypes: true }))
+      if (f.isFile()) {
+        const text = readFileSync(join(f.parentPath, f.name), "utf8");
+        for (const secret of secrets) expect(text).not.toContain(secret);
+      }
   }, 30_000);
 });
 
@@ -362,9 +410,14 @@ describe("moving a project into an organization", () => {
       account: { pubkey: p.pubkey, name: p.name },
     }).id);
   async function move(p: Person, org: Org, coordinate: string, moving = false) {
-    const { pubkey, name } = await ask(p, "computer", { org: org.id });
-    await org.inviteComputer(pubkey, name);
-    await ask(p, "move", { org: org.id, coordinate, moving });
+    p.org = org;
+    await ask(p, "move", {
+      org: org.id,
+      coordinate,
+      moving,
+      ...(await p.cards(coordinate.split(":")[2])),
+    });
+    await p.sync();
   }
   const settled = (p: Person) => until(() => p.team.status(p.id)?.waiting === false);
   const inOrg = async (o: { benOrg: Org; ben: Person }) => {
@@ -390,19 +443,24 @@ describe("moving a project into an organization", () => {
     expect(comments.map((c) => c.content)).toContain("By Monday");
     expect(card(asha, "Plan")!.sessionId).toBe("s1");
     // Asking twice is fine; into another one isn't.
-    await ask(asha, "move", { org: o.ashaOrg.id, coordinate: o.coordinate });
+    await move(asha, o.ashaOrg, o.coordinate);
     await expect(
       ask(asha, "move", { org: o.ashaOrg.id, coordinate: `${o.coordinate}x` }),
     ).rejects.toThrow("already in an organization");
   }, 30_000);
 
-  it("changes nothing if the computer can't get in", async () => {
+  it("changes nothing when it's from another account's app", async () => {
     const o = await empty();
     local(o.asha);
     o.asha.boards.add(o.asha.id, { title: "Plan" });
     await expect(
-      ask(o.asha, "move", { org: o.ashaOrg.id, coordinate: o.coordinate }),
-    ).rejects.toThrow("hasn't been added");
+      ask(o.asha, "move", {
+        org: o.ashaOrg.id,
+        coordinate: o.coordinate,
+        account: o.ben.pubkey,
+        board: {},
+      }),
+    ).rejects.toThrow("another account");
     expect(o.asha.projects.find(o.asha.id).shared).toBeUndefined();
     expect(card(o.asha, "Plan")).toBeTruthy();
   }, 30_000);

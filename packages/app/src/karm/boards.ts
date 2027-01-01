@@ -8,6 +8,7 @@ import { createContext, useCallback, useEffect, useMemo, useRef, useState } from
 import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { readColumns, type Column } from "./columns";
+import { allowCard } from "./orgRequests";
 
 export interface CardLink {
   id: string;
@@ -199,19 +200,27 @@ export const deleteCard = (projectId: string, cardId: string) =>
 /** Assign a card to someone on the project, or take them off it. */
 export const assignCard = (projectId: string, cardId: string, person: string, assigned: boolean) =>
   board("assign")(projectId, { cardId, person, assigned });
+/**
+ * Putting an agent on a card is also a yes to saying so on an organization's
+ * board: whose card it is, and where it stands. What the agent writes isn't.
+ */
+const withStatus = (projectId: string, cardId: string, what: string, params: object) => {
+  allowCard(projectId, cardId, "status");
+  return board(what)(projectId, { cardId, ...params });
+};
 /** Start an agent on a card, in a conversation of its own. */
 export const giveCard = (projectId: string, cardId: string, agent?: string, model?: string) =>
-  board("give")(projectId, { cardId, agent, model });
+  withStatus(projectId, cardId, "give", { agent, model });
 /** Tell the agent working on a card what to change, in the same conversation. */
 export const replyToCard = (projectId: string, cardId: string, text: string) =>
-  board("reply")(projectId, { cardId, text });
+  withStatus(projectId, cardId, "reply", { text });
 /** Have an agent look at the work on a card, in a new conversation. */
 export const requestReview = (
   projectId: string,
   cardId: string,
   agent: string,
   instructions: string,
-) => board("review")(projectId, { cardId, agent, instructions });
+) => withStatus(projectId, cardId, "review", { agent, instructions });
 
 /** What anyone on a project can do to its cards. */
 export interface CardWrites {
@@ -304,7 +313,11 @@ interface Seen {
 }
 
 /** The board of a project, kept up to date. */
-export function useBoard(projectId: string) {
+export function useBoard(
+  projectId: string,
+  /** How a move is saved, if not by the computer. */
+  saveMove?: (cardId: string, column: string, index?: number) => Promise<unknown>,
+) {
   const changes = useAgentStore((s) => s.boardChanges[projectId] ?? 0);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const [board, setBoard] = useState<Seen | null>(() => seen.get(projectId) ?? null);
@@ -343,7 +356,9 @@ export function useBoard(projectId: string) {
       const before = cards;
       setCards((c) => withCardMoved(c, cardId, column, index));
       try {
-        await moveCard(projectId, cardId, column, index);
+        await (saveMove
+          ? saveMove(cardId, column, index)
+          : moveCard(projectId, cardId, column, index));
         setProblem(null);
       } catch (e) {
         if (before) setCards(() => before);
@@ -351,7 +366,7 @@ export function useBoard(projectId: string) {
         throw e;
       }
     },
-    [cards, projectId, setCards],
+    [cards, projectId, setCards, saveMove],
   );
 
   return {

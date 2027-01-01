@@ -216,6 +216,8 @@ export interface AcpEvents {
   onUsage?(usage: ContextUsage): void;
   /** The computer needs this device's login for Drive (`_karm/drive/<what>`). */
   onDrive?(what: string, params: RpcParams): Promise<Record<string, unknown>>;
+  /** The computer needs an organization's project brought up to date (`_karm/org/sync`). */
+  onOrgSync?(projectId: string): Promise<void>;
 }
 
 interface Duplexish {
@@ -427,6 +429,12 @@ export class AcpClient {
       requests: {
         "session/request_permission": (params) => this.onRequestPermission(params),
         "elicitation/create": (params) => this.onRequestForm(params),
+        ...(events.onOrgSync && {
+          "_karm/org/sync": async (params: RpcParams) => {
+            await events.onOrgSync!(String(params.projectId));
+            return {};
+          },
+        }),
         ...(events.onDrive &&
           Object.fromEntries(
             ["account", "key", "authorize"].map((what) => [
