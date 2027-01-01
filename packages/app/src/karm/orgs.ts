@@ -663,7 +663,10 @@ export async function moveProject(
       throw new Error(
         `Not everything is on the shared board yet. ${now.problem ?? "Try again in a moment."}`,
       );
-    old = (await openShared(project)).board;
+    old = (await openShared(project, true)).board;
+    const elsewhere = movedTo(get().orgs, coordinateOf(old), old.team!.firstKey);
+    if (elsewhere && elsewhere.org.id !== org.id)
+      throw new Error(`This project is already in ${elsewhere.org.name}.`);
   }
   onStep("Adding your computer to the organization…");
   await bringComputer(org, project.id);
@@ -677,7 +680,11 @@ export async function moveProject(
             .columns,
         ),
   );
-  const begun = localStorage.getItem(movingKey(project, org));
+  const mine = localStorage.getItem(movingKey(project, org));
+  const there = old && movedTo([org], coordinateOf(old), old.team!.firstKey);
+  // Moved from another device already: this computer only has to go along.
+  const moved = !!there && there.id !== mine;
+  const begun = there?.id ?? mine;
   let target = org.projects().find((p) => p.id === begun);
   if (!target) {
     target = await change(org, () =>
@@ -685,11 +692,12 @@ export async function moveProject(
     );
     localStorage.setItem(movingKey(project, org), target.id);
   } else if (
+    !moved &&
     JSON.stringify(columnsOn(boardOf(org, target))) !== JSON.stringify(readColumns(columns))
   )
     await change(org, () => org.changeProject(begun!, { columns }));
   const { id } = target;
-  if (old) {
+  if (old && !moved) {
     await copyBoard(teamSdk, account, old, boardOf(org, target), (done, total) =>
       onStep(`Copying cards and comments: ${done} of ${total}`, { done, total }),
     );
@@ -697,7 +705,8 @@ export async function moveProject(
     await change(org, () => org.changeProject(id, { from }));
   }
   onStep("Switching your computer to it…");
-  await switchTo(project.id, org, id, true);
+  // People may have gone on with it there since: what's there counts.
+  await switchTo(project.id, org, id, !moved);
   localStorage.removeItem(movingKey(project, org));
 }
 
@@ -747,6 +756,8 @@ export const orgBoards =
     };
     const boardIn = (org: Org) => {
       const project = org.projects().find((p) => p.id === projectId);
+      if (!project && org.roster.isDeleted(projectId))
+        throw new NotOnProjectError("This project was deleted.");
       if (!project) throw new NotOnProjectError("This project isn’t in the organization any more.");
       return boardOf(org, project);
     };

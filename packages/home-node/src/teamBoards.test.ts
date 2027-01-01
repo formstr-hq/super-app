@@ -2,8 +2,9 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { keepLeaversWork, withLeavers } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner, type KanbanBoard } from "@formstr/kanban-sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BoardStore } from "./boards";
 import { ProjectStore } from "./projects";
@@ -367,6 +368,76 @@ describe("a shared project", () => {
     ).toEqual(["By Bo", "Plan", "Secret"]);
     expect(titled(a, "By Bo")!.author?.account?.pubkey).toBe(b.pubkey);
   });
+
+  it.each(["admin", "participant"] as const)(
+    "keeps what somebody wrote when they leave (%s), and then shuts them out",
+    async (role) => {
+      const [a, b, c] = [await person("Asha"), await person("Bo"), await person("Cleo")];
+      const board = await shared(a, b, role);
+      const key = board.team!.firstKey;
+      const on = async (p: Person) =>
+        (await p.app.openTeam(`32301:${board.pubkey}:${board.id}`, key))!;
+      await a.app.changeTeam(await on(a), { add: [{ pubkey: c.pubkey, role: "participant" }] });
+      const { id } = b.boards.add(b.id, { title: "On Bo's computer" });
+      b.boards.comment(b.id, id, "person", "Bo", "Said there");
+      await until(() => titled(a, "On Bo's computer")?.comments.length === 1);
+      const draft = { description: "", status: "todo" };
+      const card = await b.app.createCard(await on(b), { ...draft, title: "In Bo's app" });
+      await b.app.createComment(await on(b), card.id, { content: "Said here" });
+      await b.app.changeTeam(await on(b), { remove: [b.pubkey] });
+      await ask(b, "refresh");
+      expect(b.team.status(b.id)?.removed).toBe(true);
+
+      const seen = async (p: Person, board: KanbanBoard) => [
+        ...(await p.app.fetchCards(board)).map((x) => [x.title, x.authorPubkey]).sort(),
+        ...(await p.app.fetchComments(board)).map((x) => [x.content, x.authorPubkey]).sort(),
+      ];
+      const all = [
+        ["In Bo's app", b.pubkey],
+        ["On Bo's computer", b.pubkey],
+        ["Said here", b.pubkey],
+        ["Said there", b.pubkey],
+      ];
+      // No admin's app was open since. Cleo's computer only has what the relays have.
+      const now = await on(c);
+      expect(now.participants).toEqual([c.pubkey]);
+      expect(await seen(c, await withLeavers(c.app, now))).toEqual(all);
+      await join_(c, now);
+      expect(titled(c, "On Bo's computer")).toMatchObject({
+        author: { account: { pubkey: b.pubkey } },
+        comments: [{ text: "Said there", account: { pubkey: b.pubkey } }],
+      });
+      expect(titled(c, "In Bo's app")!.comments).toHaveLength(1);
+
+      const before = await on(a);
+      await keepLeaversWork(a.app, a.pubkey, before);
+      const sent = vi.spyOn(a.app, "updateCard");
+      await keepLeaversWork(a.app, a.pubkey, before);
+      expect(sent).not.toHaveBeenCalled();
+      await a.app.renewTeamKey(before);
+
+      // From here on nothing of Bo's counts, also not with the old key.
+      await b.app.createCard(before, { ...draft, title: "Too late" }).catch(() => {});
+      await a.app.createCard(await on(a), { ...draft, title: "Without Bo" });
+      const after = await on(c);
+      expect(await withLeavers(c.app, after)).toBe(after);
+      expect(await seen(c, after)).toEqual([
+        ...all.slice(0, 2),
+        ["Without Bo", a.pubkey],
+        ...all.slice(2),
+      ]);
+      const bos = await on(b);
+      expect(JSON.stringify(await seen(b, { ...bos, participants: [b.pubkey] }))).not.toContain(
+        "Without Bo",
+      );
+      await ask(c, "refresh");
+      expect(
+        cards(c)
+          .map((x) => x.title)
+          .sort(),
+      ).toEqual(["In Bo's app", "On Bo's computer", "Without Bo"]);
+    },
+  );
 
   it("knows a deleted board from one it can't reach, and keeps the cards here", async () => {
     const [a, b] = [await person("Asha"), await person("Bo")];

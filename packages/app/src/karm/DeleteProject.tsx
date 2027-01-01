@@ -88,7 +88,7 @@ export function DeleteProject({
     ],
     leave: [
       "Leave it",
-      "You come off the board, and need a new invitation to come back. Your cards and comments stay there for the others.",
+      "You come off the board, and need a new invitation to come back. Your cards and comments stay there for the others. You can still read the board until its owner or an admin next opens Projects in Karm.",
     ],
   };
 

@@ -23,6 +23,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 
 import { RemovedError } from "@formstr/concord";
+import { withLeavers } from "@formstr/concord/board";
 import { isFinal, mainRelays, SharedRelays, type RelayCopy } from "@formstr/core";
 import {
   boardPointer,
@@ -556,8 +557,10 @@ export class TeamBoards {
     }
     run.board = board;
 
-    const [cards, comments] = await Promise.all([sdk.fetchCards(board), sdk.fetchComments(board)]);
-    const there = new Map(readRemote(board, cards, comments).map((r) => [r.id, r]));
+    // Whoever left isn't on it, but what they wrote is.
+    const all = await withLeavers(sdk, board);
+    const [cards, comments] = await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)]);
+    const there = new Map(readRemote(all, cards, comments).map((r) => [r.id, r]));
     const raw = new Map(cards.map((c) => [c.id, c]));
 
     if (boards.replaceColumns(projectId, columnsOn(board))) this.deps.changed(projectId);
@@ -657,9 +660,9 @@ export class TeamBoards {
 
     // Read again after writing: what's on the board now is what both sides agree on.
     const [cardsNow, commentsNow] = total
-      ? await Promise.all([sdk.fetchCards(board), sdk.fetchComments(board)])
+      ? await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)])
       : [cards, comments];
-    const now = readRemote(board, cardsNow, commentsNow);
+    const now = readRemote(all, cardsNow, commentsNow);
     const next = applyRemote(boards.get(projectId).cards, before, now, me);
     if (JSON.stringify(next) !== JSON.stringify(boards.get(projectId).cards)) {
       boards.replace(projectId, next);
@@ -677,7 +680,7 @@ export class TeamBoards {
       agreed,
       lastChange: board.team!.lastChange,
     });
-    void this.fill(projectId, run, board).catch((e: Error) =>
+    void this.fill(projectId, run, all).catch((e: Error) =>
       this.deps.log?.(`shared project ${projectId}: ${e.message}`),
     );
     const waiting = this.unsent(projectId);

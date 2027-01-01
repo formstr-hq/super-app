@@ -71,6 +71,7 @@ import {
   chooseOrg,
   createOrg,
   declineOrg,
+  deleteOrgProject,
   inviteTo,
   joinOrg,
   leaveOrg,
@@ -440,5 +441,58 @@ describe("moving a project into an organization", () => {
     await expect(moveProject(theirs, org)).rejects.toThrow("Only the owner");
     expect(org.projects()).toHaveLength(0);
     expect(asked()).not.toContain("share/move");
+  });
+
+  it("doesn't make a second one from another computer, which still has the old board", async () => {
+    const { project } = await sharedWithBen();
+    const [org] = state().orgs;
+    await moveProject(project, org);
+    // Another computer's app knows nothing of the first one's.
+    for (const k of Object.keys(localStorage))
+      if (k.startsWith("karm-moving")) localStorage.removeItem(k);
+    await moveProject({ ...project, id: "p2" }, org);
+    expect(org.projects()).toHaveLength(1);
+    expect(vi.mocked(karmRequest).mock.calls.at(-1)![1]).toMatchObject({
+      projectId: "p2",
+      coordinate: expect.stringContaining(org.projects()[0].id),
+    });
+  });
+
+  it("isn't moved into a second organization from another computer", async () => {
+    const { project } = await sharedWithBen();
+    const [org] = state().orgs;
+    await moveProject(project, org);
+    await createOrg("Other", newOrgKey("correct horse").secret);
+    const other = state().orgs.find((o) => o.id !== org.id)!;
+    await expect(moveProject({ ...project, id: "p2" }, other)).rejects.toThrow("already in Acme");
+    expect(other.projects()).toHaveLength(0);
+  });
+
+  it("isn't called moved while changes keep arriving on the old board", async () => {
+    const { board, project } = await sharedWithBen();
+    const [org] = state().orgs;
+    const real = teamSdk.fetchComments.bind(teamSdk);
+    let n = 0;
+    const busy = vi.spyOn(teamSdk, "fetchComments").mockImplementation(async (b, card) => {
+      if (b.id === board.id)
+        await teamSdk.createCard(board, { title: `New ${n++}`, description: "", status: "todo" });
+      return real(b, card);
+    });
+    await expect(moveProject(project, org)).rejects.toThrow("keeps changing");
+    busy.mockRestore();
+    const { coordinate, key } = project.shared as unknown as { coordinate: string; key: string };
+    expect(movedTo([org], coordinate, key)).toBeUndefined();
+    await moveProject(project, org);
+    const there = await orgBoards(org.id)(org.projects()[0].id).open();
+    expect(await teamSdk.fetchCards(there)).toHaveLength(n + 1);
+  });
+
+  it("says a project was deleted to who has it open", async () => {
+    const [org] = state().orgs;
+    const { id } = await addProjectTo(org, "Website", "");
+    const open = orgBoards(org.id)(id);
+    await open.open();
+    await deleteOrgProject(org, id);
+    await expect(open.open()).rejects.toThrow("This project was deleted");
   });
 });

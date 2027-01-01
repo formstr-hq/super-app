@@ -3,6 +3,7 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
+import { keepLeaversWork, withLeavers } from "@formstr/concord/board";
 import {
   mainRelays,
   SHARED_BOARD_RELAYS,
@@ -304,10 +305,11 @@ export const sendingText = ({ progress }: NonNullable<Project["shared"]>) =>
  * What each relay has of a board: the board itself, who's on it, its cards and
  * comments. Or only of one card and its comments.
  */
-export function compareBoard(
-  board: KanbanBoard,
+export async function compareBoard(
+  opened: KanbanBoard,
   card?: { id: string; comments: { id: string }[] },
 ): Promise<Copies> {
+  const board = await withLeavers(teamSdk, opened);
   const pointers = [...new Set(board.team!.keys.map((key) => boardPointer(board, key)))];
   // Only what counts on the board, so nobody else's events are passed on.
   const authors = [
@@ -364,18 +366,50 @@ export async function peopleIn(project: Pick<Project, "id">): Promise<string[]> 
 }
 
 /** The shared board, as the signed-in account sees it. */
-export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
+export async function openShared(
+  project: Project,
+  /** Wait for what's left to do after somebody left, which can be a lot. */
+  settled = false,
+): Promise<{ board: KanbanBoard; me: string }> {
   const me = await meIn(project);
   const board = await boardOf(project);
-  return { board: await withKey(board, me), me };
+  if (!needsRenewal(board, me)) return { board, me };
+  // Its cards can be read without it.
+  const renewed = renew(board, me).catch(() => board);
+  return { board: settled ? await renewed : board, me };
 }
 
-/** Two people were removed at once, or someone withdrew a computer: an admin's app finishes it. */
-const withKey = async (board: KanbanBoard, me: string) =>
-  board.team!.needsKey && (board.pubkey === me || board.admins.includes(me))
-    ? // Its cards can be read without it.
-      teamSdk.renewTeamKey(board).catch(() => board)
-    : board;
+/** Somebody left, two people were removed at once, or someone withdrew a computer: an admin's app finishes it. */
+const needsRenewal = (board: KanbanBoard, me: string) =>
+  board.team!.needsKey && (board.pubkey === me || board.admins.includes(me));
+
+const renewals = new Map<string, Promise<KanbanBoard>>();
+/** Keep the work of who left, then change the keys. In that order: with new keys it no longer counts. */
+function renew(board: KanbanBoard, me: string): Promise<KanbanBoard> {
+  const at = `${me} ${coordinateOf(board)}`;
+  let going = renewals.get(at);
+  if (!going) {
+    going = keepLeaversWork(teamSdk, me, board)
+      .then(() => teamSdk.renewTeamKey(board))
+      .finally(() => renewals.delete(at));
+    renewals.set(at, going);
+  }
+  return going;
+}
+const renewInBackground = (board: KanbanBoard, me: string) => {
+  // It's tried again the next time it's opened.
+  if (needsRenewal(board, me)) renew(board, me).catch(() => {});
+};
+
+/** Every change an admin makes also changes the keys if somebody left. */
+async function changeTeam(
+  known: KanbanBoard,
+  change: Parameters<typeof teamSdk.changeTeam>[1],
+): Promise<KanbanBoard> {
+  const me = await signer.getPublicKey();
+  const board = await teamSdk.refreshTeam(known);
+  return teamSdk.changeTeam(needsRenewal(board, me) ? await renew(board, me) : board, change);
+}
 
 export type SavedBoard = Pick<BoardListRef, "coordinate" | "viewKey">;
 
@@ -414,6 +448,10 @@ export async function mySharedProjects(
   );
   const boards = found.filter((b) => b !== null).sort((a, b) => a.title.localeCompare(b.title));
   if (boards.length === 0 && problems.length > 0) throw problems[0];
+  if (sdk === teamSdk) {
+    const me = await signer.getPublicKey();
+    for (const board of boards) renewInBackground(board, me);
+  }
   return { boards, missed: problems.length > 0 };
 }
 
@@ -431,7 +469,8 @@ export async function openSharedProject(saved: SavedBoard, sdk = teamSdk): Promi
   const board = await openSaved(sdk, saved);
   if (!board)
     throw new NotOnProjectError("This shared project can’t be opened. You may no longer be on it.");
-  return sdk === teamSdk ? withKey(board, await signer.getPublicKey()) : board;
+  if (sdk === teamSdk) renewInBackground(board, await signer.getPublicKey());
+  return board;
 }
 
 export async function changePeople(
@@ -440,7 +479,7 @@ export async function changePeople(
   change: Parameters<typeof teamSdk.changeTeam>[1],
 ): Promise<KanbanBoard> {
   await meIn(project);
-  const next = await teamSdk.changeTeam(board, change);
+  const next = await changeTeam(board, change);
   // It hears by itself too; this is only sooner.
   void karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
   return next;
@@ -465,7 +504,7 @@ export async function changeColumns(
     throw new Error(
       `${wrong} Someone else changed the columns meanwhile. Close this and open it again to see them.`,
     );
-  return teamSdk.changeTeam(board, { columns: inOrder(columns) });
+  return changeTeam(board, { columns: inOrder(columns) });
 }
 
 /** May the project's account change the columns of its shared board? */
@@ -491,7 +530,10 @@ export async function changeProjectColumns(
   await karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
 }
 
-/** Come off a shared board, and take it off this account's list. */
+/**
+ * Come off a shared board, and take it off this account's list. What they wrote
+ * stays: others go on counting it until an admin's app has taken it over.
+ */
 export async function leaveSharedBoard(board: KanbanBoard): Promise<void> {
   await teamSdk.changeTeam(board, { remove: [await signer.getPublicKey()] });
   await teamSdk.leaveBoard(board);

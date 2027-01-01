@@ -40,6 +40,10 @@ export function useMoveTargets(project: Project | undefined) {
   const orgs = useOrgsStore((s) => s.orgs);
   // They change in place; this says when.
   useOrgsStore((s) => s.version);
+  const shared = project?.shared;
+  const moved = useMoved(shared?.org ? undefined : shared?.coordinate, undefined, project?.id);
+  // From another device. This computer can go along, in the note about it.
+  if (moved) return [];
   if (!project || !pubkey || project.shared?.org || project.shared?.removed) return [];
   if (project.account && project.account.pubkey !== pubkey) return [];
   // Everyone's board is only its owner's to move.
@@ -219,6 +223,33 @@ export function MoveProject({ project, onClose }: { project: Project; onClose: (
   );
 }
 
+/** Where a shared project went. Its key isn't known for one on the computer: that's asked for it. */
+function useMoved(
+  coordinate: string | undefined,
+  firstKey: string | undefined,
+  id: string | undefined,
+): Moved | undefined {
+  const orgs = useOrgsStore((s) => s.orgs);
+  useOrgsStore((s) => s.version);
+  const [asked, setAsked] = useState<{ coordinate: string; key?: string }>();
+  const any = orgs.length > 0;
+  useEffect(() => {
+    if (firstKey || !coordinate || !id || !any) return;
+    let current = true;
+    karmRequest<{ key?: string }>("share/info", { projectId: id }).then(
+      (info) => current && setAsked({ coordinate, key: info.key }),
+      () => {
+        /* it's asked again the next time this is opened */
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [coordinate, firstKey, id, any]);
+  const key = firstKey ?? (asked?.coordinate === coordinate ? asked?.key : undefined);
+  return coordinate && key ? movedTo(orgs, coordinate, key) : undefined;
+}
+
 /** Its owner moved this shared project into an organization we're in. */
 export function MovedNote({
   coordinate,
@@ -231,29 +262,10 @@ export function MovedNote({
   /** The project on the computer, if it's on one. */
   project?: Project;
 }) {
-  const orgs = useOrgsStore((s) => s.orgs);
-  useOrgsStore((s) => s.version);
-  const [key, setKey] = useState(firstKey);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const navigate = useNavigate();
-  const id = project?.id;
-  const any = orgs.length > 0;
-  useEffect(() => {
-    if (firstKey) return setKey(firstKey);
-    if (!id || !any) return;
-    let current = true;
-    karmRequest<{ key?: string }>("share/info", { projectId: id }).then(
-      (info) => current && setKey(info.key),
-      () => {
-        /* it's asked again the next time this is opened */
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [firstKey, id, any]);
-  const moved: Moved | undefined = key ? movedTo(orgs, coordinate, key) : undefined;
+  const moved = useMoved(coordinate, firstKey, project?.id);
   if (!moved) return null;
   const go = async () => {
     if (!project) return navigate(`/projects/org/${moved.org.id}/${moved.id}`);

@@ -77,7 +77,15 @@ import type { Project } from "./projects";
 import { ProjectsPage } from "./ProjectsPage";
 import { fetchShared, sharedWrites } from "./sharedBoard";
 import { SharedProjectPage } from "./SharedProjectPage";
-import { cachedSdk, changeColumns, mayChangeProjectColumns, teamRelays, teamSdk } from "./sharing";
+import {
+  cachedSdk,
+  changeColumns,
+  leaveSharedBoard,
+  mayChangeProjectColumns,
+  mySharedProjects,
+  teamRelays,
+  teamSdk,
+} from "./sharing";
 
 let signedIn = "someone";
 const [owner, friend] = [new LocalSigner(), new LocalSigner()];
@@ -263,6 +271,65 @@ describe("sharing a project", () => {
         project: expect.objectContaining({ folder: "~/work/karm" }),
       }),
     );
+  });
+});
+
+describe("leaving a shared project", () => {
+  /** The friend writes something and leaves, as the Leave button does it. */
+  async function leftByFriend() {
+    const view = await share();
+    await invite();
+    view.unmount();
+    const { coordinate, key } = shared!;
+    const open = async () => (await teamSdk.openTeam(coordinate, key))!;
+    as(friend);
+    const card = await teamSdk.createCard(await open(), {
+      title: "Friend's",
+      description: "",
+      status: "todo",
+    });
+    await teamSdk.createComment(await open(), card.id, { content: "Said by a friend" });
+    await leaveSharedBoard(await open());
+    as(owner);
+    const [boardOwner] = coordinate.slice(6).split(":");
+    expect(boardOwner).toBe(await owner.getPublicKey());
+    return open;
+  }
+  const shows = async (board: Awaited<ReturnType<Awaited<ReturnType<typeof leftByFriend>>>>) =>
+    (await fetchShared(board)).cards.map((c) => [
+      c.title,
+      c.author?.account?.pubkey,
+      c.comments.map((x) => [x.text, x.account?.pubkey]),
+    ]);
+
+  it("keeps their work when an admin changes something, and changes the keys", async () => {
+    const open = await leftByFriend();
+    const them = await friend.getPublicKey();
+    const work = [["Friend's", them, [["Said by a friend", them]]]];
+    const before = await open();
+    expect(before.participants).toEqual([]);
+    expect(await shows(before)).toEqual(work);
+    const columns = columnsOn(before);
+    await changeColumns(before, [...columns, { id: "ideas", name: "Ideas" }], columns);
+    const after = await open();
+    expect(columnsOn(after).map((c) => c.name)).toContain("Ideas");
+    expect(after.team!.needsKey).toBe(false);
+    expect(await shows(after)).toEqual(work);
+    as(friend);
+    expect((await open()).team!.hasCurrentKey).toBe(false);
+  });
+
+  it("shuts them out once the owner looks at their projects, and not before their work is kept", async () => {
+    const open = await leftByFriend();
+    const work = await shows(await open());
+    world.writes = "refuse";
+    await mySharedProjects();
+    await new Promise((r) => setTimeout(r, 200));
+    world.writes = "accept";
+    expect((await open()).team!.needsKey).toBe(true);
+    await mySharedProjects();
+    await waitFor(async () => expect((await open()).team!.needsKey).toBe(false));
+    expect(await shows(await open())).toEqual(work);
   });
 });
 

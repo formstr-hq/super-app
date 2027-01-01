@@ -13,8 +13,11 @@ import {
 import { nip19 } from "nostr-tools";
 
 import { bytesToHex, groupFromSecret, sha256, utf8ToBytes } from "./derive.js";
+import { withLeavers } from "./leavers.js";
 import type { Org } from "./org.js";
 import { CAN, type Channel } from "./roster.js";
+
+export { withLeavers };
 
 const CARDS = "karm/cards";
 
@@ -82,11 +85,32 @@ export const movedFrom = (project: Channel): string | undefined => {
 const PER_SECOND = 90;
 /** Each takes a few round trips, which would add up one after the other. */
 const AT_ONCE = 8;
+/** People going on with the old board meanwhile add a few more at most. */
+const ROUNDS = 10;
+
+async function sendAll(
+  writes: (() => Promise<unknown>)[],
+  onProgress: (done: number, total: number) => void = () => {},
+): Promise<void> {
+  for (let done = 0; done < writes.length; done += AT_ONCE) {
+    onProgress(done, writes.length);
+    const began = Date.now();
+    // All of them, also when one fails: nothing may still be on its way when it's done again.
+    const sent = await Promise.allSettled(
+      writes.slice(done, done + AT_ONCE).map((write) => write()),
+    );
+    const failed = sent.find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+    const early = (AT_ONCE * 1000) / PER_SECOND - (Date.now() - began);
+    if (early > 0) await new Promise((r) => setTimeout(r, early));
+  }
+}
 
 /**
  * Copy the cards and comments of one board to another, under the names of who
  * wrote them. That takes an admin of the other one. What's there already isn't
  * sent again, so it can stop and go on; what changes meanwhile goes along.
+ * It's only done once nothing is left to copy, and throws if that doesn't come.
  */
 export async function copyBoard(
   sdk: KanbanSDK,
@@ -96,10 +120,11 @@ export async function copyBoard(
   onProgress: (done: number, total: number) => void = () => {},
 ): Promise<void> {
   const boardCoordinate = `32301:${to.pubkey}:${to.id}`;
-  for (let round = 0; round < 5; round++) {
+  for (let round = 0; ; round++) {
+    const all = await withLeavers(sdk, from);
     const [cards, comments, cardsThere, commentsThere] = await Promise.all([
-      sdk.fetchCards(from),
-      sdk.fetchComments(from),
+      sdk.fetchCards(all),
+      sdk.fetchComments(all),
       sdk.fetchCards(to),
       sdk.fetchComments(to),
     ]);
@@ -117,18 +142,9 @@ export async function copyBoard(
         .map((c) => () => sdk.updateComment(to, underTheirName({ ...c, boardCoordinate }, me), {})),
     ];
     if (!writes.length) return;
-    for (let done = 0; done < writes.length; done += AT_ONCE) {
-      onProgress(done, writes.length);
-      const began = Date.now();
-      // All of them, also when one fails: nothing may still be on its way when it's done again.
-      const sent = await Promise.allSettled(
-        writes.slice(done, done + AT_ONCE).map((write) => write()),
-      );
-      const failed = sent.find((r) => r.status === "rejected");
-      if (failed) throw failed.reason;
-      const early = (AT_ONCE * 1000) / PER_SECOND - (Date.now() - began);
-      if (early > 0) await new Promise((r) => setTimeout(r, early));
-    }
+    if (round === ROUNDS)
+      throw new Error("The old board keeps changing. Try again when nobody is working on it.");
+    await sendAll(writes, onProgress);
   }
 }
 
@@ -173,14 +189,75 @@ export async function shutOutLeavers(org: Org, sdk: KanbanSDK): Promise<void> {
 
 async function keepWorkOf(org: Org, sdk: KanbanSDK, people: string[]): Promise<void> {
   if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS)) return;
-  const gone = new Set(people);
   const me = await org.signer.getPublicKey();
-  for (const project of org.projects()) {
-    const board = boardOf(org, project);
-    for (const card of await sdk.fetchCards(board))
-      if (gone.has(card.pubkey) || Object.values(card.changedBy ?? {}).some((p) => gone.has(p)))
-        await sdk.updateCard(board, card, {});
-    for (const c of await sdk.fetchComments(board))
-      if (gone.has(c.pubkey)) await sdk.updateComment(board, underTheirName(c, me), {});
-  }
+  for (const project of org.projects())
+    await signAgain(sdk, me, boardOf(org, project), new Set(people));
+}
+
+/**
+ * For an owner's or admin's app, before the keys of a shared board are changed:
+ * sign the cards and comments of whoever left again, under their names.
+ */
+export async function keepLeaversWork(
+  sdk: KanbanSDK,
+  me: string,
+  board: KanbanBoard,
+): Promise<void> {
+  const all = await withLeavers(sdk, board);
+  const writers = (b: KanbanBoard) => [
+    ...b.admins,
+    ...b.participants,
+    ...b.team!.computers.map((c) => c.pubkey),
+  ];
+  const here = new Set(writers(board));
+  const gone = writers(all).filter((p) => !here.has(p));
+  if (gone.length) await signAgain(sdk, me, all, new Set(gone));
+}
+
+/** Only what would be lost, or look different, without them: so it can stop halfway and go on. */
+async function signAgain(
+  sdk: KanbanSDK,
+  me: string,
+  board: KanbanBoard,
+  gone: Set<string>,
+): Promise<void> {
+  const stays = (p: string) => !gone.has(p);
+  const without: KanbanBoard = {
+    ...board,
+    admins: board.admins.filter(stays),
+    participants: board.participants.filter(stays),
+    team: {
+      ...board.team!,
+      computers: board.team!.computers.filter((c) => stays(c.pubkey) && stays(c.person)),
+    },
+  };
+  const [cards, comments, remaining] = await Promise.all([
+    sdk.fetchCards(board),
+    sdk.fetchComments(board),
+    sdk.fetchCards(without),
+  ]);
+  const says = (c: KanbanCard) =>
+    JSON.stringify([c.authorPubkey, ...c.rawTags.filter((t) => t[0] !== "changed").sort()]);
+  const kept = new Map(remaining.map((c) => [c.id, says(c)]));
+  await sendAll([
+    ...cards
+      .filter((c) => kept.get(c.id) !== says(c))
+      .map((c) => () => sdk.updateCard(board, byPerson(c), {})),
+    ...comments
+      .filter((c) => gone.has(c.pubkey))
+      .map((c) => () => sdk.updateComment(board, underTheirName(c, me), {})),
+  ]);
+}
+
+/**
+ * The library would name the computer a card was made on, which means nothing
+ * once that's gone. Without an id it takes this as the newest version. The name
+ * has to win over versions from the same second that don't say it: of two such
+ * stamps the library takes the one whose signer sorts first, and "" always does.
+ */
+function byPerson(c: KanbanCard): KanbanCard {
+  const named = madeBy(c);
+  const rest = named.rawTags.filter((t) => !(t[0] === "changed" && t[1] === "original-author"));
+  const stamp = ["changed", "original-author", String(c.createdAt), ""];
+  return { ...named, eventId: "", rawTags: [...rest, stamp] };
 }

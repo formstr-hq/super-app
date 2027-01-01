@@ -1,8 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { movedMark } from "@formstr/concord/board";
+import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
-
-import type * as Orgs from "./orgs";
 
 const [asha, ben, cara, dan] = ["a", "b", "c", "d"].map((c) => c.repeat(64));
 vi.mock("./orgs", async (original) => ({
@@ -25,7 +24,9 @@ vi.mock("./sharing", async (original) => ({
 
 import { useAuthStore } from "../stores";
 
-import { MoveProject } from "./MoveProject";
+import * as agent from "./agentStore";
+import { MoveProject, useMoveTargets } from "./MoveProject";
+import type * as Orgs from "./orgs";
 import { chooseOrg, inviteTo, moveProject, PERSONAL, useOrgsStore } from "./orgs";
 import type { Project } from "./projects";
 
@@ -85,4 +86,32 @@ it("says who couldn't be invited, and stays open when moving fails", async () =>
 it("isn't offered for somebody else's board", () => {
   show({ shared: { ...shared, coordinate: `32301:${ben}:x` } });
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("isn't offered again once it moved from another device", async () => {
+  const ask = vi.spyOn(agent, "karmRequest").mockResolvedValue({ key: "nsec1first" });
+  const project = { id: "p", name: "Website", shared } as Project;
+  const from = (key: string) =>
+    useOrgsStore.setState({
+      orgs: [
+        {
+          ...org,
+          projects: () => [
+            {
+              id: "there",
+              custom: { "karm/project": { from: movedMark(shared.coordinate, key) } },
+            },
+          ],
+        },
+      ] as never,
+    });
+  from("nsec1another");
+  const other = renderHook(() => useMoveTargets(project));
+  await waitFor(() => expect(ask).toHaveBeenCalledWith("share/info", { projectId: "p" }));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(other.result.current).toHaveLength(1);
+  other.unmount();
+  from("nsec1first");
+  const { result } = renderHook(() => useMoveTargets(project));
+  await waitFor(() => expect(result.current).toEqual([]));
 });
