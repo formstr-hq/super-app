@@ -362,7 +362,8 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
     commits on no branch or notes in its `.karm/`, or while its conversation is open. Going on with the card makes it
     again. Nothing is removed by itself, not even with the card.
   - Docs and recordings are still only shown from the project's folder, so agents keep notes in that one's `.karm/`.
-  - Only on this computer: shared boards never get the branch or the path.
+  - Only on this computer: shared boards never get the branch or the path, nor what git says when something fails.
+  - Agents can change a repository's settings and hooks, so Karm's own git runs neither hooks nor `core.fsmonitor`.
 - **Reviews by another agent**: "Ask for a review" on a card in Doing or Review starts a new conversation
   (any agent on the computer) with the card, its comments and your instructions, such as "test it
   yourself" or "record a video". The card stays in Review ("being reviewed"); nothing else can start on

@@ -1140,6 +1140,24 @@ describe("cards with their own copy of the code", () => {
       expect(shared).not.toContain(secret);
   });
 
+  it("doesn't say on the card what git says, when a teammate's run can't start", async () => {
+    const t = withCode();
+    const card = await t.addCard();
+    const { copy, sessionId } = (await t.give(card)).result.card as Card;
+    await t.finish(sessionId!);
+    await t.answered("_karm/board/remove_copy", { ...t.p, cardId: card.id });
+    git(t.code.folder, "checkout", "-q", copy!.branch);
+    const { cards } = t.hub as unknown as { cards: CardWork };
+    const nothing = () => {};
+    const by = { pubkey: "b".repeat(64) };
+    const asked = { agent: "claude", by, allowed: () => true, began: nothing, ended: nothing };
+    await expect(cards.giveFor(t.p.projectId, card.id, asked)).rejects.toThrow();
+    const said = (await t.card()).comments.at(-1)!.text;
+    expect(said).toMatch(/couldn't start.*copy of the code/);
+    expect(said).not.toContain(t.code.folder);
+    expect(said).not.toContain(copy!.branch);
+  });
+
   it("says when its copy can't be opened any more", async () => {
     const t = withCode();
     const card = await t.addCard();

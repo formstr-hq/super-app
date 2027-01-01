@@ -43,6 +43,7 @@ import type { Project, ProjectStore } from "./projects.js";
 import type { Unpublished } from "./teamBoards.js";
 import {
   discardCopy,
+  CopyProblem,
   hasCommit,
   makeCopy,
   readyCopy,
@@ -771,7 +772,8 @@ export class CardWork {
       if (asked.allowed()) {
         const me = this.projects.accountOf(projectId);
         const what = `${this.talk.agentName(asked.agent)} couldn't start for ${accountName(asked.by, me)}`;
-        this.note(projectId, cardId, `${what}: ${(e as Error).message}`.slice(0, 1000), me);
+        const why = e instanceof CopyProblem ? e.forOthers : (e as Error).message;
+        this.note(projectId, cardId, `${what}: ${why}`.slice(0, 1000), me);
         this.talk.boardChanged(projectId);
       }
       throw e;

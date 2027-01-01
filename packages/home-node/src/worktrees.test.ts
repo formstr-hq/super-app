@@ -1,11 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import { git, repository } from "./testRepository";
-import { hasCommit, makeCopy, readyCopy, removeCopy } from "./worktrees";
+import { CopyProblem, hasCommit, makeCopy, readyCopy, removeCopy } from "./worktrees";
 
 const card = (title = "Fix the login", id = "418839ad-d88c-4570") => ({ id, title });
 
@@ -68,16 +76,27 @@ describe("a card's own copy of the code", () => {
 
   it("leaves nothing behind when git can't make it", async () => {
     const { folder, copies } = repository();
-    writeFileSync(
-      join(folder, ".git/hooks/post-checkout"),
-      "#!/bin/sh\necho no way >&2\nexit 1\n",
-      {
-        mode: 0o755,
-      },
-    );
-    await expect(makeCopy(folder, copies, card())).rejects.toThrow(/no way/);
+    writeFileSync(join(folder, ".gitattributes"), "*.js filter=broken\n");
+    git(folder, "add", ".");
+    git(folder, "commit", "-qm", "Filter");
+    git(folder, "config", "filter.broken.clean", "cat");
+    git(folder, "config", "filter.broken.smudge", "false");
+    git(folder, "config", "filter.broken.required", "true");
+    await expect(makeCopy(folder, copies, card())).rejects.toThrow(/Couldn't make a copy/);
     expect(git(folder, "branch", "--list", "karm/*")).toBe("");
     expect(git(folder, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  it("says what went wrong without paths, for people on a shared board", async () => {
+    const { folder, copies } = repository();
+    const { copy } = await makeCopy(folder, copies, card());
+    await removeCopy(copy);
+    git(folder, "checkout", "-q", copy.branch);
+    const e = await readyCopy(copy).catch((e: unknown) => e);
+    expect(e).toBeInstanceOf(CopyProblem);
+    expect((e as CopyProblem).message).toContain(folder);
+    expect((e as CopyProblem).forOthers).not.toContain(folder);
+    expect((e as CopyProblem).forOthers).not.toContain(copy.branch);
   });
 });
 
@@ -96,6 +115,15 @@ describe("removing a copy", () => {
     await readyCopy(copy);
     expect(readFileSync(join(copy.folder, "done.txt"), "utf8")).toBe("done");
     expect(git(copy.folder, "branch", "--show-current")).toBe(copy.branch);
+  });
+
+  it("works when git keeps relative paths", async () => {
+    const { folder, copies } = repository();
+    const { copy } = await makeCopy(folder, copies, card());
+    const dir = git(copy.folder, "rev-parse", "--absolute-git-dir");
+    writeFileSync(join(dir, "gitdir"), `${relative(dir, join(copy.folder, ".git"))}\n`);
+    writeFileSync(join(copy.folder, "draft.txt"), "x");
+    await expect(removeCopy(copy)).rejects.toThrow(/aren't committed/);
   });
 
   it("is refused while it has work that isn't committed, or an agent's notes", async () => {
@@ -136,6 +164,48 @@ describe("removing a copy", () => {
     git(folder, "branch", "-D", copy.branch);
     await readyCopy(copy);
     expect(git(copy.folder, "branch", "--show-current")).toBe(copy.branch);
+  });
+
+  it("never deletes work because the project's folder in it was moved", async () => {
+    const { folder, copies } = repository();
+    const { copy } = await makeCopy(join(folder, "app"), copies, card());
+    renameSync(copy.cwd, join(copy.folder, "web"));
+    writeFileSync(join(copy.folder, "draft.txt"), "not committed");
+    await expect(readyCopy(copy)).rejects.toThrow(/isn't in this card's copy any more/);
+    expect(readFileSync(join(copy.folder, "draft.txt"), "utf8")).toBe("not committed");
+    expect(existsSync(join(copy.folder, "web/index.js"))).toBe(true);
+  });
+
+  it("runs nothing an agent left in it", async () => {
+    const { folder, copies } = repository();
+    const { copy } = await makeCopy(folder, copies, card());
+    const ran = join(copies, "ran");
+    const script = join(copies, "script.sh");
+    writeFileSync(script, `#!/bin/sh\necho x >> "${ran}"\n`, { mode: 0o755 });
+    // Settings of the repository, which an agent can change from its copy.
+    git(copy.folder, "config", "core.fsmonitor", script);
+    // Hooks kept with the code, as husky does.
+    git(copy.folder, "config", "core.hooksPath", ".hooks");
+    mkdirSync(join(copy.folder, ".hooks"));
+    writeFileSync(join(copy.folder, ".hooks/post-checkout"), `#!/bin/sh\n"${script}"\n`, {
+      mode: 0o755,
+    });
+    git(copy.folder, "add", ".");
+    git(copy.folder, "commit", "-qm", "Hooks");
+    rmSync(ran, { force: true });
+    await removeCopy(copy);
+    await readyCopy(copy);
+    await makeCopy(folder, copies, card("Another"));
+    expect(existsSync(ran)).toBe(false);
+
+    // A repository of its own in place of ours.
+    const own = mkdtempSync(join(tmpdir(), "karm-own-"));
+    git(own, "init", "-q");
+    writeFileSync(join(copy.folder, "draft.txt"), "x");
+    writeFileSync(join(copy.folder, ".git"), `gitdir: ${join(own, ".git")}\n`);
+    await expect(removeCopy(copy)).rejects.toThrow();
+    expect(existsSync(join(copy.folder, "draft.txt"))).toBe(true);
+    expect(existsSync(ran)).toBe(false);
   });
 
   it("isn't made again on a branch that's open somewhere else", async () => {
