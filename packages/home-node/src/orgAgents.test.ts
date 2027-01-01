@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Org, RemovedError, type Relays } from "@formstr/concord";
-import { boardOf, copyBoard, removeFromOrg, withLeavers } from "@formstr/concord/board";
+import { boardOf, copyBoard, readBoard } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { SimplePool, type Filter } from "nostr-tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -22,9 +22,12 @@ import { testRelay } from "./testRelay.js";
 
 let relay: Awaited<ReturnType<typeof testRelay>>;
 const open: { stop(): void }[] = [];
+/** Closed last, once nothing is being read over them any more. */
+const connections: (() => Promise<void>)[] = [];
 beforeEach(async () => void (relay = await testRelay()));
 afterEach(async () => {
   for (const it of open.splice(0)) it.stop();
+  await Promise.all(connections.splice(0).map((close) => close()));
   await relay.stop();
 });
 
@@ -45,7 +48,11 @@ async function person(name: string) {
     publish: async (e) => void (await Promise.all(pool.publish([relay.url], e))),
   };
   const sdk = new KanbanSDK({ signer, relays: [relay.url] });
-  open.push({ stop: () => (sdk.dispose(), pool.close([relay.url])) });
+  connections.push(async () => {
+    await me.syncing;
+    sdk.dispose();
+    pool.close([relay.url]);
+  });
 
   const dir = mkdtempSync(join(tmpdir(), "karm-org-agents-"));
   const projects = new ProjectStore(join(dir, "projects.json"), () => [pubkey]);
@@ -87,8 +94,7 @@ async function person(name: string) {
       const project = org.projects().find((p) => p.id === id);
       if (!project) return { account: pubkey, deleted: true };
       const board = boardOf(org, project);
-      const all = await withLeavers(sdk, board);
-      const [cards, comments] = await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)]);
+      const { cards, comments } = await readBoard(sdk, board);
       return { account: pubkey, board, cards, comments };
     },
     async syncNow() {
@@ -143,6 +149,7 @@ async function person(name: string) {
       open: async () => {},
       say: (_, blocks) => void said.push(blocks.map((b) => b.text).join("\n")),
       busy: (s) => busy.has(s),
+      forOther: () => false,
       isMember: (p, who) => me.team.isMember(p, who),
       agentName: () => "Claude",
       upToDate: (p, card) => me.team.upToDate(p, card),
@@ -357,7 +364,7 @@ describe("agents on an organization's project", () => {
   it("stop for somebody who's removed, and can come back with them", async () => {
     const { asha, ben, ashaOrg } = await acme();
     await both(asha, ben, "Plan");
-    await removeFromOrg(ashaOrg, asha.sdk, [ben.pubkey]);
+    await ashaOrg.remove([ben.pubkey]);
     await until(() => ben.team.status(ben.id)!.removed);
     asha.boards.add(asha.id, { title: "After Ben" });
     // The rest goes on by itself, under the new keys.

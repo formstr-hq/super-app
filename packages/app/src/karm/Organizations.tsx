@@ -29,6 +29,7 @@ import { RecoveryKey } from "../components/RecoveryKey";
 import { useAuthStore } from "../stores";
 
 import { AccountName } from "./accounts";
+import { AddComputer } from "./AddComputer";
 import { useAgentStore } from "./agentStore";
 import { OrgChats, Unread } from "./chat/OrgChat";
 import { OrgPeople } from "./OrgPeople";
@@ -429,6 +430,7 @@ export function OrgProjects({ org }: { org: Org | undefined }) {
         </Typography>
       )}
       <OrgChats org={org} />
+      <AddComputer org={org} boxed />
       {projects.length > 1 && (
         <SearchField label="Find a project" value={query} onChange={setQuery} />
       )}

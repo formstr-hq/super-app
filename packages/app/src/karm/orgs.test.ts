@@ -15,6 +15,9 @@ const world = vi.hoisted(() => ({
   down: false,
   /** Nothing can be sent from this event on. */
   sends: Infinity,
+  /** Kinds the signer was asked to sign. */
+  asked: [] as number[],
+  refuses: false,
 }));
 
 /** One relay for everyone, and whoever is signed in signs. */
@@ -23,7 +26,11 @@ vi.mock("./sharing", async () => {
   const key = (p: string) => nip44.v2.utils.getConversationKey(world.sk, p);
   const signer = {
     getPublicKey: async () => getPublicKey(world.sk),
-    signEvent: async (e: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(e, world.sk),
+    signEvent: async (e: Parameters<typeof finalizeEvent>[0]) => {
+      world.asked.push(e.kind);
+      if (world.refuses) throw new Error("Refused");
+      return finalizeEvent(e, world.sk);
+    },
     nip44Encrypt: async (p: string, t: string) => nip44.v2.encrypt(t, key(p)),
     nip44Decrypt: async (p: string, t: string) => nip44.v2.decrypt(t, key(p)),
   };
@@ -84,10 +91,12 @@ import {
   inviteTo,
   joinOrg,
   leaveOrg,
+  letComputerIn,
   loadOrgs,
   makeAdmin,
   movedTo,
   moveProject,
+  removeBot,
   newOrgKey,
   orgBoards,
   PERSONAL,
@@ -96,6 +105,7 @@ import {
   useOrgsStore,
 } from "./orgs";
 import type { Project } from "./projects";
+import { fetchShared } from "./sharedBoard";
 import { teamSdk } from "./sharing";
 
 const person = () => {
@@ -123,6 +133,7 @@ beforeEach(async () => {
   world.events = [];
   world.down = false;
   world.sends = Infinity;
+  world.refuses = false;
   localStorage.clear();
   chooseOrg(PERSONAL);
   asha = person();
@@ -222,6 +233,8 @@ describe("organizations in the app", () => {
     const calls: [string, unknown][] = [];
     vi.mocked(karmRequest).mockImplementation(async (what: string, params) => {
       calls.push([what, params]);
+      if (what === "share/bot")
+        throw new Error("This computer's Karm doesn't know how to do that.");
       return {};
     });
     const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
@@ -230,13 +243,71 @@ describe("organizations in the app", () => {
     const before = org.members();
     const sent = world.events.length;
     expect(await attachOrgProject(org.id, await orgBoards(org.id)(id).open())).toBe("local");
-    expect(calls.map(([what]) => what)).toEqual(["share/bring"]);
+    // This computer's Karm can't have bots: the app goes on asking.
+    expect(calls.map(([what]) => what)).toEqual(["share/bring", "share/bot"]);
     expect(calls[0][1]).toMatchObject({ projectId: "local", account: ben.pubkey, cards: [] });
     expect(JSON.stringify(calls)).not.toMatch(/nsec|viewKey/);
     await org.sync();
     expect(org.members()).toEqual(before);
     expect(world.events).toHaveLength(sent);
   });
+
+  it("lets the account's bot in with the project, and an admin's app leaves it there", async () => {
+    const computer = person();
+    vi.mocked(karmRequest).mockImplementation(async (what: string) => {
+      if (what === "share/bot") return { pubkey: computer.pubkey, name: "laptop" };
+      if (what !== "share/bot-start") return {};
+      // The computer comes in with its own key, and the app goes on as Ben.
+      await as(computer);
+      await joinOrg(state().invitations[0]);
+      await as(ben);
+      return {};
+    });
+    const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    const { id: orgId } = state().orgs[0];
+    await attachOrgProject(orgId, await orgBoards(orgId)(id).open());
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const org = await as(asha);
+    const bots = () => org.members().filter((m) => m.bot);
+    expect(bots()).toEqual([
+      { pubkey: computer.pubkey, computerOf: ben.pubkey, computerName: "laptop", bot: true },
+    ]);
+    // Longer than it takes to tidy up what doesn't belong.
+    await new Promise((r) => setTimeout(r, 2500));
+    random.mockRestore();
+    await org.sync();
+    expect(bots()).toHaveLength(1);
+    await removeBot(org, bots()[0]);
+    expect(bots()).toEqual([]);
+    expect(org.removedBots()).toHaveLength(1);
+  }, 30_000);
+
+  it("lets the account's computer into an organization without a project", async () => {
+    const computer = person();
+    const calls: [string, unknown][] = [];
+    vi.mocked(karmRequest).mockImplementation(async (what: string, params) => {
+      calls.push([what, params]);
+      if (what === "share/org-bot") return { pubkey: computer.pubkey, name: "laptop" };
+      if (what !== "share/org-bot-start") return {};
+      await as(computer);
+      await joinOrg(state().invitations[0]);
+      await as(ben);
+      return { projects: [] };
+    });
+    await join(ben);
+    const org = state().orgs[0];
+    await letComputerIn(org);
+    expect(calls.map(([what]) => what)).toEqual(["share/org-bot", "share/org-bot-start"]);
+    expect(calls[0][1]).toEqual({ org: org.id, account: ben.pubkey });
+    const ashaOrg = await as(asha);
+    await ashaOrg.sync();
+    expect(ashaOrg.members().find((m) => m.pubkey === computer.pubkey)).toMatchObject({
+      bot: true,
+      computerOf: ben.pubkey,
+      computerName: "laptop",
+    });
+  }, 30_000);
 
   it("takes out computers that came in as members before, and keeps their cards", async () => {
     const computer = person();
@@ -253,11 +324,72 @@ describe("organizations in the app", () => {
     expect(org.members().some((m) => m.computerOf)).toBe(true);
     await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 15_000);
     random.mockRestore();
-    const cards = await teamSdk.fetchCards(await orgBoards(org.id)(id).open());
-    expect(cards.map((c) => [c.title, c.authorPubkey])).toEqual([[card.title, ben.pubkey]]);
+    const { raw } = await fetchShared(await orgBoards(org.id)(id).open(), teamSdk);
+    expect(raw.map((c) => [c.title, c.authorPubkey])).toEqual([[card.title, ben.pubkey]]);
     await as(computer);
     expect(state().orgs).toEqual([]);
     expect((await as(ben)).projects()).toHaveLength(1);
+  }, 30_000);
+
+  it("asks an admin who refuses to take out a computer once, not every minute, and signs no comments", async () => {
+    const computer = person();
+    const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    await state().orgs[0].inviteComputer(computer.pubkey, "laptop");
+    await as(computer);
+    await joinOrg(state().invitations[0]);
+    const board = await orgBoards(state().orgs[0].id)(id).open();
+    const card = await teamSdk.createCard(board, { title: "T", description: "", status: "todo" });
+    for (const content of ["One", "Two"]) await teamSdk.createComment(board, card.id, { content });
+
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const wait = () => new Promise((r) => setTimeout(r, 2500));
+    world.refuses = true;
+    world.asked = [];
+    await as(asha);
+    await wait();
+    expect(world.asked).toHaveLength(1);
+    await loadOrgs(asha.pubkey);
+    await wait();
+    expect(world.asked).toHaveLength(1);
+
+    // An hour later.
+    world.refuses = false;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 3_700_000);
+    const [org] = state().orgs;
+    await loadOrgs(asha.pubkey);
+    await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 10_000);
+    clock.mockRestore();
+    random.mockRestore();
+    expect(world.asked).not.toContain(32302);
+    expect(world.asked).not.toContain(32304);
+    const { cards, comments } = await fetchShared(await orgBoards(org.id)(id).open(), teamSdk);
+    expect(cards.map((c) => c.author?.account?.pubkey)).toEqual([ben.pubkey]);
+    expect(comments.map((c) => c.content).sort()).toEqual(["One", "Two"]);
+  }, 40_000);
+
+  it("goes on soon when it was the connection that failed, not the signer", async () => {
+    const computer = person();
+    await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    await state().orgs[0].inviteComputer(computer.pubkey, "laptop");
+    await as(computer);
+    await joinOrg(state().invitations[0]);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const wait = () => new Promise((r) => setTimeout(r, 2500));
+    await as(asha);
+    world.sends = 0;
+    await wait();
+    const [org] = state().orgs;
+    expect(org.members().some((m) => m.computerOf)).toBe(true);
+    world.sends = Infinity;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 310_000);
+    await loadOrgs(asha.pubkey);
+    await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 10_000);
+    clock.mockRestore();
+    random.mockRestore();
   }, 30_000);
 
   it("never leaves an organization nobody can manage when making it stops halfway", async () => {

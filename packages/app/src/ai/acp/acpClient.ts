@@ -199,6 +199,8 @@ export interface AcpEvents {
   onProjects?(projects: unknown[]): void;
   /** A scheduled task on the home node, or a run of one, changed. */
   onScheduled?(news: Record<string, unknown>): void;
+  /** Everything that was asked of the computer's bots and waits for an answer. */
+  onBotAsks?(asks: unknown[]): void;
   /** A project's board changed; `cards` counts them by column. */
   onBoard?(projectId: string, cards: Record<string, number> | undefined): void;
   /** Another device answered a permission question first. */
@@ -380,6 +382,8 @@ export class AcpClient {
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
         "_karm/projects": (params) =>
           this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
+        "_karm/bot/asks": (params) =>
+          this.events.onBotAsks?.((params.asks as unknown[] | undefined) ?? []),
         "_karm/scheduled": (params) => this.events.onScheduled?.(params),
         "_karm/notification": (params) => {
           const notification = notificationOf(params);
