@@ -127,7 +127,12 @@ export class CardWork {
   private readonly toldNo = new Map<string, number>();
   /** Conversations working for a teammate right now. */
   private readonly asked = new Map<string, AskedRun & { cardId: string; waited?: boolean }>();
-  /** Conversations where the person's bot does what somebody else asked, and for whom, right now. */
+  /**
+   * Conversations where the person's bot does what somebody else asked, and for
+   * whom. Only while it works on that: what they were allowed ends with it. Who
+   * goes on talking there later, or after a restart, is the person, and then
+   * their agent can't move somebody else's card.
+   */
   private readonly botFor = new Map<string, Account>();
 
   constructor(

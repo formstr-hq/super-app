@@ -175,8 +175,10 @@ export class Org {
   private botsSaid = new Set<string>();
   /** The last we said ourselves under these keys is that we left. */
   private hasLeft = false;
-  /** Everyone somebody called their bot or computer, also before it came in. */
+  /** Everyone somebody called their bot or computer, also before it came in: "who whose". */
   private vouchedFor = new Set<string>();
+  /** We're somebody's bot or computer, or said so. Also once we're out, while we still have the keys. */
+  private somebodys = false;
   /** False for a newcomer while whoever renewed the keys hasn't sent the list of members yet. */
   private everyoneKnown = true;
   private onControl = new Set<string>();
@@ -279,6 +281,8 @@ export class Org {
       throw new Error("This invitation is too old. Ask for a new one.");
     });
     if (org.roster.banned.has(org.me)) throw new RemovedError();
+    if (labelled(label)?.bot && org.roster.grants.get(org.me)?.length)
+      throw new Error("This key has a role in the organization, so it can't come in as a bot.");
     await org.say("join", creator ? [["invite", creator, label ?? ""]] : []);
     await org.sync();
     return org;
@@ -410,7 +414,7 @@ export class Org {
   async invite(person: string, label?: string): Promise<void> {
     // Always from the newest keys: an old one lets somebody into nothing.
     await this.sync();
-    if (this.guests.get(this.me)?.bot) throw new Error("A bot can't invite anyone.");
+    if (this.somebodys) throw new Error("A bot can't invite anyone.");
     if (this.roster.banned.has(person))
       throw new Error("They were removed. Let them back in first.");
     const others = (this.keys.invited ?? []).filter((i) => i.pubkey !== person);
@@ -473,6 +477,7 @@ export class Org {
   /** A computer is a member of its own, so it's given new keys like everyone else. Needs nobody's permission. */
   async inviteComputer(pubkey: string, name: string): Promise<void> {
     await this.sync();
+    if (this.somebodys) throw new Error("A bot can't bring in computers.");
     await this.vouch(pubkey);
     await this.invite(pubkey, COMPUTER + name);
   }
@@ -485,7 +490,7 @@ export class Org {
    */
   async inviteBot(pubkey: string, name: string): Promise<void> {
     await this.sync();
-    if (this.guests.get(this.me)?.computerOf) throw new Error("A bot can't bring in other bots.");
+    if (this.somebodys) throw new Error("A bot can't bring in other bots.");
     if (this.roster.grants.get(pubkey)?.length)
       throw new Error("This key has a role in the organization, so it can't be a bot.");
     if (this.removedBots().some((b) => b.computerOf === this.me))
@@ -504,7 +509,10 @@ export class Org {
   /** It's no longer this person's. Out at once for everybody; an admin's app then renews the keys. */
   async withdrawBot(pubkey: string): Promise<void> {
     await this.sync();
-    if (this.guests.get(pubkey)?.computerOf !== this.me) throw new Error("That isn't your bot.");
+    const here = this.guests.get(pubkey);
+    // Also one that never came in.
+    if (here ? here.computerOf !== this.me : !this.vouchedFor.has(`${pubkey} ${this.me}`))
+      throw new Error("That isn't your bot.");
     await this.keep({ invited: (this.keys.invited ?? []).filter((i) => i.pubkey !== pubkey) });
     await this.write(MY_COMPUTER, "gone", [["p", pubkey]]);
     await this.sync();
@@ -549,8 +557,14 @@ export class Org {
   async giveRoles(member: string, roles: string[]): Promise<void> {
     await this.sync();
     if (this.guests.get(member)?.computerOf) throw new Error("A bot can only be a member.");
-    // Invited as one, and not here yet. Someone who is here isn't one because somebody else says so.
-    if (!this.guests.has(member) && this.vouchedFor.has(member))
+    // On its way in as one. That's only somebody's word, so it doesn't count against someone who
+    // is here, or whom this admin invited as a person. A bot doesn't come in with a role (`join`).
+    const invited = this.keys.invited?.some((i) => i.pubkey === member && !labelled(i.label));
+    if (
+      !invited &&
+      !this.guests.has(member) &&
+      [...this.vouchedFor].some((v) => v.startsWith(`${member} `))
+    )
       throw new Error("Somebody is bringing this key in as their bot, so it can't have a role.");
     const had = this.roster.grants.get(member) ?? [];
     if (had.some((id) => !roles.includes(id)))
@@ -920,8 +934,9 @@ export class Org {
     }
 
     this.vouchedFor = new Set(
-      [...vouched].filter((v) => !withdrawn.has(v)).map((v) => v.split(":")[0]),
+      [...vouched].filter((v) => !withdrawn.has(v)).map((v) => v.replace(":", " ")),
     );
+    this.somebodys = computers.has(this.me) || claims.has(this.me);
     const last = rumors
       .filter((r) => r.kind === 3306 && r.pubkey === this.me)
       .sort((a, b) => timeOf(b)! - timeOf(a)!)[0];

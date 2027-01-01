@@ -482,6 +482,21 @@ it("asks about other bots too, and can't pass for its person", async () => {
   await ben.org.inviteBot(phone, "phone");
   await expect(asha.org.giveRoles(phone, [admin])).rejects.toThrow("as their bot");
   await expect(ben.org.inviteBot(asha.pubkey, "x")).rejects.toThrow("has a role");
+  // Nobody can keep somebody from a role that way: whom an admin invited themselves can have one.
+  const dan = await person("Dan");
+  await asha.org.invite(dan.pubkey);
+  await ben.org.inviteBot(dan.pubkey, "x");
+  await key.org.sync();
+  await expect(key.org.giveRoles(dan.pubkey, [admin])).rejects.toThrow("as their bot");
+  await key.org.invite(dan.pubkey);
+  await key.org.giveRoles(dan.pubkey, [admin]);
+  // Were it a bot after all, it wouldn't come in with that role.
+  const asBot = (await Org.invitations(dan.signer, dan.net)).find((i) => i.from === ben.pubkey)!;
+  await expect(Org.join(asBot, dan.signer, dan.net)).rejects.toThrow("can't come in as a bot");
+  // And whoever said so can take it back before it came in.
+  await ben.org.withdrawBot(phone);
+  await expect(asha.org.withdrawBot(phone)).rejects.toThrow("isn't your bot");
+  await key.org.giveRoles(phone, [admin]);
   // Calling somebody who's here a bot changes nothing for them.
   const cara = await person("Cara");
   await asha.org.invite(cara.pubkey);
@@ -497,6 +512,10 @@ it("asks about other bots too, and can't pass for its person", async () => {
     return (robot.org as unknown as { hasLeft: boolean }).hasLeft;
   };
   expect(await left()).toBe(true);
+  // Out, but it still has the keys.
+  const someone = "a".repeat(64);
+  await expect(robot.org.invite(someone)).rejects.toThrow("can't invite");
+  await expect(robot.org.inviteBot(someone, "x")).rejects.toThrow("can't bring in");
   await ben.org.inviteBot(robot.pubkey, "desktop");
   await join_(robot);
   await robot.org.sync();

@@ -381,8 +381,10 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   - Each comment counts once. An edited one asks again, a deleted one is cancelled, unanswered ones end after 7 days,
     and the person's own ask first when older than a day. If the saved requests can't be read, nothing starts.
   - Work for somebody else runs without the person's Drive and MCP connections, in a conversation the person's own
-    requests never go on in. It may move the card of whoever asked or of the bot's person, nobody else's; a card that's
+    requests never go on in (`home-node/src/forOthers.ts`; if that can't be read, every earlier conversation counts as one). It may move the card of whoever asked or of the bot's person, nobody else's; a card that's
     nobody's becomes the asker's. The agent still works for the bot's person: only what they allowed is its task.
+    That the card may be the asker's ends with the work: going on in that conversation later, or after a restart, is the
+    person's own, and then the agent can't move the asker's card.
   - A project with changes that still wait for the person's yes stays with the app until they're answered, or the bot
     would send them unasked.
   - Cards only. Project chats come after PR #100.
