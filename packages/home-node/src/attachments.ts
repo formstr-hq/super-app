@@ -128,7 +128,9 @@ export async function savePromptAttachments(
     await writeFile(path, bytes, { mode: 0o600 });
     out.push({
       type: "resource_link",
-      uri: pathToFileURL(path).href,
+      // Encode round brackets too, so a name like "draft (1.txt" or "smile :).txt"
+      // can't break a markdown link when an agent replays it.
+      uri: pathToFileURL(path).href.replace(/\(/g, "%28").replace(/\)/g, "%29"),
       name,
       mimeType:
         typeof resource.mimeType === "string" && resource.mimeType.trim()

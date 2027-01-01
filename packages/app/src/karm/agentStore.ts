@@ -35,7 +35,7 @@ import { ConnectionLost, JsonRpcError } from "../ai/acp/jsonrpc";
 import { uuid } from "../lib/uuid";
 import { useSettingsStore } from "../stores/settingsStore";
 
-import { getAttachmentData } from "./attachmentStore";
+import { getAttachmentData, removeAttachmentData } from "./attachmentStore";
 import { splitFileLinks } from "./chatAttachments";
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
 import {
@@ -311,6 +311,37 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const initialNode = savedHomeNode()?.npub ?? null;
   const initialTabs = loadConversationTabs(initialNode);
   let tabsNode: string | null = initialNode;
+  /** Messages sent from this device, so switching conversations never makes one vanish while sending. */
+  const localSent = new Map<
+    string,
+    { id: string; sessionId: string; text: string; attachments?: ChatAttachment[] }
+  >();
+  const rememberSent = (
+    m: { id: string; text: string; attachments?: ChatAttachment[] },
+    sessionId: string | null,
+  ) => {
+    if (!sessionId) return;
+    localSent.delete(m.id);
+    localSent.set(m.id, {
+      id: m.id,
+      sessionId,
+      text: m.text,
+      ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+    });
+    for (const key of localSent.keys()) {
+      if (localSent.size <= 100) break;
+      localSent.delete(key);
+    }
+  };
+  const sameShown = (
+    a: { text: string; attachments?: ChatAttachment[] },
+    b: { text: string; attachments?: ChatAttachment[] },
+  ) => {
+    if (a.text.trim() !== b.text.trim()) return false;
+    const aNames = (a.attachments ?? []).map((x) => x.name);
+    const bNames = (b.attachments ?? []).map((x) => x.name);
+    return JSON.stringify(aNames) === JSON.stringify(bNames);
+  };
 
   const tabsNow = (state?: Pick<AgentState, "tabs" | "activeTabKey">): ConversationTabsState => {
     const s = state ?? get();
@@ -427,19 +458,22 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const isOwnMessage = (messageId: string | undefined) =>
     !!messageId && get().items.some((it) => it.kind === "user" && it.id === messageId && it.mine);
 
-  /** Fill in attachment bytes kept in IndexedDB after a reload. */
+  /** Fill in attachment bytes kept in IndexedDB after a reload, keeping what's still there. */
   const hydrateAttachments = async (
     attachments: ChatAttachment[] | undefined,
-  ): Promise<ChatAttachment[] | undefined> => {
-    if (!attachments?.some((a) => !a.data)) return attachments;
-    return Promise.all(
+  ): Promise<{ attachments: ChatAttachment[]; missing: ChatAttachment[] }> => {
+    if (!attachments?.length) return { attachments: attachments ?? [], missing: [] };
+    const checked = await Promise.all(
       attachments.map(async (a) => {
-        if (a.data) return a;
+        if (a.data) return { ok: a as ChatAttachment };
         const data = await getAttachmentData(a.id);
-        if (!data) throw new Error("An attached file couldn't be restored.");
-        return { ...a, data };
+        return data ? { ok: { ...a, data } as ChatAttachment } : { missing: a };
       }),
     );
+    return {
+      attachments: checked.flatMap((x) => (x.ok ? [x.ok] : [])),
+      missing: checked.flatMap((x) => (x.missing ? [x.missing] : [])),
+    };
   };
 
   const sameMessage = (
@@ -536,6 +570,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const showUnsent = (sessionId: string | null) => {
     for (const m of unsentHere())
       if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id)) {
+        rememberSent(m, sessionId);
         push({
           kind: "user",
           id: m.id,
@@ -545,11 +580,48 @@ export const useAgentStore = create<AgentState>((set, get) => {
           unsent: m.ask ? "ask" : "waiting",
         });
         if (m.attachments?.some((a) => !a.data))
-          void hydrateAttachments(m.attachments).then(
-            (attachments) => patch(m.id, { attachments } as Partial<AgentItem>),
-            () => {},
+          void hydrateAttachments(m.attachments).then(({ attachments }) =>
+            patch(m.id, { attachments } as Partial<AgentItem>),
           );
       }
+  };
+
+  /** Show messages sent from here that the replay didn't include yet. */
+  const showLocalSent = (sessionId: string) => {
+    const mine = [...localSent.values()].filter((m) => m.sessionId === sessionId);
+    if (!mine.length) return;
+    const used = new Set<AgentItem>();
+    const missing: typeof mine = [];
+    for (const m of mine) {
+      const items = get().items;
+      const byId = items.find((it) => it.kind === "user" && it.id === m.id);
+      if (byId) {
+        used.add(byId);
+        continue;
+      }
+      const hit = items.find((it) => it.kind === "user" && !used.has(it) && sameShown(it, m));
+      if (hit) {
+        used.add(hit);
+        if (!unsentHere().some((x) => x.id === m.id)) localSent.delete(m.id);
+        continue;
+      }
+      missing.push(m);
+    }
+    if (!missing.length) return;
+    set((s) => ({
+      items: [
+        ...s.items,
+        ...missing.map(
+          (m): AgentItem => ({
+            kind: "user",
+            id: m.id,
+            text: m.text,
+            ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+            mine: true,
+          }),
+        ),
+      ],
+    }));
   };
 
   const deliver = async (
@@ -565,6 +637,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }
     const stillActive = () =>
       client === c && get().activeTabKey === tabKey && c.currentSession === promptSession;
+    rememberSent(m, m.sessionId ?? promptSession);
     onTheWay.add(m.id);
     changeUnsent(m.id, { tried: true });
     streaming = null;
@@ -658,33 +731,58 @@ export const useAgentStore = create<AgentState>((set, get) => {
             }
             let attachments = m.attachments;
             if (attachments?.some((a) => !a.data)) {
-              try {
-                attachments = await hydrateAttachments(attachments);
-              } catch {
-                onTheWay.delete(m.id);
-                if (client !== c || c.currentSession !== sessionId) return;
-                if (m.text.trim()) {
-                  // Bytes never reached the device: keep and send what you wrote.
-                  changeUnsent(m.id, { attachments: undefined });
-                  patch(m.id, { attachments: undefined } as Partial<AgentItem>);
+              const hydrated = await hydrateAttachments(attachments);
+              const ready = hydrated.attachments;
+              const missing = hydrated.missing;
+              if (missing.length) {
+                const names = missing.map((a) => `"${a.name}"`).join(", ");
+                void removeAttachmentData(missing.map((a) => a.id));
+                changeUnsent(m.id, { attachments: ready.length ? ready : undefined });
+                rememberSent({ ...m, attachments: ready.length ? ready : undefined }, sessionId);
+                patch(m.id, {
+                  attachments: ready.length ? ready : undefined,
+                } as Partial<AgentItem>);
+                if (client !== c || c.currentSession !== sessionId) {
+                  onTheWay.delete(m.id);
+                  return;
+                }
+                if (ready.length) {
                   push({
                     kind: "note",
                     id: uuid(),
-                    text: "An attached file couldn't be restored, so the text was sent without it.",
+                    text: `Couldn't restore ${names}. The other attachments were kept.`,
                   });
+                } else if (m.text.trim()) {
+                  // Bytes never reached the device: keep and send what you wrote.
+                  if (client === c) {
+                    push({
+                      kind: "note",
+                      id: uuid(),
+                      text: `Couldn't restore ${names}, so the text was sent without it.`,
+                    });
+                  }
                   void deliver(c, { ...m, attachments: undefined }, undefined);
+                  return;
                 } else {
                   removeUnsent(m.id);
                   set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+                  onTheWay.delete(m.id);
                   if (client === c) {
                     set({ status: "ready" });
                     push({
                       kind: "note",
                       id: uuid(),
-                      text: "An attached file couldn't be restored. Attach it again.",
+                      text: `Couldn't restore ${names}. Attach it again.`,
                     });
                   }
+                  return;
                 }
+              }
+              attachments = ready;
+              if (!attachments.length) {
+                removeUnsent(m.id);
+                set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+                onTheWay.delete(m.id);
                 return;
               }
             }
@@ -714,7 +812,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
       ids: mine.map((m) => m.id),
     });
     const there = mine.filter((m) => ids.includes(m.id));
-    for (const m of there) removeUnsent(m.id);
+    for (const m of there) {
+      rememberSent(m, m.sessionId);
+      removeUnsent(m.id);
+    }
     return there;
   };
 
@@ -753,8 +854,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
     reopened = false;
     // Written while no conversation was open: they start this one if it's new.
     for (const m of unsentHere())
-      if (m.sessionId === null)
+      if (m.sessionId === null) {
         changeUnsent(m.id, { sessionId: opened.sessionId, ask: m.ask || !!sessionId });
+        rememberSent(m, opened.sessionId);
+      }
     set({
       sessionId: opened.sessionId,
       cwd: openCwd ?? null,
@@ -763,6 +866,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       loading: false,
     });
     showUnsent(opened.sessionId);
+    showLocalSent(opened.sessionId);
     return opened.sessionId;
   };
 
@@ -1251,6 +1355,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         at: Date.now(),
       };
       addUnsent(message);
+      rememberSent(message, message.sessionId ?? active?.sessionId ?? null);
       streaming = null;
       if (active) {
         const patch: Partial<ConversationTab> = { draft: "", unread: false };

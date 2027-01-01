@@ -75,6 +75,29 @@ describe("chat attachments", () => {
     expect(readFileSync(new URL(notes.uri), "utf8")).toBe("hello");
   });
 
+  it("encodes round brackets in the saved file link", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "karm-attach-"));
+    const out = await savePromptAttachments(
+      cwd,
+      [
+        {
+          type: "resource",
+          resource: { name: "smile :).txt", mimeType: "text/plain", blob: blob("hi") },
+        },
+        {
+          type: "resource",
+          resource: { name: "draft (1.txt", mimeType: "text/plain", blob: blob("hi") },
+        },
+      ],
+      "m-brackets",
+    );
+    for (const block of out) {
+      const uri = (block as { uri: string }).uri;
+      expect(uri).not.toMatch(/[()]/);
+      expect(uri).toMatch(/%28|%29/);
+    }
+  });
+
   it("hides attachments from git and doesn't list them as project docs", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "karm-attach-"));
     mkdirSync(join(cwd, ".git"));
