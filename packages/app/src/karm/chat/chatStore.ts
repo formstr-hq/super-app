@@ -90,10 +90,18 @@ export function onNews(listener: (news: News) => void): () => void {
 
 // ── What you've read, on this device ──
 
+interface ReadMark {
+  at: number;
+  /** Read too, though by their sender's clock they're from later than that. */
+  ahead: string[];
+}
 const readKey = (account: string) => `karm:chat-read:${account}`;
-function readMarks(account: string): Record<string, number> {
+function readMarks(account: string): Record<string, ReadMark | undefined> {
   try {
-    return JSON.parse(localStorage.getItem(readKey(account)) ?? "{}") as Record<string, number>;
+    return JSON.parse(localStorage.getItem(readKey(account)) ?? "{}") as Record<
+      string,
+      ReadMark | undefined
+    >;
   } catch {
     return {};
   }
@@ -112,11 +120,11 @@ const keepBoard = (board: KanbanBoard) => {
 
 export const useChatStore = create<ChatStore>((set, get) => {
   const chatOf = (me: string, { key, name, path, people }: Room): Chat => {
-    const since = readMarks(me)[key] ?? Date.now() - NEW_FOR_MS;
+    const { at: since = Date.now() - NEW_FOR_MS, ahead = [] } = readMarks(me)[key] ?? {};
     const messages = session?.messages(key) ?? [];
     return {
       ...{ key, name, path, people: people.filter((p) => p !== me) },
-      unread: messages.filter((m) => m.from !== me && m.at > since).length,
+      unread: messages.filter((m) => m.from !== me && m.at > since && !ahead.includes(m.id)).length,
       last: messages.at(-1),
       ready: !!session?.isRead(key),
     };
@@ -259,9 +267,12 @@ export const useChatStore = create<ChatStore>((set, get) => {
     },
     markRead(chat) {
       const { me } = get();
-      const last = session?.messages(chat).at(-1);
-      if (!me || !last) return;
-      const marks = { ...readMarks(me), [chat]: last.at };
+      const messages = session?.messages(chat) ?? [];
+      const at = messages.at(-1)?.at;
+      if (!me || !at) return;
+      // After a reload those have another time.
+      const ahead = messages.filter((m) => m.ahead && m.ahead > at).map((m) => m.id);
+      const marks = { ...readMarks(me), [chat]: { at, ahead } };
       localStorage.setItem(readKey(me), JSON.stringify(marks));
       tell();
     },

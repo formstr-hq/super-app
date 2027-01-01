@@ -3,7 +3,7 @@ import { SnackbarProvider } from "notistack";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { meetLink } from "../meet/room";
+import { callText, meetLink } from "../meet/room";
 
 const { heard, system } = vi.hoisted(() => ({
   heard: new Set<(news: unknown) => void>(),
@@ -45,7 +45,7 @@ const news = (text: string, secondsAgo = 0) =>
         message,
       } as unknown as News);
   });
-const call = (secondsAgo = 0) => news(`Join my call: ${meetLink(secret)}`, secondsAgo);
+const call = (secondsAgo = 0) => news(callText(secret), secondsAgo);
 const Where = () => {
   const { pathname, hash } = useLocation();
   return <output>{pathname + hash}</output>;
@@ -110,6 +110,12 @@ describe("news from chats", () => {
     screen.getByText("Ann started a call in Launch");
     await news("congratulations");
     screen.getByText("Ann in Launch: congratulations");
+  });
+
+  it("doesn't ring for a message with a meeting link in it", async () => {
+    await news(`Call moved to Friday 3pm, bring the budget: ${meetLink(secret)}`);
+    expect(ringing()).toBeNull();
+    screen.getByText(/Ann in Launch: Call moved to Friday 3pm, bring the budget/);
   });
 
   it("is quiet for a muted chat, and for what's turned off", async () => {

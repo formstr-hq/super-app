@@ -38,6 +38,8 @@ export interface ChatMessage {
   from: string;
   /** Milliseconds. Others' clocks may be ahead, so never later than when it came. */
   at: number;
+  /** When it was by the sender's clock, if that's later than when it came. */
+  ahead?: number;
   text: string;
 }
 interface Known extends ChatMessage {
@@ -75,10 +77,12 @@ export function toMessage(rumor: Rumor, { channel, epoch }: Stream): ChatMessage
     return null;
   const id = tag(rumor, ID_TAG)?.[1];
   const file = !!tag(rumor, "imeta");
+  const now = Date.now();
   return {
     id: id ? `${rumor.pubkey}:${id}` : rumor.id,
     from: rumor.pubkey,
-    at: Math.min(at, Date.now()),
+    at: Math.min(at, now),
+    ...(at > now && { ahead: at }),
     text: file ? `${rumor.content}\nSent a file. Karm can’t open these yet.`.trim() : rumor.content,
   };
 }

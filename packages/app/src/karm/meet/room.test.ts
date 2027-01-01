@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   MeetRoom,
+  calledSecret,
+  callText,
   meetLink,
   newSecret,
   linkedSecret,
@@ -162,5 +164,13 @@ describe("a meeting link", () => {
     // In a chat, a long word is a word.
     expect(linkedSecret("congratulations")).toBeNull();
     expect(linkedSecret(`Join my call: ${meetLink(secret)}`)).toBe(secret);
+  });
+
+  it("is a call only as Call writes it", () => {
+    const secret = newSecret();
+    expect(calledSecret(callText(secret))).toBe(secret);
+    expect(calledSecret(`Call moved to Friday 3pm: ${meetLink(secret)}`)).toBeNull();
+    expect(calledSecret(`${callText(secret)} on Friday`)).toBeNull();
+    expect(calledSecret(meetLink(secret))).toBeNull();
   });
 });

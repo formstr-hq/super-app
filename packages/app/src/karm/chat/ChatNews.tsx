@@ -5,8 +5,9 @@ import { useNavigate } from "react-router-dom";
 
 import { profileNameSoon, useProfileName } from "../../lib/profileCache";
 import { useAgentStore } from "../agentStore";
+import { looking } from "../looking";
 import { useMeetStore } from "../meet/meetStore";
-import { linkedSecret } from "../meet/room";
+import { calledSecret } from "../meet/room";
 import {
   readNotificationsEnabled,
   showSystemNotification,
@@ -34,8 +35,6 @@ function News({ from, text }: { from: string; text: string }) {
 
 const pathOf = (chat: { key: string; path: string }) =>
   roomPath(chat, useAgentStore.getState().projects ?? []);
-/** Someone is at this device and has Karm in front of them. */
-const looking = () => document.visibilityState === "visible" && document.hasFocus();
 
 /** Outside Karm, where the person is looking instead. */
 async function tellSystem({ chat, message }: ChatNewsItem, secret: string | null, rings: boolean) {
@@ -87,7 +86,7 @@ export function ChatNews() {
         const { chat, message } = news;
         const { messages, calls, muted } = useAlerts.getState();
         if (!readNotificationsEnabled() || muted.includes(chat.key)) return;
-        const secret = linkedSecret(message.text);
+        const secret = calledSecret(message.text);
         if (secret ? !calls : !messages) return;
         const free = useMeetStore.getState().stage === "none" && !useRinging.getState().call;
         const rings = !!secret && free && Date.now() - message.at < RINGS_FOR_S * 1000;

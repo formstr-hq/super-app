@@ -38,7 +38,13 @@ export function linkedSecret(text: string): string | null {
     (at >= 0 && /^[^\s#]*#([\w-]{10,128})/.exec(text.slice(at + MEET_URL.length))) || [];
   return secret ?? null;
 }
-/** The same, or the text is just the code after its #. Any long word could be one. */
+/** What Call writes in a chat. Only this rings: other messages may have a link too. */
+export const callText = (secret: string) => `Join my call: ${meetLink(secret)}`;
+export function calledSecret(text: string): string | null {
+  const secret = linkedSecret(text);
+  return secret && text === callText(secret) ? secret : null;
+}
+/** A Meet link's room, or the text is just the code after its #. Any long word could be one. */
 export function secretIn(text: string): string | null {
   return linkedSecret(text) ?? (/^[\w-]{10,128}$/.test(text.trim()) ? text.trim() : null);
 }

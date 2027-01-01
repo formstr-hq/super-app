@@ -64,7 +64,7 @@ vi.mock("../orgs", async () => {
   };
 });
 
-import { openMessages, sayRenewed, type ChatMessage } from "./messages";
+import { openMessages, sayRenewed, toMessage, type ChatMessage } from "./messages";
 import { roomPath, roomsFor, type Room } from "./rooms";
 
 const person = () => {
@@ -192,6 +192,23 @@ describe("a shared project's chat", () => {
 });
 
 // Making an organization takes a while on a busy computer.
+it("notes when the sender's clock is ahead, as the time then isn't the message's own", () => {
+  const stream = { channel: "c" } as Room["streams"][0];
+  const sent = (at: number) =>
+    toMessage(
+      {
+        ...{ id: "1", pubkey: "a", kind: 9, content: "hi" },
+        ...{ created_at: at, tags: [["channel", "c"]] },
+      },
+      stream,
+    )!;
+  const now = Math.floor(Date.now() / 1000);
+  expect(sent(now + 120).ahead).toBe((now + 120) * 1000);
+  expect(sent(now + 120).at).toBeLessThanOrEqual(Date.now());
+  expect(sent(now - 5)).toMatchObject({ at: (now - 5) * 1000 });
+  expect(sent(now - 5).ahead).toBeUndefined();
+});
+
 describe("an organization's chats", { timeout: 20_000 }, () => {
   const net = {
     query: async (f: Filter) => world.events.filter((e) => matchFilter(f, e)),

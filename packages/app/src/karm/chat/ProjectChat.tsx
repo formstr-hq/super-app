@@ -15,7 +15,8 @@ import { useNavigate } from "react-router-dom";
 import { useProfileName } from "../../lib/profileCache";
 import { isSendKey, SEND_HINT } from "../../lib/sendKey";
 import { useAuthStore } from "../../stores";
-import { meetLink, newSecret, linkedSecret } from "../meet/room";
+import { useLooking } from "../looking";
+import { calledSecret, callText, linkedSecret, newSecret } from "../meet/room";
 import { askForChatNotifications } from "../notifications";
 import { when } from "../scheduleTimes";
 
@@ -140,9 +141,11 @@ function Thread({ chat: c }: { chat: Chat }) {
   const navigate = useNavigate();
   const [looking, setLooking] = useState(false);
   useEffect(() => show(c.key), [c.key, show]);
+  // Not while Karm is behind something else, where a notification tells about them.
+  const here = useLooking();
   useEffect(() => {
-    if (c.unread) markRead(c.key);
-  }, [c.key, c.unread, markRead]);
+    if (here && c.unread) markRead(c.key);
+  }, [here, c.key, c.unread, markRead]);
 
   const going = outgoing.filter((m) => m.chat === c.key);
   const all: (ChatMessage | Outgoing)[] = [
@@ -151,10 +154,19 @@ function Thread({ chat: c }: { chat: Chat }) {
   ];
   // Not scrollIntoView: that would also move the page around it.
   const log = useRef<HTMLDivElement>(null);
-  const last = all.at(-1)?.id;
-  useEffect(() => {
+  const atEnd = useRef(true);
+  const [below, setBelow] = useState(false);
+  const toEnd = () => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [last]);
+  };
+  const last = all.at(-1);
+  const lastId = last?.id;
+  const mine = last?.from === me;
+  useEffect(() => {
+    // Whoever is reading older ones stays there, unless they write something.
+    if (atEnd.current || mine) toEnd();
+    else if (lastId) setBelow(true);
+  }, [lastId, mine]);
 
   const write = (what: string) => {
     void send(c.key, what);
@@ -162,7 +174,7 @@ function Thread({ chat: c }: { chat: Chat }) {
   };
   const call = () => {
     const secret = newSecret();
-    write(`Join my call: ${meetLink(secret)}`);
+    write(callText(secret));
     navigate(`/meet#${secret}`);
   };
   const quiet = muted.includes(c.key);
@@ -211,6 +223,10 @@ function Thread({ chat: c }: { chat: Chat }) {
         ref={log}
         role="log"
         aria-label="Messages"
+        onScroll={({ currentTarget: t }) => {
+          atEnd.current = t.scrollHeight - t.scrollTop - t.clientHeight < 40;
+          if (atEnd.current) setBelow(false);
+        }}
         sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: 2, py: 2 }}
       >
         {hasEarlier && (
@@ -239,6 +255,11 @@ function Thread({ chat: c }: { chat: Chat }) {
           />
         ))}
       </Box>
+      {below && (
+        <Button size="small" onClick={toEnd} sx={{ borderRadius: 0 }}>
+          New messages below
+        </Button>
+      )}
       <Composer draft={c.key} onSend={write} />
     </Box>
   );
@@ -279,17 +300,17 @@ function Bubble({
           bgcolor: mine ? "action.selected" : "background.paper",
         }}
       >
-        {secret ? (
+        {!calledSecret(m.text) && <Linked text={m.text} />}
+        {secret && (
           <Button
             size="small"
             variant="contained"
             startIcon={<Video size={15} />}
             onClick={() => navigate(`/meet#${secret}`)}
+            sx={{ display: "flex", mt: calledSecret(m.text) ? 0 : 1 }}
           >
             Join the call
           </Button>
-        ) : (
-          <Linked text={m.text} />
         )}
       </Box>
       {state && (
