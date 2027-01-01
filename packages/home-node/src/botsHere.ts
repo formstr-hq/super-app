@@ -1,10 +1,10 @@
 /**
- * The organizations this computer is in, for the people who use it. It's a
- * member of its own in each (packages/concord), as somebody's computer: that
- * person's app invited it, so it's sent new keys like everybody else and is
- * shut out when they are. The person's own key never comes here.
+ * This computer's bots in organizations. Each person who uses this computer has
+ * one: a key of its own, the same in all their organizations, that their app
+ * lets in as theirs (packages/concord). So it's sent new keys like everybody
+ * else, and is shut out when they are. The person's own key never comes here.
  *
- * A computer never has a role, so it can only write cards and comments.
+ * A bot is only ever a member: it writes cards and comments, nothing else.
  */
 import { mkdirSync, readFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -23,9 +23,8 @@ export class DeletedError extends Error {
 }
 
 interface Kept {
-  secret: string;
   keys?: Membership;
-  /** Taken out of it: coming back takes a new key, as this one stays shut out. */
+  /** Taken out of it. Its person can let it in again, unless an admin did it. */
   removed?: boolean;
 }
 
@@ -46,7 +45,7 @@ const TRIES = 6;
 const TRY_AGAIN_MS = 700;
 const HEX = /^[0-9a-f]{64}$/;
 
-export class OrgsHere {
+export class BotsHere {
   private readonly running = new Map<string, Running>();
   private stopped = false;
 
@@ -69,32 +68,33 @@ export class OrgsHere {
     this.run(person, org).relays.wake();
   }
 
-  /** This computer's key in an organization: one for each person and organization. */
-  signer(person: string, org: string): LocalSigner {
-    let kept = this.kept(person, org);
-    if (!kept) {
-      kept = { secret: nip19.nsecEncode(new LocalSigner().getSecretKey()) };
-      this.keep(person, org, kept);
+  /** A person's bot here. It stays the same, so an admin who took it out doesn't meet it under another key. */
+  signer(person: string): LocalSigner {
+    if (!HEX.test(person)) throw new Error("That isn't an account.");
+    const file = join(this.deps.dir, `bot-${person}.json`);
+    if (!existsSync(file)) {
+      const secret = nip19.nsecEncode(new LocalSigner().getSecretKey());
+      this.write(file, { secret });
     }
-    const decoded = nip19.decode(kept.secret);
-    if (decoded.type !== "nsec") throw new Error("This computer's key is damaged.");
+    const { secret } = JSON.parse(readFileSync(file, "utf8")) as { secret: string };
+    const decoded = nip19.decode(secret);
+    if (decoded.type !== "nsec") throw new Error("This bot's key is damaged.");
     return new LocalSigner(decoded.data);
-  }
-
-  /** The key to invite: a new one if the last one was shut out. */
-  toInvite(person: string, org: string): LocalSigner {
-    if (this.kept(person, org)?.removed) {
-      this.close(`${person}-${org}`);
-      this.keep(person, org, { secret: nip19.nsecEncode(new LocalSigner().getSecretKey()) });
-    }
-    return this.signer(person, org);
   }
 
   /** Come in with the invitation this person's app sent. Fine if we're in already. */
   async join(person: string, org: string): Promise<void> {
-    const kept = this.kept(person, org);
-    if (kept?.keys && !kept.removed) return;
-    const signer = this.signer(person, org);
+    const signer = this.signer(person);
+    // In it already, for another project.
+    const before = this.kept(person, org);
+    if (before?.keys && !before.removed) {
+      const me = await signer.getPublicKey();
+      const now = await this.latest(person, org).catch((e: unknown) => {
+        if (e instanceof RemovedError) return undefined;
+        throw e;
+      });
+      if (now?.members().some((m) => m.pubkey === me && m.computerOf === person)) return;
+    }
     const run = this.run(person, org);
     run.relays.wake();
     for (let left = TRIES; ; ) {
@@ -104,15 +104,15 @@ export class OrgsHere {
       );
       if (invitation) {
         const joined = await Org.join(invitation, signer, run.net, (keys) =>
-          this.keepKeys(person, org, keys),
+          this.keep(person, org, { keys }),
         );
-        this.keepKeys(person, org, joined.membership());
+        this.keep(person, org, { keys: joined.membership() });
         run.org = Promise.resolve(joined);
         this.listen(person, org, joined);
         return;
       }
       if (--left <= 0)
-        throw new Error("This computer hasn't been added to the organization yet. Try again.");
+        throw new Error("The bot hasn't been let into the organization yet. Try again.");
       await new Promise((r) => setTimeout(r, TRY_AGAIN_MS));
     }
   }
@@ -157,8 +157,8 @@ export class OrgsHere {
     const kept = this.kept(person, id);
     try {
       if (kept?.removed) throw new RemovedError();
-      if (!kept?.keys) throw new Error("This computer isn't in the organization.");
-      return await Org.open(kept.keys, this.signer(person, id), run.net, (keys) =>
+      if (!kept?.keys) throw new Error("The bot isn't in the organization.");
+      return await Org.open(kept.keys, this.signer(person), run.net, (keys) =>
         this.keepKeys(person, id, keys),
       );
     } catch (e) {
@@ -223,8 +223,11 @@ export class OrgsHere {
   }
 
   private keep(person: string, org: string, kept: Kept): void {
+    this.write(this.file(person, org), kept);
+  }
+
+  private write(file: string, kept: object): void {
     mkdirSync(this.deps.dir, { recursive: true, mode: 0o700 });
-    const file = this.file(person, org);
     writeFileSync(`${file}.tmp`, JSON.stringify(kept) + "\n", { mode: 0o600 });
     renameSync(`${file}.tmp`, file);
   }

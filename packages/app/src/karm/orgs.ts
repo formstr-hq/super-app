@@ -18,27 +18,28 @@ import {
   type Channel,
   type Invitation,
   type Left,
+  type Member,
   type Membership,
   type Relays,
 } from "@formstr/concord";
 import {
   boardOf,
   copyBoard,
+  keepWork,
   movedFrom,
   movedMark,
-  removeFromOrg,
-  shutOutLeavers,
+  type BoardBot,
 } from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 
 import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { useAuthStore } from "../stores";
 
-import { karmRequest } from "./agentStore";
+import { karmRequest, useAgentStore } from "./agentStore";
 import {
   columnsOn,
   columnsProblem,
@@ -57,7 +58,7 @@ import {
   NotOnProjectError,
   openShared,
   setAccount,
-  signer,
+  signer as accountSigner,
   teamRelays,
   teamSdk,
 } from "./sharing";
@@ -67,6 +68,30 @@ export const PERSONAL = "personal";
 const CHOSEN = "karm:organization";
 const SOON_MS = 500;
 const POLL_MS = 60_000;
+/** Before asking the signer again, by ourselves, for what it refused or couldn't do. */
+const ASK_AGAIN_MS = 3_600_000;
+/** Before going on after anything else went wrong, like the connection. */
+const TRY_AGAIN_MS = 300_000;
+
+/** What went wrong because the signer refused or couldn't, and not for another reason. */
+const bySigner = new WeakSet<object>();
+const noting =
+  <A extends unknown[], R>(ask: (...args: A) => Promise<R>) =>
+  async (...args: A): Promise<R> => {
+    try {
+      return await ask(...args);
+    } catch (e) {
+      const problem = e instanceof Error ? e : new Error(message(e));
+      bySigner.add(problem);
+      throw problem;
+    }
+  };
+const signer = {
+  getPublicKey: noting(accountSigner.getPublicKey),
+  signEvent: noting(accountSigner.signEvent),
+  nip44Encrypt: noting(accountSigner.nip44Encrypt),
+  nip44Decrypt: noting(accountSigner.nip44Decrypt),
+};
 
 const relays: Relays = {
   query: (filter) => teamRelays.querySync(SHARED_BOARD_RELAYS, filter),
@@ -181,6 +206,7 @@ async function open(account: string, keys: Membership): Promise<Org> {
     keeper(account, () => id),
   );
   id = org.id;
+  keepWork(org, teamSdk);
   return org;
 }
 
@@ -238,8 +264,18 @@ export function change<T>(org: Org, work: () => Promise<T>): Promise<T> {
   });
 }
 
+/** Organizations where something that takes signatures stopped, and when to go on by ourselves. */
+const askAgainAt = new Map<string, number>();
+const mayAsk = (org: Org) => Date.now() >= (askAgainAt.get(org.id) ?? 0);
+const askLater = (org: Org, e: unknown) =>
+  void askAgainAt.set(
+    org.id,
+    Date.now() + (bySigner.has(e as object) ? ASK_AGAIN_MS : TRY_AGAIN_MS),
+  );
+
 export const syncOrg = (org: Org): Promise<void> =>
-  change(org, () => org.sync()).catch((e: unknown) => {
+  change(org, () => org.sync(mayAsk(org))).catch((e: unknown) => {
+    if (org.interrupted && mayAsk(org)) askLater(org, e);
     if (get().orgs.includes(org)) set((s) => ({ behind: { ...s.behind, [org.id]: message(e) } }));
     throw e;
   });
@@ -297,18 +333,34 @@ function unlisten(id: string): void {
   clearTimeout(timers.get(id));
 }
 
-/** Somebody left: an admin's app keeps their work and changes the keys. Not all of them at once. */
+/** Computers that came in as members, before people signed for their agents. They don't belong in it. */
+const computersIn = (org: Org) =>
+  org
+    .members()
+    .filter((m) => m.computerOf && !m.bot)
+    .map((m) => m.pubkey);
+
+/**
+ * Somebody left, or there are still computers in it: an admin's app changes the
+ * keys. Not all of them at once. Somebody who says no in their signer isn't
+ * asked again every minute.
+ */
 const tidying = new Set<string>();
 function tidy(org: Org): void {
   const { account } = get();
-  if (!org.left().length || !org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id)) return;
+  if (!org.left().length && !computersIn(org).length) return;
+  if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id) || !mayAsk(org)) return;
   tidying.add(org.id);
   setTimeout(
     () =>
       void change(org, async () => {
-        if (get().account === account) await shutOutLeavers(org, teamSdk);
+        if (get().account !== account) return;
+        await org.sync();
+        const computers = computersIn(org);
+        if (computers.length) await org.remove(computers);
+        else await org.shutOutLeavers();
       })
-        .catch(() => {})
+        .catch((e: unknown) => askLater(org, e))
         .finally(() => tidying.delete(org.id)),
     2000 + Math.random() * 10_000,
   );
@@ -382,10 +434,26 @@ export async function loadOrgs(account: string): Promise<void> {
   }
 }
 
+/** Anyone can send something that looks like one. What can't be opened isn't tried every minute. */
+const unreadable = new Map<string, number>();
+const invitationSigner = {
+  ...signer,
+  async nip44Decrypt(pubkey: string, text: string): Promise<string> {
+    const at = `${get().account} ${text}`;
+    if (Date.now() < (unreadable.get(at) ?? 0)) throw new Error("Couldn't be opened before.");
+    try {
+      return await signer.nip44Decrypt(pubkey, text);
+    } catch (e) {
+      unreadable.set(at, Date.now() + ASK_AGAIN_MS);
+      throw e;
+    }
+  },
+};
+
 async function findInvitations(): Promise<void> {
   const { account } = get();
   if (!account) return;
-  const all = await Org.invitations(signer, relays);
+  const all = await Org.invitations(invitationSigner, relays);
   const theirs = await Promise.all(
     all.map(async (i) => !isUsed(i) && (await isKarms(i.bundle)) === true),
   );
@@ -449,6 +517,7 @@ async function enter(account: string, invitation: Invitation): Promise<Org> {
     relays,
     keeper(account, () => id),
   );
+  keepWork(org, teamSdk);
   try {
     await list.save(org.membership(), true);
   } catch (e) {
@@ -563,8 +632,7 @@ export function makeAdmin(
   });
 }
 
-export const removeMember = (org: Org, person: string) =>
-  change(org, () => removeFromOrg(org, teamSdk, [person]));
+export const removeMember = (org: Org, person: string) => change(org, () => org.remove([person]));
 
 export const inviteTo = (org: Org, person: string) =>
   change(org, async () => {
@@ -586,8 +654,8 @@ export const addProjectTo = (org: Org, name: string, goal: string): Promise<Chan
 
 /**
  * Give the connected computer a local project for one in an organization, so
- * this account's agents can work on it. The computer becomes a member of its
- * own, as this account's: it's invited here, and gets the keys from that.
+ * this account's agents can work on it. This app hands it the cards (orgSync.ts),
+ * and lets the account's bot in, which does the rest.
  */
 export async function attachOrgProject(
   orgId: string,
@@ -601,44 +669,112 @@ export async function attachOrgProject(
     board,
     { coordinate, key: "", org: orgId },
     async (projectId) => {
-      await bringComputer(org, projectId);
-      await karmRequest("share/start", { projectId, coordinate, key: "" });
-      // Its cards count here once we know it's in.
-      void syncOrg(org).catch(() => {});
+      const { projects } = useAgentStore.getState();
+      // Its bot is at work there already.
+      if (projects?.find((p) => p.id === projectId)?.shared?.bot) return;
+      await (await orgSync()).syncOrgProject(projectId, { at: { org: orgId, coordinate } });
+      // Without it the project works too: this app then asks about each change, and its page says so.
+      await letBotIn(org, projectId).catch(() => {});
     },
     folder,
-  ).catch((e: unknown) => {
-    if (message(e).includes("key is missing")) throw new Error(TOO_OLD);
-    throw e;
-  });
-}
-const TOO_OLD = "This needs the latest Karm on your computer. Update it there.";
-
-/** Let the connected computer into an organization, as this account's. */
-async function bringComputer(org: Org, projectId: string): Promise<void> {
-  const computer = await karmRequest<{ pubkey: string; name: string; org?: string }>(
-    "share/computer",
-    { projectId, org: org.id },
   );
-  // An older one answers with a key for something else.
-  if (computer.org !== org.id) throw new Error(TOO_OLD);
-  const account = await signer.getPublicKey();
+}
+
+// ── Bots ──
+
+/** The connected computer's Karm, or the person's, can't have bots yet. */
+const TOO_OLD = "Your bot needs the latest Karm on your computer. Update it there.";
+const oldKarm = (e: unknown) => /know how to do that|project no longer exists/.test(message(e));
+const tooOld = (e: unknown): never => {
+  throw oldKarm(e) ? new Error(TOO_OLD) : e;
+};
+
+async function inviteComputerBot(
+  org: Org,
+  account: string,
+  bot: { pubkey: string; name: string },
+): Promise<void> {
   await change(org, async () => {
     await org.sync();
-    const known = org
-      .members()
-      .some((m) => m.pubkey === computer.pubkey && m.computerOf === account);
-    if (!known) await org.inviteComputer(computer.pubkey, computer.name);
+    if (!org.members().some((m) => m.pubkey === bot.pubkey && m.computerOf === account))
+      await org.inviteBot(bot.pubkey, bot.name.slice(0, 40));
   });
 }
+
+/**
+ * Let this account's bot on the connected computer into an organization. From
+ * then on it does what its agents want there under its own name, also while no
+ * app is open, and isn't asked about each change.
+ */
+export async function letBotIn(org: Org, projectId: string): Promise<void> {
+  const account = await signer.getPublicKey();
+  const bot = await karmRequest<{ pubkey: string; name: string }>("share/bot", {
+    projectId,
+  }).catch(tooOld);
+  await inviteComputerBot(org, account, bot);
+  await karmRequest("share/bot-start", { projectId });
+  // It counts as here once we know it came in.
+  void syncOrg(org).catch(() => {});
+}
+
+/**
+ * Let this account's bot on the connected computer into an organization even
+ * if this computer has no project of it yet. Any local projects of the account
+ * in it switch to the bot as they can; ones with changes waiting for the
+ * person stay with the app until those are answered.
+ */
+export async function letComputerIn(org: Org): Promise<void> {
+  const account = await signer.getPublicKey();
+  let bot: { pubkey: string; name: string };
+  try {
+    bot = await karmRequest<{ pubkey: string; name: string }>("share/org-bot", {
+      org: org.id,
+      account,
+    });
+  } catch (e) {
+    const local = useAgentStore
+      .getState()
+      .projects?.find((p) => p.shared?.org === org.id && p.account?.pubkey === account);
+    if (local && oldKarm(e)) return letBotIn(org, local.id);
+    throw tooOld(e);
+  }
+  await inviteComputerBot(org, account, bot);
+  await karmRequest("share/org-bot-start", { org: org.id, account });
+  void syncOrg(org).catch(() => {});
+}
+
+/** Someone's own bot leaves at once; an admin can take anyone's out, for good until they let it back in. */
+export const removeBot = (org: Org, bot: Member): Promise<void> =>
+  change(org, async () => {
+    if (bot.computerOf === get().account) await org.withdrawBot(bot.pubkey);
+    else await org.remove([bot.pubkey]);
+  });
+export const letBotBack = (org: Org, bot: Member) => change(org, () => org.letBackIn([bot.pubkey]));
+
+/** The bots people can ask for something in an organization, their own first. */
+export function useBots(orgId: string | undefined): BoardBot[] {
+  const version = useOrgsStore((s) => s.version);
+  const account = useOrgsStore((s) => s.account);
+  return useMemo(() => {
+    const org = get().orgs.find((o) => o.id === orgId);
+    const bots = org?.ready ? org.members().filter((m) => m.bot && m.computerOf) : [];
+    return bots
+      .map((m) => ({ pubkey: m.pubkey, person: m.computerOf!, name: m.computerName ?? "" }))
+      .sort((a, b) => Number(b.person === account) - Number(a.person === account));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- it changes in place; the version says when
+  }, [orgId, version, account]);
+}
+
+/** Loaded when needed: it uses this. */
+const orgSync = () => import("./orgSync");
 
 // ── Moving a project into one ──
 
 const movingKey = (project: Project, org: Org) => `karm-moving:${project.id}:${org.id}`;
 
 /**
- * Move a project on the connected computer into an organization. The computer
- * sends the cards of one that's only there. Of a shared one they're copied
+ * Move a project on the connected computer into an organization. The cards of
+ * one that's only there are sent from here, as this person. Of a shared one they're copied
  * here first, as only an admin can keep other people's names on what they
  * wrote. The old board isn't changed. Stopped halfway, it can be done again.
  */
@@ -651,6 +787,8 @@ export async function moveProject(
   if (!mayManage(org))
     throw new Error("Only an admin of the organization can move projects into it.");
   await setAccount(project, account);
+  // Before anything is made there: an older Karm on the computer can't follow.
+  await karmRequest("share/ready", { projectId: project.id });
   let old: KanbanBoard | null = null;
   if (project.shared) {
     if (project.shared.coordinate.split(":")[1] !== account)
@@ -668,9 +806,6 @@ export async function moveProject(
     if (elsewhere && elsewhere.org.id !== org.id)
       throw new Error(`This project is already in ${elsewhere.org.name}.`);
   }
-  onStep("Adding your computer to the organization…");
-  await bringComputer(org, project.id);
-
   onStep("Adding the project…");
   const columns = inOrder(
     old
@@ -710,13 +845,14 @@ export async function moveProject(
   localStorage.removeItem(movingKey(project, org));
 }
 
-const switchTo = (projectId: string, org: Org, id: string, moving = false) =>
-  karmRequest("share/move", {
-    projectId,
-    org: org.id,
-    coordinate: `32301:${org.membership().owner}:${id}`,
-    moving,
-  });
+async function switchTo(projectId: string, org: Org, id: string, moving = false): Promise<void> {
+  const { cardsFor, syncOrgProject } = await orgSync();
+  const at = { org: org.id, coordinate: `32301:${org.membership().owner}:${id}` };
+  await karmRequest("share/move", { projectId, ...at, moving, ...(await cardsFor(org.id, id)) });
+  // Moving it is asking for its cards to be there. What's only switched over is asked about.
+  await syncOrgProject(projectId, { at, all: moving });
+  await letBotIn(org, projectId).catch(() => {});
+}
 
 export interface Moved {
   org: Org;
@@ -737,7 +873,6 @@ export const deleteOrgProject = (org: Org, id: string) => change(org, () => org.
 /** Its owner moved it: use it there on this computer too. */
 export async function followProject(project: Project, { org, id }: Moved): Promise<void> {
   await setAccount(project, await meIn(project));
-  await bringComputer(org, project.id);
   await switchTo(project.id, org, id);
 }
 

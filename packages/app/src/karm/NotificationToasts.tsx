@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAgentStore } from "./agentStore";
+import { useOrgAsks } from "./askStore";
 import {
   subscribeNotificationToasts,
   subscribeOpenNotification,
@@ -33,6 +34,8 @@ function NotificationListener() {
   useEffect(() => {
     const pendingTimers = timers.current;
     const open = (n: Partial<KarmNotification>) => {
+      // The question itself shows up on any page, so there's no conversation to open.
+      if (n.kind === "organization") return void navigate("/projects");
       navigate("/agent");
       const agent = useAgentStore.getState();
       if (n.sessionId && (agent.status === "ready" || agent.status === "working")) {
@@ -44,12 +47,27 @@ function NotificationListener() {
       }
     };
 
+    /** Toasts about a question, which goes away once the question itself is shown. */
+    const questions = new Set<string>();
+    const stopAsks = useOrgAsks.subscribe(({ asks, botAsks }) => {
+      if (!asks.length && !botAsks.length) return;
+      for (const key of questions) {
+        clearTimeout(pendingTimers.get(key));
+        pendingTimers.delete(key);
+        closeSnackbar(key);
+      }
+      questions.clear();
+    });
     const stopToasts = subscribeNotificationToasts((n) => {
+      const { asks, botAsks } = useOrgAsks.getState();
+      if (n.kind === "organization" && (asks.length || botAsks.length)) return;
       const key = `karm-${n.id}-${Date.now()}`;
+      if (n.kind === "organization") questions.add(key);
       const close = () => {
         const timer = pendingTimers.get(key);
         if (timer) clearTimeout(timer);
         pendingTimers.delete(key);
+        questions.delete(key);
         closeSnackbar(key);
       };
       pendingTimers.set(key, setTimeout(close, TOAST_MS));
@@ -102,6 +120,7 @@ function NotificationListener() {
     return () => {
       active = false;
       stopToasts();
+      stopAsks();
       stopOpen();
       stopTaps();
       for (const timer of pendingTimers.values()) clearTimeout(timer);

@@ -35,6 +35,7 @@ import { ConnectionLost, JsonRpcError } from "../ai/acp/jsonrpc";
 import { uuid } from "../lib/uuid";
 import { useSettingsStore } from "../stores/settingsStore";
 
+import { useOrgAsks, type BotAsk } from "./askStore";
 import { getAttachmentData, removeAttachmentData } from "./attachmentStore";
 import { splitFileLinks } from "./chatAttachments";
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
@@ -1115,6 +1116,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
               projectsTold = true;
               set({ projects: projects as Project[] });
             },
+            onBotAsks: (asks) => useOrgAsks.setState({ botAsks: asks as BotAsk[] }),
             onScheduled(news) {
               // Before the list there's nothing to change; the list will have it.
               set((s) => (s.scheduled ? { scheduled: applyNews(s.scheduled, news) } : {}));
@@ -1242,6 +1244,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
               patch(item.id, { answer, by } as Partial<AgentItem>);
             },
             onDrive: driveLogin,
+            // Loaded when needed: it uses this store.
+            onOrgSync: async (projectId) => (await import("./orgSync")).syncOrgProject(projectId),
           });
           await c.initialize();
           set({ agents: c.agents });
@@ -1252,6 +1256,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
             // Not on a dropped connection: that would close what you're editing.
             (e) => e instanceof JsonRpcError && set({ projects: null }),
+          );
+          void c.karm<{ asks?: BotAsk[] }>("bot/list").then(
+            (res) => useOrgAsks.setState({ botAsks: res?.asks ?? [] }),
+            (e) => e instanceof JsonRpcError && useOrgAsks.setState({ botAsks: [] }),
           );
           void c.karm<{ tasks?: ScheduledTask[]; zone?: string }>("scheduled/list").then(
             (res) => set({ scheduled: res?.tasks ?? false, scheduledZone: res?.zone }),

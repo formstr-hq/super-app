@@ -1,3 +1,4 @@
+import type { Org } from "@formstr/concord";
 import {
   Box,
   Button,
@@ -9,7 +10,7 @@ import {
   Typography,
 } from "@mui/material";
 import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
@@ -18,7 +19,13 @@ import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou, assignedTo, CardRow } from "./assignees";
-import { saveColumns, useBoard, useCardActivity, type ProjectCard } from "./boards";
+import {
+  CardWritesContext,
+  saveColumns,
+  useBoard,
+  useCardActivity,
+  type ProjectCard,
+} from "./boards";
 import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { DeleteProject } from "./DeleteProject";
@@ -27,7 +34,8 @@ import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote, MoveProject, useMoveTargets } from "./MoveProject";
 import { OrgPeople } from "./OrgPeople";
-import { chooseOrg, useOrgs, useOrgsStore } from "./orgs";
+import { chooseOrg, letBotIn, useBots, useOrgs, useOrgsStore } from "./orgs";
+import { ownWrites } from "./orgSync";
 import { PeopleDialog } from "./PeopleDialog";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
@@ -341,7 +349,19 @@ export function ProjectPage() {
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
   const mayMove = useMoveTargets(project).length > 0;
-  const board = useBoard(id ?? "");
+  const { org: orgId, coordinate, removed } = project?.shared ?? {};
+  const owner = project?.account?.pubkey;
+  /** In an organization what you change is signed here, not by way of the computer. */
+  const own = useMemo(
+    () =>
+      id && orgId && coordinate && owner && !removed
+        ? ownWrites(id, { org: orgId, coordinate }, owner)
+        : undefined,
+    [id, orgId, coordinate, owner, removed],
+  );
+  const board = useBoard(id ?? "", own?.move);
+  const bots = useBots(removed ? undefined : orgId);
+  const onComputer = useContext(CardWritesContext);
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
   // In the address, so Back works and a card can be reopened.
@@ -458,6 +478,10 @@ export function ProjectPage() {
       )}
       {project.shared && (
         <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
+      )}
+
+      {org && project.shared && !project.shared.bot && !project.shared.removed && (
+        <LetBotIn org={org} projectId={project.id} />
       )}
 
       {view === "board" && !board.cards && !board.problem && (
@@ -587,6 +611,7 @@ export function ProjectPage() {
               : undefined
           }
           me={project.shared && project.account?.pubkey}
+          bots={bots}
           loadPeople={
             project.shared && !project.shared.removed ? () => peopleIn(project) : undefined
           }
@@ -618,8 +643,38 @@ export function ProjectPage() {
   );
   return (
     <ColumnsContext.Provider value={board.columns}>
-      <PublishingContext.Provider value={publishing}>{page}</PublishingContext.Provider>
+      <PublishingContext.Provider value={publishing}>
+        <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
+      </PublishingContext.Provider>
     </ColumnsContext.Provider>
+  );
+}
+
+/** Until the person's bot is in the organization, this app asks about everything their agents change there. */
+function LetBotIn({ org, projectId }: { org: Org; projectId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const letIn = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await letBotIn(org, projectId);
+    } catch (e) {
+      setProblem(message(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Box sx={{ my: 1 }}>
+      <Typography sx={{ fontSize: 14 }}>
+        Your bot doesn’t work on this project yet, so you’re asked about each thing your agents
+        change here.
+      </Typography>
+      <Button size="small" disabled={busy} onClick={() => void letIn()} sx={{ ml: -0.5 }}>
+        {busy ? "Adding your bot…" : "Add your bot"}
+      </Button>
+      <Problem text={problem} />
+    </Box>
   );
 }
 

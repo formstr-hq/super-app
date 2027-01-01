@@ -11,10 +11,10 @@ import { DeleteProject, useWaysToDelete } from "./DeleteProject";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote } from "./MoveProject";
-import { attachOrgProject, orgBoards, useOrgs, useOrgsStore } from "./orgs";
+import { attachOrgProject, orgBoards, useBots, useOrgs, useOrgsStore } from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
-import { Problem } from "./projectParts";
+import { message, Problem } from "./projectParts";
 import { PublishingContext, type Publishing } from "./PublishStatus";
 import { attachSharedProject, findSharedProject, peopleOn, mayChangeColumns } from "./sharing";
 import { SyncLine } from "./SyncLine";
@@ -50,6 +50,7 @@ function BoardPage({
   from?: string;
 }) {
   const navigate = useNavigate();
+  const bots = useBots(org);
   const [params, setParams] = useSearchParams();
   const shared = useSharedProject(id, boards);
   const {
@@ -96,6 +97,19 @@ function BoardPage({
     };
   }, [connected, coordinate, pubkey, locked]);
   const [deleting, setDeleting] = useState(false);
+  const [settingUp, setSettingUp] = useState(false);
+  const [setUpProblem, setSetUpProblem] = useState<string | null>(null);
+  /** Put the project on the computer: its page there has the folder, docs and conversations. */
+  const setUp = async () => {
+    setSettingUp(true);
+    setSetUpProblem(null);
+    try {
+      navigate(`/projects/${await localProject()}`);
+    } catch (e) {
+      setSetUpProblem(message(e));
+      setSettingUp(false);
+    }
+  };
   const ways = useWaysToDelete(coordinate ? { coordinate, org } : undefined, false);
   const localProject = async (folder?: string) => {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
@@ -188,6 +202,23 @@ function BoardPage({
                 }`
               : "Agents, docs and conversations are on your computer. Connect to it to use them."}
           </Typography>
+          {onComputer && (
+            <Button
+              variant="contained"
+              disabled={settingUp || !current}
+              onClick={() => void setUp()}
+              sx={{ mb: 1 }}
+            >
+              {settingUp ? "Setting it up on your computer…" : "Work on this with an agent"}
+            </Button>
+          )}
+          {onComputer && org && !bots.some((b) => b.person === pubkey) && (
+            <Typography sx={{ mb: 1, fontSize: 13, color: "text.secondary" }}>
+              This adds your computer to the organization as your bot. Everyone in it sees that it’s
+              yours; nobody else can. Only you can have it do things, unless you allow a request.
+            </Typography>
+          )}
+          <Problem text={setUpProblem} />
           {!org && opened.board.team && (
             <MovedNote coordinate={coordinate!} firstKey={opened.board.team.firstKey} />
           )}
@@ -224,6 +255,7 @@ function BoardPage({
               // In an organization everyone's agents work only for them.
               board={org ? undefined : () => Promise.resolve(opened.board)}
               projectFolder={savedFolder}
+              bots={bots}
               me={pubkey ?? undefined}
               loadPeople={() =>
                 Promise.resolve(

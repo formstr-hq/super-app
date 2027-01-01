@@ -1,3 +1,4 @@
+import type { BoardBot } from "@formstr/concord/board";
 import type { KanbanBoard } from "@formstr/kanban-team";
 import {
   Box,
@@ -20,6 +21,7 @@ import { useNavigate } from "react-router-dom";
 import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
+import { CardAsks } from "./AskPanel";
 import { AssignDialog } from "./AssignDialog";
 import { Assignees } from "./assignees";
 import {
@@ -27,7 +29,7 @@ import {
   giveCard,
   hasFindings,
   listDocs,
-  replyToCard,
+  replyToCard as tellAgent,
   useCardActivity,
   useReviewerAsking,
   type CardLink,
@@ -44,6 +46,7 @@ import { EditableText, message, notSaved, Problem, Section } from "./projectPart
 import type { Project } from "./projects";
 import { PublishStatus } from "./PublishStatus";
 import { ReviewDialog } from "./ReviewDialog";
+import { TagBot, useBotTag } from "./TagBot";
 
 const FIX_FINDINGS = "Fix what the review found.";
 
@@ -145,6 +148,7 @@ export function ProjectCardDialog({
   projectFolder,
   me,
   loadPeople,
+  bots = [],
 }: {
   project: Pick<Project, "id"> & Partial<Project>;
   card: ProjectCard;
@@ -162,10 +166,20 @@ export function ProjectCardDialog({
   /** Everyone on the project, if it's shared: the card can be assigned to them. */
   loadPeople?: () => Promise<string[]>;
   onAskReview?: (agent: string, instructions: string, folder?: string) => Promise<void>;
+  /** People's bots in the organization it's in. */
+  bots?: BoardBot[];
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
-  const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, assignCard, away } =
-    useContext(CardWritesContext);
+  const {
+    updateCard,
+    commentOnCard,
+    linkToCard,
+    unlinkFromCard,
+    deleteCard,
+    assignCard,
+    replyToCard = tellAgent,
+    away,
+  } = useContext(CardWritesContext);
   const navigate = useNavigate();
   const agents = useAgentStore((s) => s.agents);
   const openConversation = useAgentStore((s) => s.openConversation);
@@ -173,6 +187,8 @@ export function ProjectCardDialog({
   const reviewerAsking = useReviewerAsking(card);
   const [title, setTitle] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const [bot, setBot] = useState<BoardBot>();
+  const botTag = useBotTag(bot);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -212,6 +228,15 @@ export function ProjectCardDialog({
     const said = text.trim() || (send === replyToCard && findings ? FIX_FINDINGS : "");
     if (!said) return box.current?.focus();
     if (await attempt(() => send(project.id, card.id, said))) setText("");
+  };
+  const askBot = async () => {
+    const said = text.trim();
+    if (!said || !bot) return box.current?.focus();
+    const ask = () => commentOnCard(project.id, card.id, `${botTag} ${said}`, [bot.pubkey]);
+    if (await attempt(ask)) {
+      setText("");
+      setBot(undefined);
+    }
   };
   const open = (sessionId: string, agent?: string) => {
     navigate("/agent");
@@ -325,6 +350,7 @@ export function ProjectCardDialog({
               void attempt(() => assignCard(project.id, card.id, person, on))
             }
           />
+          <CardAsks projectId={project.id} cardId={card.id} />
           {(card.author || !!card.editors?.length) && (
             <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
               {card.author && (
@@ -504,8 +530,18 @@ export function ProjectCardDialog({
               slotProps={{ htmlInput: { "aria-label": "Comment" } }}
               sx={{ mt: 1 }}
             />
-            <Box sx={{ display: "flex", gap: 1, mt: 1 }}>
-              {canReply && (
+            <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, mt: 1 }}>
+              {bot && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={busy || !text.trim()}
+                  onClick={() => void askBot()}
+                >
+                  Ask
+                </Button>
+              )}
+              {canReply && !bot && (
                 <Button
                   size="small"
                   variant="outlined"
@@ -519,14 +555,17 @@ export function ProjectCardDialog({
                       : `Send to ${agentName}`}
                 </Button>
               )}
-              <Button
-                size="small"
-                color="inherit"
-                disabled={busy || !text.trim()}
-                onClick={() => void say(commentOnCard)}
-              >
-                {away ? "Comment" : "Just comment"}
-              </Button>
+              {!bot && (
+                <Button
+                  size="small"
+                  color="inherit"
+                  disabled={busy || !text.trim()}
+                  onClick={() => void say(commentOnCard)}
+                >
+                  {away ? "Comment" : "Just comment"}
+                </Button>
+              )}
+              {!finished && <TagBot bots={bots} chosen={bot} me={me} onChoose={setBot} />}
             </Box>
           </Section>
         </DialogContent>
