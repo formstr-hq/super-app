@@ -1,9 +1,10 @@
 import type { Org } from "@formstr/concord";
 import { Box, Button, Typography } from "@mui/material";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useAgentStore } from "./agentStore";
-import { letComputerIn, useOrgsStore } from "./orgs";
+import { savedHomeNode } from "./homeNodeLink";
+import { letComputerIn, useComputerInOrg, useOrgsStore } from "./orgs";
 import { message, Problem } from "./projectParts";
 
 /** Adds the connected computer as this account's bot in an organization. */
@@ -12,9 +13,27 @@ export function AddComputer({ org, boxed }: { org: Org; boxed?: boolean }) {
   useOrgsStore((s) => s.version);
   const me = useOrgsStore((s) => s.account);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const inOrg = useComputerInOrg(org.id);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   if (!me || !org.ready) return null;
+  const wrap = (children: ReactNode) =>
+    boxed ? (
+      <Box sx={{ mb: 2, p: 1.5, border: 1, borderColor: "divider", borderRadius: 2 }}>
+        {children}
+      </Box>
+    ) : (
+      <Box sx={{ mt: 2 }}>{children}</Box>
+    );
+  if (inOrg) {
+    return wrap(
+      <Typography sx={{ fontSize: 14 }}>
+        {savedHomeNode()?.name ?? "This computer"} is already in {org.name} as your bot.
+      </Typography>,
+    );
+  }
+  // Asking this computer which bot key it uses.
+  if (inOrg === undefined) return null;
   const removed = org.removedBots().some((b) => b.computerOf === me);
   const add = async () => {
     setBusy(true);
@@ -46,9 +65,5 @@ export function AddComputer({ org, boxed }: { org: Org; boxed?: boolean }) {
       <Problem text={problem} />
     </>
   );
-  return boxed ? (
-    <Box sx={{ mb: 2, p: 1.5, border: 1, borderColor: "divider", borderRadius: 2 }}>{inner}</Box>
-  ) : (
-    <Box sx={{ mt: 2 }}>{inner}</Box>
-  );
+  return wrap(inner);
 }

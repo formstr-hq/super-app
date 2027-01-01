@@ -33,11 +33,11 @@ import {
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 
 import { lockKey, unlockKey } from "../auth/recoveryKey";
-import { useAuthStore } from "../stores";
+import { useAuthStore, useSettingsStore } from "../stores";
 
 import { karmRequest, useAgentStore } from "./agentStore";
 import {
@@ -763,6 +763,49 @@ export function useBots(orgId: string | undefined): BoardBot[] {
       .sort((a, b) => Number(b.person === account) - Number(a.person === account));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- it changes in place; the version says when
   }, [orgId, version, account]);
+}
+
+/**
+ * Whether the computer in use is already this account's bot in an organization.
+ * `undefined` while asking it; false when none is connected or it can't be told.
+ */
+export function useComputerInOrg(orgId: string | undefined): boolean | undefined {
+  const version = useOrgsStore((s) => s.version);
+  const account = useOrgsStore((s) => s.account);
+  const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const node = useSettingsStore((s) => s.activeHomeNodeNpub);
+  const at = `${orgId}:${account}:${node}:${connected}`;
+  const [asked, setAsked] = useState<{ at: string; pubkey: string | null }>();
+  useEffect(() => {
+    if (!orgId || !account || !connected) {
+      setAsked(undefined);
+      return;
+    }
+    let over = false;
+    void karmRequest<{ pubkey?: string }>("share/org-bot", { org: orgId, account }).then(
+      (res) => {
+        if (!over) setAsked({ at, pubkey: res?.pubkey ?? null });
+      },
+      () => {
+        // An older computer, or one that doesn't have this account.
+        if (!over) setAsked({ at, pubkey: null });
+      },
+    );
+    return () => {
+      over = true;
+    };
+  }, [at, orgId, account, connected]);
+  return useMemo(() => {
+    if (!orgId || !account || !connected) return false;
+    if (asked?.at !== at) return undefined;
+    if (!asked.pubkey) return false;
+    const org = get().orgs.find((o) => o.id === orgId);
+    if (!org?.ready) return false;
+    return org
+      .members()
+      .some((m) => m.bot && m.computerOf === account && m.pubkey === asked.pubkey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- it changes in place; the version says when
+  }, [orgId, account, connected, at, asked, version]);
 }
 
 /** Loaded when needed: it uses this. */
