@@ -22,9 +22,12 @@ import { testRelay } from "./testRelay.js";
 
 let relay: Awaited<ReturnType<typeof testRelay>>;
 const open: { stop(): void }[] = [];
+/** Closed last, once nothing is being read over them any more. */
+const connections: (() => Promise<void>)[] = [];
 beforeEach(async () => void (relay = await testRelay()));
 afterEach(async () => {
   for (const it of open.splice(0)) it.stop();
+  await Promise.all(connections.splice(0).map((close) => close()));
   await relay.stop();
 });
 
@@ -45,7 +48,11 @@ async function person(name: string) {
     publish: async (e) => void (await Promise.all(pool.publish([relay.url], e))),
   };
   const sdk = new KanbanSDK({ signer, relays: [relay.url] });
-  open.push({ stop: () => (sdk.dispose(), pool.close([relay.url])) });
+  connections.push(async () => {
+    await me.syncing;
+    sdk.dispose();
+    pool.close([relay.url]);
+  });
 
   const dir = mkdtempSync(join(tmpdir(), "karm-org-agents-"));
   const projects = new ProjectStore(join(dir, "projects.json"), () => [pubkey]);

@@ -26,14 +26,19 @@ does their removal again on top of it, the next time their app looks. Pass `save
 gives you: that's what lets a stopped removal go on after a restart.
 
 **People who were removed or left** keep their work on the board, and nobody signs it again. Renewing the keys already
-changes every project, to add the earlier key; the same change says who had that key and wasn't sent the new one, and
-when (`karm/former`). What they signed up to then counts, nothing later does, and they aren't on the project any more.
-`readBoard` reads a board that way. Relays keep only the newest version of a card, so if their app saved one again
-later, the one that counts would be gone. `removeFromOrg` and `shutOutLeavers` in `board.ts` therefore first send
-copies of everything they signed, encrypted to the board and each under a key of its own. That takes no signatures,
-and nobody can replace or delete a copy. One card or comment of more than about 45 KB isn't copied. They still have
-the earlier keys, so they can write something with an earlier date, under their own name, or take back what they
-wrote. Karm versions before this don't show their work.
+changes every project, to add the earlier key; the same change says who had that key and wasn't sent the new one, when,
+and which keys came next (`karm/former`). What they signed up to then counts, nothing later does, and they aren't on
+the project any more. `readBoard` reads a board that way. They still have the earlier keys, so they can write something
+with an earlier date, under their own name. Karm versions before this don't show their work.
+
+Relays keep only the newest version of a card, so if their app saved one again later, the one that counts would be
+gone. `keepWork` in `board.ts` has an organization first send copies of everything they signed (kind 2308, ours),
+encrypted to the board and each under a key of its own. That takes no signatures, and nobody can replace or delete a
+copy. One card or comment of more than about 45 KB isn't copied.
+
+**Once they're let back in**, what they saved while they were out still doesn't count: they only had the earlier keys
+then. What they write from then on does. To change a card, use what `withoutLate` gives, or a late version could come
+along. Something they deleted while they were out is gone once they're back: a deletion doesn't say which keys they had.
 
 **Cards** are under keys made from the project's channel key. Concord hands older channel keys to people who join
 later, so they can read older cards too.

@@ -36,11 +36,30 @@ import {
 } from "nostr-tools";
 
 import type { Former } from "./org.js";
-import { WRAP } from "./stream.js";
 
-/** A project's board in an organization, with whose earlier work still counts. */
-export type OrgBoard = KanbanBoard & { former: Former[] };
-const formerOf = (board: KanbanBoard) => (board as Partial<OrgBoard>).former ?? [];
+/** A project's board in an organization. */
+export type OrgBoard = KanbanBoard & {
+  /** Whose earlier work still counts, though they're not on it any more. */
+  former: Former[];
+  /** Each time somebody was taken off it, also of those who came back. */
+  leftOut: Former[];
+  /** Of each of the team's keys, in the same order. */
+  epochs: number[];
+  /** Copies opened before, by their id. Goes with the organization, so also when Karm is locked. */
+  opened: Map<string, Event[]>;
+};
+const ofOrg = (board: KanbanBoard): Partial<OrgBoard> => board;
+const formerOf = (board: KanbanBoard) => ofOrg(board).former ?? [];
+
+/**
+ * Copies of cards and comments, as they were signed. A kind of ours: relays and
+ * the app's cache don't treat it as a message to somebody, and keep every one.
+ */
+export const COPY = 2308;
+export const copiesFilter = (board: KanbanBoard) => ({
+  kinds: [COPY],
+  "#b": [...pointersOf(board).keys()],
+});
 
 /** The library doesn't say who left, and keeps what it reads with to itself. */
 const ctxOf = (sdk: KanbanSDK) =>
@@ -51,32 +70,32 @@ const WORK: number[] = [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment];
 /** What fits in one encrypted text, and how much of it to use when there's more than one event. */
 const FITS = 65_535;
 const ENOUGH = 30_000;
+const pointerOn = (e: Event) => e.tags.find((t) => t[0] === "b")?.[1] ?? "";
 const pointersOf = (board: KanbanBoard) =>
   new Map(board.team!.keys.map((key) => [boardPointer(board, key), key]));
 
-/** Copies never change, and checking signatures takes long. By the id of what they came in. */
-const opened = new Map<string, Event[]>();
-async function open(copy: Event, key: string): Promise<Event[]> {
-  const known = opened.get(copy.id);
+/** Checking signatures takes long, and copies never change: their id covers the key they're under too. */
+async function open(copy: Event, key: string, opened?: Map<string, Event[]>): Promise<Event[]> {
+  const known = opened?.get(copy.id);
   if (known) return known;
-  let events: Event[] = [];
   try {
     const all = JSON.parse(await decryptWithViewKey(key, copy.content)) as Event[];
-    events = all.filter((e) => WORK.includes(e.kind) && verifyEvent(e));
+    const events = all.filter((e) => WORK.includes(e.kind) && verifyEvent(e));
+    opened?.set(copy.id, events);
+    return events;
   } catch {
-    /* anyone can send something to this address */
+    // Anyone can send something to this address.
+    return [];
   }
-  opened.set(copy.id, events);
-  return events;
 }
 
 /** Cards and comments somebody kept as they were signed. Anyone on the board can: the signatures say whose they are. */
 async function copiesOn(sdk: KanbanSDK, board: KanbanBoard): Promise<Event[]> {
   const { runtime, relays } = ctxOf(sdk);
   const keys = pointersOf(board);
-  const found = await queryAll(runtime, relays, { kinds: [WRAP], "#b": [...keys.keys()] });
+  const found = await queryAll(runtime, relays, copiesFilter(board));
   const all = await Promise.all(
-    found.map((e) => open(e, keys.get(e.tags.find((t) => t[0] === "b")?.[1] ?? "") ?? "")),
+    found.map((e) => open(e, keys.get(pointerOn(e)) ?? "", ofOrg(board).opened)),
   );
   return all.flat();
 }
@@ -112,7 +131,7 @@ export async function copiesOf(
   const key = board.team!.keys.at(-1)!;
   return texts.map((text) => async () => {
     const copy = {
-      kind: WRAP,
+      kind: COPY,
       created_at: Math.floor(Date.now() / 1000),
       tags: [["b", boardPointer(board, key)]],
       content: await encryptWithViewKey(key, `[${text}]`),
@@ -121,10 +140,27 @@ export async function copiesOf(
   });
 }
 
-/** Reads as if nothing was written by former members after they were removed. */
-function upTo(sdk: KanbanSDK, former: Former[], copies: Event[]): KanbanSDK {
-  const until = new Map(former.map((f) => [f.pubkey, f.until ?? Infinity]));
-  const kept = copies.filter((e) => until.has(e.pubkey));
+/**
+ * For reading and changing a board as if nobody wrote anything while they were
+ * off it, also once they're back. They only had earlier keys then, so that's how
+ * it's told from what they write now.
+ */
+export async function withoutLate(sdk: KanbanSDK, board: KanbanBoard): Promise<KanbanSDK> {
+  const { leftOut = [], epochs = [] } = ofOrg(board);
+  if (!leftOut.length) return sdk;
+  const times = new Map<string, Former[]>();
+  for (const f of leftOut) times.set(f.pubkey, [...(times.get(f.pubkey) ?? []), f]);
+  const epochOf = new Map([...pointersOf(board).keys()].map((p, i) => [p, epochs[i]]));
+  const away = new Set(formerOf(board).map((f) => f.pubkey));
+  const counts = (e: Event) =>
+    !times.get(e.pubkey)?.some((f) => {
+      if (f.until === undefined || e.created_at <= f.until) return false;
+      // A deletion isn't under a key, and a list from before this doesn't say which were new.
+      const under = epochOf.get(pointerOn(e));
+      if (under === undefined || f.epoch === undefined) return away.has(e.pubkey);
+      return under < f.epoch;
+    });
+  const kept = (await copiesOn(sdk, board)).filter((e) => times.has(e.pubkey));
   const { runtime } = ctxOf(sdk);
   // The library reads page by page and stops at a short one, so it's given everything at once:
   // pages would get shorter here.
@@ -137,9 +173,7 @@ function upTo(sdk: KanbanSDK, former: Former[], copies: Event[]): KanbanSDK {
     const found = new Map(
       [...kept.filter((e) => matchFilter(filter, e)), ...(await all)].map((e) => [e.id, e]),
     );
-    return [...found.values()].filter(
-      (e) => e.created_at <= Math.min(to ?? Infinity, until.get(e.pubkey) ?? Infinity),
-    );
+    return [...found.values()].filter((e) => e.created_at <= (to ?? Infinity) && counts(e));
   };
   const ctx = {
     ...ctxOf(sdk),
@@ -158,8 +192,7 @@ export async function readBoard(
   board: KanbanBoard,
 ): Promise<{ all: KanbanBoard; cards: KanbanCard[]; comments: KanbanComment[] }> {
   const all = await withLeavers(sdk, board);
-  const former = formerOf(board);
-  const reader = former.length ? upTo(sdk, former, await copiesOn(sdk, board)) : sdk;
+  const reader = await withoutLate(sdk, board);
   const [cards, comments] = await Promise.all([reader.fetchCards(all), reader.fetchComments(all)]);
   return { all, cards, comments };
 }

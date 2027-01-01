@@ -1,6 +1,6 @@
 /** Organizations end to end, over a real relay connection. */
-import { banlistAt, Org, RemovedError, VSK } from "@formstr/concord";
-import { boardOf, readBoard, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
+import { banlistAt, Org, RemovedError, VSK, type Relays } from "@formstr/concord";
+import { boardOf, keepWork, readBoard, withoutLate } from "@formstr/concord/board";
 import { describe, expect, it, vi } from "vitest";
 
 import { acme, add, another, joinLatest, relay, somebody, titles } from "./orgWorld.js";
@@ -215,10 +215,10 @@ describe("an organization", () => {
       await who.sdk.createComment(board, mine.id, { content: mine.title });
     }
     const signed = vi.spyOn(o.asha.signer, "signEvent");
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     await o.caraOrg.sync();
     await o.caraOrg.leave();
-    await shutOutLeavers(o.ashaOrg, o.asha.sdk);
+    await o.ashaOrg.shutOutLeavers();
     expect([...new Set(signed.mock.calls.map(([e]) => e.kind))].sort()).toEqual([20013, 20014]);
 
     await new Promise((r) => setTimeout(r, 1100));
@@ -250,6 +250,69 @@ describe("an organization", () => {
       expect(cards.map((c) => [c.title, c.authorPubkey]).sort()).toEqual(all);
       expect(comments.map((c) => [c.content, c.authorPubkey]).sort()).toEqual(all);
     }
+  }, 30_000);
+
+  it("doesn't count what somebody saved while they were out once they're back, each time", async () => {
+    const o = await acme();
+    await add(o.benOrg, o.ben, "By Ben");
+    const board = (org: Org) => boardOf(org, org.projects()[0]);
+    const pause = () => new Promise((r) => setTimeout(r, 1100));
+    const read = async () => {
+      await o.caraOrg.sync();
+      const { cards } = await readBoard(o.cara.sdk, board(o.caraOrg));
+      return cards.map((c) => [c.title, c.description, c.authorPubkey]);
+    };
+    let benOrg = o.benOrg;
+    for (const round of ["1", "2"]) {
+      const old = board(benOrg);
+      const [mine] = await o.ben.sdk.fetchCards(old);
+      await o.ashaOrg.remove([o.ben.pubkey]);
+      await pause();
+      await o.ben.sdk.updateCard(old, mine, { title: "Too late" });
+      const before = round === "1" ? ["By Ben", ""] : ["By Ben 1", "By Cara 1"];
+      expect(await read()).toEqual([[...before, o.ben.pubkey]]);
+      await o.ashaOrg.letBackIn([o.ben.pubkey]);
+      await o.ashaOrg.invite(o.ben.pubkey);
+      benOrg = await joinLatest(o.ben);
+      expect(await read()).toEqual([[...before, o.ben.pubkey]]);
+
+      // Nor does it come back with what others, or they, change now.
+      const change = async (who: typeof o.ben, org: Org, to: object) => {
+        await org.sync();
+        const [card] = (await readBoard(who.sdk, board(org))).cards;
+        await (await withoutLate(who.sdk, board(org))).updateCard(board(org), card, to);
+      };
+      await change(o.cara, o.caraOrg, { description: `By Cara ${round}` });
+      expect(await read()).toEqual([[before[0], `By Cara ${round}`, o.ben.pubkey]]);
+      await change(o.ben, benOrg, { title: `By Ben ${round}` });
+      expect(await read()).toEqual([[`By Ben ${round}`, `By Cara ${round}`, o.ben.pubkey]]);
+      await pause();
+    }
+  }, 60_000);
+
+  it("keeps their work also when going on with a removal an older Karm began", async () => {
+    const o = await acme();
+    await add(o.benOrg, o.ben, "By Ben");
+    const old = boardOf(o.benOrg, o.benOrg.projects()[0]);
+    let kept = o.ashaOrg.membership();
+    const keep = (m: typeof kept) => void (kept = structuredClone(m));
+    let left = 1;
+    const flaky: Relays = {
+      query: o.asha.net.query,
+      publish: async (e) => {
+        if (left-- <= 0) throw new Error("closed");
+        await o.asha.net.publish(e);
+      },
+    };
+    const before = await Org.open(kept, o.asha.signer, flaky, keep);
+    await expect(before.remove([o.ben.pubkey])).rejects.toThrow("closed");
+    const org = await Org.open(kept, o.asha.signer, o.asha.net, keep);
+    keepWork(org, o.asha.sdk);
+    await org.sync();
+    await new Promise((r) => setTimeout(r, 1100));
+    const [mine] = await o.ben.sdk.fetchCards(old);
+    await o.ben.sdk.updateCard(old, mine, { title: "Too late" });
+    expect(await titles(org, o.asha)).toEqual(["By Ben"]);
   }, 30_000);
 
   it("keeps the cards of somebody who leaves, and shuts out their computers", async () => {

@@ -114,6 +114,8 @@ export interface Member {
 export interface Former extends Member {
   /** In seconds. Not there while the keys they have are still the newest. */
   until?: number;
+  /** Of the first keys they weren't sent: what's written later under older ones doesn't count. */
+  epoch?: number;
 }
 
 const COMPUTER = "karm-computer:";
@@ -161,6 +163,8 @@ export class Org {
   private onControl = new Set<string>();
   private finishing = false;
   removed = false;
+  /** Called before the keys are renewed without these people, also when going on with it. */
+  beforeLeavingOut: (people: string[]) => Promise<void> = async () => {};
 
   private constructor(
     private keys: Membership,
@@ -311,16 +315,20 @@ export class Org {
   left = (): Member[] => [...this.gone.values()];
   /** Whose work in a project still counts, though they're no longer in the organization. */
   former(project: string): Former[] {
-    const all = new Map(formerOn(this.channel(project)).map((f) => [f.pubkey, f]));
-    for (const f of this.justLeftOut()) all.set(f.pubkey, f);
+    const all = new Map(this.leftOut(project).map((f) => [f.pubkey, f]));
     for (const m of [...this.gone.values(), ...this.out.values()]) all.set(m.pubkey, m);
     return [...all.values()].filter((f) => !this.guests.has(f.pubkey));
   }
+  /** Each time somebody was left out of a project, oldest first. Also those who came back since. */
+  leftOut = (project: string): Former[] => [
+    ...formerOn(this.channel(project)),
+    ...this.justLeftOut(),
+  ];
   /** Who had the keys before these, and wasn't sent these. */
   private justLeftOut(): Former[] {
-    const { given } = this.keys;
+    const { given, epoch } = this.keys;
     const until = Math.floor((given?.at ?? 0) / 1000);
-    return (given?.former ?? []).map((m) => ({ ...m, until }));
+    return (given?.former ?? []).map((m) => ({ ...m, until, epoch }));
   }
   can = (what: bigint, who = this.me): boolean => this.roster.can(who, what);
   projects = (): Channel[] => this.roster.channels().filter((c) => c.custom?.["karm/project"]);
@@ -615,6 +623,7 @@ export class Org {
   /** Until they're all on the list and none of them was sent the keys everyone uses, whoever else was at it too. */
   private async finishRemoving(): Promise<void> {
     this.finishing = true;
+    let told = false;
     try {
       for (let round = 0; round < 8; round++) {
         await this.catchUp();
@@ -631,6 +640,8 @@ export class Org {
           !given?.members.some((m) => out.has(m.pubkey))
         )
           return await this.finishRenewal();
+        if (!told) await this.beforeLeavingOut([...new Set([...out, ...this.gone.keys()])]);
+        told = true;
         if (missing.length) {
           await this.edit(VSK.BANLIST, banlistAt(this.cid), [...banned, ...missing]);
           await this.catchUp();
@@ -1006,17 +1017,15 @@ export class Org {
         continue;
       const old = JSON.parse(this.roster.heads.get(c.id)!.content) as Record<string, unknown>;
       const custom = old.custom as Record<string, unknown> | undefined;
-      const former = new Map(formerOn(c).map((f) => [f.pubkey, f]));
-      for (const f of leftOut) {
-        former.delete(f.pubkey);
-        former.set(f.pubkey, f);
-      }
-      const rows = [...former.values()]
+      // Somebody can be taken out more than once. Readers that only know of one take the last.
+      const rows = [...formerOn(c), ...leftOut.filter((f) => !there.has(`${f.pubkey} ${f.until}`))]
         .slice(-MOST)
         .map((f) => [
           f.pubkey,
           f.until,
-          ...(f.computerOf ? [f.computerOf, f.computerName ?? ""] : []),
+          f.computerOf ?? "",
+          f.computerName ?? "",
+          ...(f.epoch === undefined ? [] : [f.epoch]),
         ]);
       await this.edit(VSK.CHANNEL, c.id, {
         ...old,
@@ -1185,13 +1194,14 @@ const formerOn = (c: Channel): Former[] => {
   const rows = c.custom?.[FORMER];
   return (Array.isArray(rows) ? rows : []).flatMap((row: unknown) => {
     if (!Array.isArray(row)) return [];
-    const [pubkey, until, computerOf, computerName] = row as unknown[];
+    const [pubkey, until, computerOf, computerName, epoch] = row as unknown[];
     if (typeof pubkey !== "string" || !Number.isSafeInteger(until)) return [];
     return [
       {
         pubkey,
         until: until as number,
-        ...(typeof computerOf === "string"
+        ...(Number.isSafeInteger(epoch) ? { epoch: epoch as number } : {}),
+        ...(typeof computerOf === "string" && computerOf
           ? { computerOf, computerName: String(computerName ?? "") }
           : {}),
       },

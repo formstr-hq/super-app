@@ -3,7 +3,7 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { keepLeaversWork, withLeavers } from "@formstr/concord/board";
+import { copiesFilter, keepLeaversWork, withLeavers } from "@formstr/concord/board";
 import {
   mainRelays,
   SHARED_BOARD_RELAYS,
@@ -367,6 +367,8 @@ export async function compareBoard(
     { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
     { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
     { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+    // The work of people who were taken off it. Only organizations have these.
+    copiesFilter(board),
   ]);
 }
 

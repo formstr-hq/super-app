@@ -21,14 +21,7 @@ import {
   type Membership,
   type Relays,
 } from "@formstr/concord";
-import {
-  boardOf,
-  copyBoard,
-  movedFrom,
-  movedMark,
-  removeFromOrg,
-  shutOutLeavers,
-} from "@formstr/concord/board";
+import { boardOf, copyBoard, keepWork, movedFrom, movedMark } from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -205,6 +198,7 @@ async function open(account: string, keys: Membership): Promise<Org> {
     keeper(account, () => id),
   );
   id = org.id;
+  keepWork(org, teamSdk);
   return org;
 }
 
@@ -355,8 +349,8 @@ function tidy(org: Org): void {
         if (get().account !== account) return;
         await org.sync();
         const computers = computersIn(org);
-        if (computers.length) await removeFromOrg(org, teamSdk, computers);
-        else await shutOutLeavers(org, teamSdk);
+        if (computers.length) await org.remove(computers);
+        else await org.shutOutLeavers();
       })
         .catch((e: unknown) => askLater(org, e))
         .finally(() => tidying.delete(org.id)),
@@ -515,6 +509,7 @@ async function enter(account: string, invitation: Invitation): Promise<Org> {
     relays,
     keeper(account, () => id),
   );
+  keepWork(org, teamSdk);
   try {
     await list.save(org.membership(), true);
   } catch (e) {
@@ -629,8 +624,7 @@ export function makeAdmin(
   });
 }
 
-export const removeMember = (org: Org, person: string) =>
-  change(org, () => removeFromOrg(org, teamSdk, [person]));
+export const removeMember = (org: Org, person: string) => change(org, () => org.remove([person]));
 
 export const inviteTo = (org: Org, person: string) =>
   change(org, async () => {
