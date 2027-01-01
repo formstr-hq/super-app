@@ -1,5 +1,10 @@
 /**
- * People who leave a shared board by themselves (one in no organization). Only
+ * Reading the work of people who are no longer on a board.
+ *
+ * In an organization, everyone keeps a list of who was in it and until when
+ * (`Org.former`). What they signed up to then counts, and nothing later.
+ *
+ * People who leave a shared board by themselves (one in no organization): only
  * what people on it signed counts, and nobody who leaves can hand theirs over.
  * So it goes on counting until an owner's or admin's app has signed it again,
  * which it does before it changes the keys.
@@ -13,12 +18,50 @@ import {
   viewKeyFromNsec,
   type KanbanBoard,
   type KanbanSDK,
+  type KanbanCard,
+  type KanbanComment,
   type NostrRuntime,
 } from "@formstr/kanban-sdk";
 
+import type { Former } from "./org.js";
+
+/** A project's board in an organization, with whose earlier work still counts. */
+export type OrgBoard = KanbanBoard & { former: Former[] };
+const formerOf = (board: KanbanBoard) => (board as Partial<OrgBoard>).former ?? [];
+
 /** The library doesn't say who left, and keeps what it reads with to itself. */
-const runtimeOf = (sdk: KanbanSDK) =>
-  (sdk as unknown as { ctx: { runtime: NostrRuntime } }).ctx.runtime;
+const ctxOf = (sdk: KanbanSDK) => (sdk as unknown as { ctx: { runtime: NostrRuntime } }).ctx;
+const runtimeOf = (sdk: KanbanSDK) => ctxOf(sdk).runtime;
+
+/** Reads as if nothing was written by former members after they were removed. */
+function upTo(sdk: KanbanSDK, former: Former[]): KanbanSDK {
+  const until = new Map(former.map((f) => [f.pubkey, f.until ?? Infinity]));
+  const { runtime } = ctxOf(sdk);
+  const querySync: NostrRuntime["querySync"] = async (...args) =>
+    (await runtime.querySync(...args)).filter(
+      (e) => e.created_at <= (until.get(e.pubkey) ?? Infinity),
+    );
+  const ctx = {
+    ...ctxOf(sdk),
+    runtime: {
+      querySync,
+      subscribe: runtime.subscribe.bind(runtime),
+      publish: runtime.publish.bind(runtime),
+    },
+  };
+  return Object.create(sdk, { ctx: { value: ctx } }) as KanbanSDK;
+}
+
+/** Everything on a board, also from people who are no longer on it. `all` has them on it, to say who's who. */
+export async function readBoard(
+  sdk: KanbanSDK,
+  board: KanbanBoard,
+): Promise<{ all: KanbanBoard; cards: KanbanCard[]; comments: KanbanComment[] }> {
+  const all = await withLeavers(sdk, board);
+  const reader = upTo(sdk, formerOf(board));
+  const [cards, comments] = await Promise.all([reader.fetchCards(all), reader.fetchComments(all)]);
+  return { all, cards, comments };
+}
 
 /**
  * The board with those who left still on it, for reading cards and comments.
@@ -26,6 +69,18 @@ const runtimeOf = (sdk: KanbanSDK) =>
  */
 export async function withLeavers(sdk: KanbanSDK, board: KanbanBoard): Promise<KanbanBoard> {
   const { team } = board;
+  const former = formerOf(board);
+  if (team && former.length) {
+    const people = former.filter((f) => !f.computerOf).map((f) => f.pubkey);
+    const computers = former.flatMap((f) =>
+      f.computerOf ? [{ pubkey: f.pubkey, person: f.computerOf, name: f.computerName ?? "" }] : [],
+    );
+    return {
+      ...board,
+      participants: [...board.participants, ...people],
+      team: { ...team, computers: [...team.computers, ...computers] },
+    };
+  }
   // The keys are changed once their work is kept.
   if (!team?.needsKey) return board;
   const coordinate = `32301:${board.pubkey}:${board.id}`;

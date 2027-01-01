@@ -370,6 +370,11 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   themselves is signed in the app, so whatever the computer asks for is an agent's. `_karm/org/sync` is the computer
   asking a connected app to do this now; an organization's card only starts when that works. Admins' apps take out
   computers that were members before. Ordinary shared projects still give each computer a key of its own.
+- **Fewer signer requests** (1 Jan 2027, branch `fix/karm-org-signer-requests`). What the signer decrypted is remembered in
+  memory for as long as that signer is in use (`once` in `app/src/karm/sharing.ts`). Removing somebody from an
+  organization no longer signs their cards and comments again: projects list who was in them and until when
+  (`concord/README.md`). What the signer refuses isn't asked again by itself for an hour. Shared projects outside an
+  organization, and moving one into an organization, still sign other people's work again.
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these

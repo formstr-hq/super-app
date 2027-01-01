@@ -71,9 +71,24 @@ export interface Membership {
   relays: string[];
   name: string;
   /** The keys before these, to settle which won when two people renewed them at once. */
-  prior?: { root: string; epoch: number; controlPk: string; members: Member[] };
+  prior?: {
+    root: string;
+    epoch: number;
+    controlPk: string;
+    members: Member[];
+    /** Removed or left by then, and not yet without the keys. */
+    gone?: Member[];
+  };
   /** Who renewed the keys, when, and which members were sent them: who's in it, whatever else got lost. */
-  given?: { by: string; at: number; members: Member[] };
+  given?: {
+    by: string;
+    at: number;
+    members: Member[];
+    /** Had the keys before, and wasn't sent these. */
+    former?: Member[];
+    /** Out already, but sent these by somebody who didn't know yet. */
+    gone?: Member[];
+  };
   /** We renewed them, and what comes after that isn't all sent yet. */
   unfinished?: boolean;
   /** People we're taking out. Done for good once everyone uses the keys we made for it. */
@@ -95,6 +110,11 @@ export interface Member {
   computerOf?: string;
   computerName?: string;
 }
+/** Was in it. What they signed up to then still counts, and nothing later. */
+export interface Former extends Member {
+  /** In seconds. Not there while the keys they have are still the newest. */
+  until?: number;
+}
 
 const COMPUTER = "karm-computer:";
 const BLOBS_PER_EVENT = 60;
@@ -103,6 +123,10 @@ const MEMBERS_PER_EVENT = 100;
 /** In the guestbook, a person's word that a computer is theirs. Ours: other Concord apps skip it. */
 const MY_COMPUTER = 78;
 const COMPUTERS_TAG = "karm-computers";
+/** On each project, next to the earlier keys: who was in it under those, and until when. */
+const FORMER = "karm/former";
+/** As many as there are earlier keys: it all has to fit in one event. */
+const MOST = 128;
 const zeroHex = bytesToHex(ZERO);
 const utf8 = (text: string, max: number) => {
   if (!text || new TextEncoder().encode(text).length > max)
@@ -130,6 +154,8 @@ export class Org {
   private known?: Roster;
   private guests = new Map<string, Member>();
   private gone = new Map<string, Member>();
+  /** Removed, and the keys aren't renewed yet. */
+  private out = new Map<string, Member>();
   /** False for a newcomer while whoever renewed the keys hasn't sent the list of members yet. */
   private everyoneKnown = true;
   private onControl = new Set<string>();
@@ -283,13 +309,32 @@ export class Org {
   members = (): Member[] => [...this.guests.values()];
   /** Left by themselves, and can read until the keys are renewed. */
   left = (): Member[] => [...this.gone.values()];
+  /** Whose work in a project still counts, though they're no longer in the organization. */
+  former(project: string): Former[] {
+    const all = new Map(formerOn(this.channel(project)).map((f) => [f.pubkey, f]));
+    for (const f of this.justLeftOut()) all.set(f.pubkey, f);
+    for (const m of [...this.gone.values(), ...this.out.values()]) all.set(m.pubkey, m);
+    return [...all.values()].filter((f) => !this.guests.has(f.pubkey));
+  }
+  /** Who had the keys before these, and wasn't sent these. */
+  private justLeftOut(): Former[] {
+    const { given } = this.keys;
+    const until = Math.floor((given?.at ?? 0) / 1000);
+    return (given?.former ?? []).map((m) => ({ ...m, until }));
+  }
   can = (what: bigint, who = this.me): boolean => this.roster.can(who, what);
   projects = (): Channel[] => this.roster.channels().filter((c) => c.custom?.["karm/project"]);
 
-  /** Bring this member up to date, and go on with what was interrupted. */
-  async sync(): Promise<void> {
+  /** A removal or new keys that stopped halfway. Going on with it takes signatures. */
+  get interrupted(): boolean {
+    const { removing, root, unfinished } = this.keys;
+    return !!unfinished || (!!removing && removing.root !== root);
+  }
+
+  /** Bring this member up to date, and go on with what was interrupted unless told not to. */
+  async sync(goOn = true): Promise<void> {
     await this.catchUp();
-    if (this.finishing) return;
+    if (this.finishing || (!goOn && this.interrupted)) return;
     const { removing } = this.keys;
     // Stopped halfway, or somebody else's keys won and those people were sent them.
     if (removing && removing.root !== this.keys.root) await this.finishRemoving();
@@ -729,6 +774,10 @@ export class Org {
       note(m.pubkey, { at: given!.at, own: false, id: "", here: true });
       known(m);
     }
+    for (const m of given?.gone ?? []) {
+      note(m.pubkey, { at: given!.at, own: false, id: "", here: false });
+      known(m);
+    }
     const lists = rumors.filter((r) => r.kind === 3312 && this.roster.can(r.pubkey, CAN.BAN));
     const by =
       given?.by ??
@@ -774,10 +823,14 @@ export class Org {
       !banned.has(who) && (always.has(who) || !!latest.get(who)?.here);
     this.guests = new Map();
     this.gone = new Map();
+    this.out = new Map();
     for (const pubkey of new Set([...always, ...latest.keys()])) {
-      if (banned.has(pubkey)) continue;
       const member = computers.get(pubkey) ?? { pubkey };
       if (claims.has(pubkey) && !member.computerOf) continue;
+      if (banned.has(pubkey)) {
+        this.out.set(pubkey, member);
+        continue;
+      }
       if (present(pubkey) && (!member.computerOf || present(member.computerOf)))
         this.guests.set(pubkey, member);
       // Somebody removed takes their computers along; somebody who left leaves work behind.
@@ -946,9 +999,30 @@ export class Org {
   private async keepOldKeys(): Promise<void> {
     for (const c of this.roster.channels()) {
       const history = this.historyOf(c);
-      if (history === c.history) continue;
+      const leftOut = c.custom?.["karm/project"] ? this.justLeftOut() : [];
+      const there = new Set(formerOn(c).map((f) => `${f.pubkey} ${f.until}`));
+      // Of two people who renewed the keys at once, each only wrote down who they removed.
+      if (history === c.history && leftOut.every((f) => there.has(`${f.pubkey} ${f.until}`)))
+        continue;
       const old = JSON.parse(this.roster.heads.get(c.id)!.content) as Record<string, unknown>;
-      await this.edit(VSK.CHANNEL, c.id, { ...old, history: history.slice(-128) });
+      const custom = old.custom as Record<string, unknown> | undefined;
+      const former = new Map(formerOn(c).map((f) => [f.pubkey, f]));
+      for (const f of leftOut) {
+        former.delete(f.pubkey);
+        former.set(f.pubkey, f);
+      }
+      const rows = [...former.values()]
+        .slice(-MOST)
+        .map((f) => [
+          f.pubkey,
+          f.until,
+          ...(f.computerOf ? [f.computerOf, f.computerName ?? ""] : []),
+        ]);
+      await this.edit(VSK.CHANNEL, c.id, {
+        ...old,
+        history: history.slice(-MOST),
+        ...(rows.length ? { custom: { ...custom, [FORMER]: rows } } : {}),
+      });
     }
   }
 
@@ -1022,7 +1096,13 @@ export class Org {
       controlPk: to.controlPk,
       controlRoot: to.controlRoot,
       prior,
-      given: { by: to.by, at: to.at, members: prior.members.filter((m) => to.sentTo(m.pubkey)) },
+      given: {
+        by: to.by,
+        at: to.at,
+        members: prior.members.filter((m) => to.sentTo(m.pubkey)),
+        former: [...prior.members, ...(prior.gone ?? [])].filter((m) => !to.sentTo(m.pubkey)),
+        gone: prior.gone?.filter((m) => to.sentTo(m.pubkey)),
+      },
       unfinished: to.by === this.me || undefined,
       // The keys we made for it are what these came after, so it's settled.
       removing: removing?.root === before && before === prior.root ? undefined : removing,
@@ -1034,7 +1114,8 @@ export class Org {
     const { root, epoch, controlPk } = this.keys;
     const { found, leftOut } = await this.renewals(this.keys, this.roster);
     if (found.length) {
-      await this.adopt(found[0], { root, epoch, controlPk, members: this.members() });
+      const gone = [...this.gone.values(), ...this.out.values()];
+      await this.adopt(found[0], { root, epoch, controlPk, members: this.members(), gone });
       return true;
     }
     if (leftOut) {
@@ -1099,6 +1180,23 @@ const listOf = (text: string): unknown[] => {
   } catch {
     return [];
   }
+};
+const formerOn = (c: Channel): Former[] => {
+  const rows = c.custom?.[FORMER];
+  return (Array.isArray(rows) ? rows : []).flatMap((row: unknown) => {
+    if (!Array.isArray(row)) return [];
+    const [pubkey, until, computerOf, computerName] = row as unknown[];
+    if (typeof pubkey !== "string" || !Number.isSafeInteger(until)) return [];
+    return [
+      {
+        pubkey,
+        until: until as number,
+        ...(typeof computerOf === "string"
+          ? { computerOf, computerName: String(computerName ?? "") }
+          : {}),
+      },
+    ];
+  });
 };
 const blobsOf = (r: Rumor) => listOf(r.content) as Blob[];
 

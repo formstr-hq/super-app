@@ -25,6 +25,12 @@ list of members never removes anyone. When two admins do it at once, everyone mo
 does their removal again on top of it, the next time their app looks. Pass `save` to `Org.open` and keep what it
 gives you: that's what lets a stopped removal go on after a restart.
 
+**People who were removed or left** keep their work on the board, and nobody signs it again. Renewing the keys already
+changes every project, to add the earlier key; the same change says who had that key and wasn't sent the new one, and
+when (`karm/former`). What they signed up to then counts, nothing later does, and they aren't on the project any more.
+`readBoard` reads a board that way. They still have the earlier keys, so they can write something with an earlier date,
+under their own name, or take back what they wrote. Karm versions before this don't show their work.
+
 **Cards** are under keys made from the project's channel key. Concord hands older channel keys to people who join
 later, so they can read older cards too.
 
@@ -42,7 +48,9 @@ Missing without a refusal:
 - the account's list is kept on Karm's relays only, not the account's own, so other Concord apps may not find it
 - somebody removed who was on the losing side sees nothing new, but isn't told
 - after somebody leaves, an admin's app has to call `shutOutLeavers`; until then they can read. The app
-  does it a few seconds after an admin has it open
+  does it a few seconds after an admin has it open, and waits an hour before trying again if the signer
+  refuses
+- a project only remembers the last 128 people who were in it, and as many earlier keys
 - a computer stays a member after its last project here is taken off it, until its person leaves or is removed
 - invite links, dissolving
 - deleted roles and channels aren't treated as final forever, only by their newest edition

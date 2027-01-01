@@ -21,14 +21,7 @@ import {
   type Membership,
   type Relays,
 } from "@formstr/concord";
-import {
-  boardOf,
-  copyBoard,
-  movedFrom,
-  movedMark,
-  removeFromOrg,
-  shutOutLeavers,
-} from "@formstr/concord/board";
+import { boardOf, copyBoard, movedFrom, movedMark } from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -67,6 +60,8 @@ export const PERSONAL = "personal";
 const CHOSEN = "karm:organization";
 const SOON_MS = 500;
 const POLL_MS = 60_000;
+/** Before asking the signer again, by ourselves, for what it refused or couldn't do. */
+const ASK_AGAIN_MS = 3_600_000;
 
 const relays: Relays = {
   query: (filter) => teamRelays.querySync(SHARED_BOARD_RELAYS, filter),
@@ -238,8 +233,14 @@ export function change<T>(org: Org, work: () => Promise<T>): Promise<T> {
   });
 }
 
+/** Organizations where something that takes signatures stopped, and when to go on by ourselves. */
+const askAgainAt = new Map<string, number>();
+const mayAsk = (org: Org) => Date.now() >= (askAgainAt.get(org.id) ?? 0);
+const askLater = (org: Org) => void askAgainAt.set(org.id, Date.now() + ASK_AGAIN_MS);
+
 export const syncOrg = (org: Org): Promise<void> =>
-  change(org, () => org.sync()).catch((e: unknown) => {
+  change(org, () => org.sync(mayAsk(org))).catch((e: unknown) => {
+    if (org.interrupted && mayAsk(org)) askLater(org);
     if (get().orgs.includes(org)) set((s) => ({ behind: { ...s.behind, [org.id]: message(e) } }));
     throw e;
   });
@@ -305,14 +306,15 @@ const computersIn = (org: Org) =>
     .map((m) => m.pubkey);
 
 /**
- * Somebody left, or there are still computers in it: an admin's app keeps their
- * work and changes the keys. Not all of them at once.
+ * Somebody left, or there are still computers in it: an admin's app changes the
+ * keys. Not all of them at once. Somebody who says no in their signer isn't
+ * asked again every minute.
  */
 const tidying = new Set<string>();
 function tidy(org: Org): void {
   const { account } = get();
   if (!org.left().length && !computersIn(org).length) return;
-  if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id)) return;
+  if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id) || !mayAsk(org)) return;
   tidying.add(org.id);
   setTimeout(
     () =>
@@ -320,10 +322,10 @@ function tidy(org: Org): void {
         if (get().account !== account) return;
         await org.sync();
         const computers = computersIn(org);
-        if (computers.length) await removeFromOrg(org, teamSdk, computers);
-        else await shutOutLeavers(org, teamSdk);
+        if (computers.length) await org.remove(computers);
+        else await org.shutOutLeavers();
       })
-        .catch(() => {})
+        .catch(() => askLater(org))
         .finally(() => tidying.delete(org.id)),
     2000 + Math.random() * 10_000,
   );
@@ -397,10 +399,26 @@ export async function loadOrgs(account: string): Promise<void> {
   }
 }
 
+/** Anyone can send something that looks like one. What can't be opened isn't tried every minute. */
+const unreadable = new Map<string, number>();
+const invitationSigner = {
+  ...signer,
+  async nip44Decrypt(pubkey: string, text: string): Promise<string> {
+    const at = `${get().account} ${text}`;
+    if (Date.now() < (unreadable.get(at) ?? 0)) throw new Error("Couldn't be opened before.");
+    try {
+      return await signer.nip44Decrypt(pubkey, text);
+    } catch (e) {
+      unreadable.set(at, Date.now() + ASK_AGAIN_MS);
+      throw e;
+    }
+  },
+};
+
 async function findInvitations(): Promise<void> {
   const { account } = get();
   if (!account) return;
-  const all = await Org.invitations(signer, relays);
+  const all = await Org.invitations(invitationSigner, relays);
   const theirs = await Promise.all(
     all.map(async (i) => !isUsed(i) && (await isKarms(i.bundle)) === true),
   );
@@ -578,8 +596,7 @@ export function makeAdmin(
   });
 }
 
-export const removeMember = (org: Org, person: string) =>
-  change(org, () => removeFromOrg(org, teamSdk, [person]));
+export const removeMember = (org: Org, person: string) => change(org, () => org.remove([person]));
 
 export const inviteTo = (org: Org, person: string) =>
   change(org, async () => {

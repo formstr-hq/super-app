@@ -13,21 +13,20 @@ import {
 import { nip19 } from "nostr-tools";
 
 import { bytesToHex, groupFromSecret, sha256, utf8ToBytes } from "./derive.js";
-import { withLeavers } from "./leavers.js";
+import { readBoard, withLeavers, type OrgBoard } from "./leavers.js";
 import type { Org } from "./org.js";
 import { CAN, type Channel } from "./roster.js";
 
-export { withLeavers };
+export { readBoard, withLeavers };
 
 const CARDS = "karm/cards";
 
-export function boardOf(org: Org, project: Channel): KanbanBoard {
+export function boardOf(org: Org, project: Channel): OrgBoard {
   const keys = org
     .secretsFor(project.id, CARDS)
     .map((s) => nip19.nsecEncode(groupFromSecret(s).sk));
   const owner = org.membership().owner;
-  // Somebody who left still counts until their work is kept (`shutOutLeavers`).
-  const members = [...org.members(), ...org.left()];
+  const members = org.members();
   const people = members.filter((m) => !m.computerOf).map((m) => m.pubkey);
   // Who may keep somebody's comments under that person's name.
   const admins = people.filter((p) => p !== owner && org.can(CAN.BAN, p));
@@ -45,6 +44,7 @@ export function boardOf(org: Org, project: Channel): KanbanBoard {
     admins,
     participants: people.filter((p) => p !== owner && !admins.includes(p)),
     legacyViewers: [],
+    former: org.former(project.id),
     baked: 0,
     noZap: true,
     createdAt: 0,
@@ -121,13 +121,9 @@ export async function copyBoard(
 ): Promise<void> {
   const boardCoordinate = `32301:${to.pubkey}:${to.id}`;
   for (let round = 0; ; round++) {
-    const all = await withLeavers(sdk, from);
-    const [cards, comments, cardsThere, commentsThere] = await Promise.all([
-      sdk.fetchCards(all),
-      sdk.fetchComments(all),
-      sdk.fetchCards(to),
-      sdk.fetchComments(to),
-    ]);
+    const [{ cards, comments }, { cards: cardsThere, comments: commentsThere }] = await Promise.all(
+      [readBoard(sdk, from), readBoard(sdk, to)],
+    );
     const copied = new Map(cardsThere.map((c) => [c.id, c.createdAt]));
     const has = new Set(commentsThere.map((c) => `${c.id} ${c.authorPubkey} ${c.content}`));
     const kept = cards.filter((c) => !c.binned || copied.has(c.id));
@@ -162,36 +158,6 @@ function underTheirName(c: KanbanComment, me: string): KanbanComment {
     ["written", String(c.createdAt)],
   ];
   return { ...c, authorPubkey: me, rawTags: [...rest, ...theirs] };
-}
-
-/**
- * Remove people, and keep the work they did. Only what members signed counts,
- * so whoever removes them signs theirs again. Before the removal, not after:
- * if it stops halfway, nothing is lost and it can be done again.
- */
-export async function removeFromOrg(org: Org, sdk: KanbanSDK, people: string[]): Promise<void> {
-  await org.sync();
-  await keepWorkOf(org, sdk, [...org.withComputers(people), ...org.left().map((m) => m.pubkey)]);
-  await org.remove(people);
-}
-
-/** For an admin's app to call now and then: after somebody left, keep their work and renew the keys. */
-export async function shutOutLeavers(org: Org, sdk: KanbanSDK): Promise<void> {
-  await org.sync();
-  if (!org.left().length || !org.can(CAN.BAN | CAN.MANAGE_CHANNELS)) return;
-  await keepWorkOf(
-    org,
-    sdk,
-    org.left().map((m) => m.pubkey),
-  );
-  await org.shutOutLeavers();
-}
-
-async function keepWorkOf(org: Org, sdk: KanbanSDK, people: string[]): Promise<void> {
-  if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS)) return;
-  const me = await org.signer.getPublicKey();
-  for (const project of org.projects())
-    await signAgain(sdk, me, boardOf(org, project), new Set(people));
 }
 
 /**

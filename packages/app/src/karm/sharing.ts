@@ -41,8 +41,31 @@ import {
 } from "./columns";
 import { saveProject, type Project } from "./projects";
 
+type ActiveSigner = Awaited<ReturnType<typeof signerManager.getSigner>>;
+/**
+ * What the signer already answered: many ask the person each time, and the same
+ * things are read over and over. Only in memory, and gone with the signer, so
+ * also after locking, signing out or changing accounts.
+ */
+const answers = new WeakMap<ActiveSigner, Map<string, Promise<string>>>();
+function once(s: ActiveSigner, what: string, ask: () => Promise<string>): Promise<string> {
+  const known = answers.get(s) ?? new Map<string, Promise<string>>();
+  answers.set(s, known);
+  let answer = known.get(what);
+  if (!answer) {
+    answer = ask();
+    known.set(what, answer);
+    // Refused, or it couldn't be reached: that may be different the next time.
+    answer.catch(() => known.delete(what));
+  }
+  return answer;
+}
+
 export const signer = {
-  getPublicKey: async () => (await signerManager.getSigner()).getPublicKey(),
+  getPublicKey: async () => {
+    const s = await signerManager.getSigner();
+    return once(s, "pubkey", () => s.getPublicKey());
+  },
   signEvent: async (
     e: Parameters<Awaited<ReturnType<typeof signerManager.getSigner>>["signEvent"]>[0],
   ) => (await signerManager.getSigner()).signEvent(e),
@@ -54,7 +77,7 @@ export const signer = {
   nip44Decrypt: async (pubkey: string, text: string) => {
     const s = await signerManager.getSigner();
     if (!s.nip44Decrypt) throw new Error(NO_ENCRYPTION);
-    return s.nip44Decrypt(pubkey, text);
+    return once(s, `${pubkey} ${text}`, () => s.nip44Decrypt!(pubkey, text));
   },
 };
 const NO_ENCRYPTION = "This way of signing in can't share projects. Sign in another way.";
