@@ -1,6 +1,6 @@
 /** Organizations end to end, over a real relay connection. */
 import { banlistAt, Org, RemovedError, VSK } from "@formstr/concord";
-import { boardOf, readBoard } from "@formstr/concord/board";
+import { boardOf, readBoard, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
 import { describe, expect, it, vi } from "vitest";
 
 import { acme, add, another, joinLatest, relay, somebody, titles } from "./orgWorld.js";
@@ -200,6 +200,56 @@ describe("an organization", () => {
       title: "Changed by Dan",
       authorPubkey: o.cara.pubkey,
     });
+  }, 30_000);
+
+  it("keeps the work of somebody removed or gone whose app saves it again later", async () => {
+    const o = await acme();
+    await add(o.benOrg, o.ben, "By Ben");
+    await add(o.caraOrg, o.cara, "By Cara");
+    const late = [
+      [o.ben, boardOf(o.benOrg, o.benOrg.projects()[0])],
+      [o.cara, boardOf(o.caraOrg, o.caraOrg.projects()[0])],
+    ] as const;
+    for (const [who, board] of late) {
+      const mine = (await who.sdk.fetchCards(board)).find((c) => c.authorPubkey === who.pubkey)!;
+      await who.sdk.createComment(board, mine.id, { content: mine.title });
+    }
+    const signed = vi.spyOn(o.asha.signer, "signEvent");
+    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.caraOrg.sync();
+    await o.caraOrg.leave();
+    await shutOutLeavers(o.ashaOrg, o.asha.sdk);
+    expect([...new Set(signed.mock.calls.map(([e]) => e.kind))].sort()).toEqual([20013, 20014]);
+
+    await new Promise((r) => setTimeout(r, 1100));
+    const theirs = { kinds: [32302, 32304], authors: [o.ben.pubkey, o.cara.pubkey] };
+    const old = new Set((await o.ben.net.query(theirs)).map((e) => e.id));
+    for (const [who, board] of late) {
+      const mine = (await who.sdk.fetchCards(board)).find((c) => c.authorPubkey === who.pubkey)!;
+      await who.sdk.updateCard(board, mine, { title: "Too late" });
+      const [comment] = (await who.sdk.fetchComments(board)).filter(
+        (c) => c.authorPubkey === who.pubkey,
+      );
+      await who.sdk.updateComment(board, comment, { content: "Too late" });
+    }
+    // The relay has none of what they signed in time.
+    const now = await o.ben.net.query(theirs);
+    expect(now).toHaveLength(4);
+    expect(now.filter((e) => old.has(e.id))).toEqual([]);
+
+    const { who: dan, org: danOrg } = await another(o);
+    for (const [who, org] of [
+      [o.asha, o.ashaOrg],
+      [dan, danOrg],
+    ] as const) {
+      const { cards, comments } = await readBoard(who.sdk, boardOf(org, org.projects()[0]));
+      const all = [
+        ["By Ben", o.ben.pubkey],
+        ["By Cara", o.cara.pubkey],
+      ];
+      expect(cards.map((c) => [c.title, c.authorPubkey]).sort()).toEqual(all);
+      expect(comments.map((c) => [c.content, c.authorPubkey]).sort()).toEqual(all);
+    }
   }, 30_000);
 
   it("keeps the cards of somebody who leaves, and shuts out their computers", async () => {

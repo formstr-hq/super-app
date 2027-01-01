@@ -13,7 +13,7 @@ import {
 import { nip19 } from "nostr-tools";
 
 import { bytesToHex, groupFromSecret, sha256, utf8ToBytes } from "./derive.js";
-import { readBoard, withLeavers, type OrgBoard } from "./leavers.js";
+import { copiesOf, readBoard, withLeavers, type OrgBoard } from "./leavers.js";
 import type { Org } from "./org.js";
 import { CAN, type Channel } from "./roster.js";
 
@@ -158,6 +158,33 @@ function underTheirName(c: KanbanComment, me: string): KanbanComment {
     ["written", String(c.createdAt)],
   ];
   return { ...c, authorPubkey: me, rawTags: [...rest, ...theirs] };
+}
+
+/**
+ * Remove people, and keep the work they did: once they're out, saving a card
+ * again would otherwise take it off the board. Copied before the removal, not
+ * after: if it stops halfway, nothing is lost and it can be done again.
+ */
+export async function removeFromOrg(org: Org, sdk: KanbanSDK, people: string[]): Promise<void> {
+  await org.sync();
+  await keepWorkOf(org, sdk, [...org.withComputers(people), ...org.left().map((m) => m.pubkey)]);
+  await org.remove(people);
+}
+
+/** For an admin's app to call now and then: after somebody left, keep their work and renew the keys. */
+export async function shutOutLeavers(org: Org, sdk: KanbanSDK): Promise<void> {
+  await org.sync();
+  const left = org.left().map((m) => m.pubkey);
+  if (!left.length) return;
+  await keepWorkOf(org, sdk, left);
+  await org.shutOutLeavers();
+}
+
+async function keepWorkOf(org: Org, sdk: KanbanSDK, people: string[]): Promise<void> {
+  // Whoever may not remove them is told so next.
+  if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS)) return;
+  for (const project of org.projects())
+    await sendAll(await copiesOf(sdk, boardOf(org, project), people));
 }
 
 /**
