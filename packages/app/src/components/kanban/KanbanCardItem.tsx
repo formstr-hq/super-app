@@ -1,8 +1,8 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { KanbanCard } from "@formstr/kanban-sdk";
-import { Box, Card, Tooltip, Typography } from "@mui/material";
-import { Link2, Paperclip } from "lucide-react";
+import { Box, Card, IconButton, Tooltip, Typography } from "@mui/material";
+import { Link2, Paperclip, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { shortCardKey } from "../../kanban/cardKey";
@@ -13,11 +13,13 @@ interface KanbanCardItemProps {
   card: KanbanCard;
   disabled: boolean;
   onOpen: () => void;
+  /** Delete this card; not shown when absent. */
+  onDelete?: () => void;
   /** Shown instead of the usual footer; null for none. */
   footer?: ReactNode;
 }
 
-export function KanbanCardItem({ card, disabled, onOpen, footer }: KanbanCardItemProps) {
+export function KanbanCardItem({ card, disabled, onOpen, onDelete, footer }: KanbanCardItemProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: card.id,
     disabled,
@@ -45,9 +47,31 @@ export function KanbanCardItem({ card, disabled, onOpen, footer }: KanbanCardIte
         "&:hover": { borderColor: "var(--fs-accent-line)" },
       }}
     >
-      <Typography variant="body2" sx={{ fontWeight: 500, lineHeight: 1.35 }}>
-        {card.title || "Untitled card"}
-      </Typography>
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
+        <Typography
+          variant="body2"
+          sx={{ fontWeight: 500, lineHeight: 1.35, flex: 1, minWidth: 0 }}
+        >
+          {card.title || "Untitled card"}
+        </Typography>
+        {onDelete && !disabled && (
+          <Tooltip title="Delete card">
+            <IconButton
+              size="small"
+              aria-label={`Delete card ${card.title || ""}`.trim()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete();
+              }}
+              sx={{ mt: -0.5, mr: -0.5, p: 0.375 }}
+            >
+              <Trash2 size={13} />
+            </IconButton>
+          </Tooltip>
+        )}
+      </Box>
 
       {card.description && (
         <Typography

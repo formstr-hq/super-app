@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -163,6 +163,43 @@ describe("AgentHub", () => {
     });
     expect(phone.updates().at(-1)?.params.update.sessionUpdate).toBe("agent_message_chunk");
     expect(laptop.updates().at(-1)?.params.update.sessionUpdate).toBe("agent_message_chunk");
+  });
+
+  it("saves attached files on the computer and forwards them as links", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "karm-hub-attach-"));
+    const agent = fakeAgent();
+    const hub = new AgentHub({
+      agents: () => [{ id: "claude", name: "Claude", start: agent.link }],
+      workFolder: () => cwd,
+    });
+    const phone = device("Phone");
+    const p = hub.attach(phone.d);
+    await tick();
+    await open(agent, p, 1);
+    const data = Buffer.from("hello").toString("base64");
+    p.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/prompt",
+      params: {
+        sessionId: "s1",
+        prompt: [
+          { type: "text", text: "read this" },
+          { type: "image", data, mimeType: "image/png" },
+          {
+            type: "resource",
+            resource: { name: "notes.txt", mimeType: "text/plain", blob: data },
+          },
+        ],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const sent = agent.last("session/prompt").params.prompt as Array<Record<string, unknown>>;
+    expect(sent[0]).toEqual({ type: "text", text: "read this" });
+    expect(sent[1]).toEqual({ type: "image", data, mimeType: "image/png" });
+    const link = sent[2] as { type: string; uri: string; name: string };
+    expect(link).toMatchObject({ type: "resource_link", name: "notes.txt", size: 5 });
+    expect(readFileSync(new URL(link.uri), "utf8")).toBe("hello");
   });
 
   it("sends a replay only to the device loading the conversation", async () => {

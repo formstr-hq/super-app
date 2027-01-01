@@ -35,6 +35,7 @@ interface KanbanColumnProps {
   readOnly: boolean;
   onAddCard: () => void;
   onOpenCard: (card: KanbanCard) => void;
+  onDeleteCard?: (card: KanbanCard) => void;
   renderFooter?: (card: KanbanCard) => ReactNode;
 }
 
@@ -44,6 +45,7 @@ export function KanbanColumn({
   readOnly,
   onAddCard,
   onOpenCard,
+  onDeleteCard,
   renderFooter,
 }: KanbanColumnProps) {
   const theme = useTheme();
@@ -135,6 +137,7 @@ export function KanbanColumn({
               card={card}
               disabled={readOnly}
               onOpen={() => onOpenCard(card)}
+              onDelete={onDeleteCard ? () => onDeleteCard(card) : undefined}
               footer={renderFooter?.(card)}
             />
           ))}

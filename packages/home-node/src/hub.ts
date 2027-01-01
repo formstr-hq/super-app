@@ -45,6 +45,7 @@ import type { RunAgent } from "@formstr/nostr-transport";
 
 import { AcceptedMessages } from "./acceptedMessages.js";
 import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
+import { hasPromptAttachments, savePromptAttachments } from "./attachments.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
@@ -763,35 +764,64 @@ export class AgentHub {
       return;
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const forward = (params: any, tools?: ProjectTools) => {
+      const id = this.nextId("d");
+      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, tools });
+      run.link.send({ jsonrpc: "2.0", id, method, params });
+    };
     if (method === "session/prompt" && params?.sessionId) {
-      const s = this.session(params.sessionId, agentId);
-      const queued = s.prompts > 0;
-      const steer = msg.params?._meta?.karm?.steer === true;
-      if (messageId) {
-        this.accepted.add(messageId);
-        this.sayAccepted(client, messageId);
-      }
-      this.promptStarted(params.sessionId, params.prompt ?? [], client, messageId);
-      if (queued) {
-        // An agent runs one prompt at a time; this one goes as soon as it's free.
-        const id = this.nextId("d");
-        const pending: Pending = {
-          agent: agentId,
-          client,
-          clientId: msg.id!,
-          method,
-          params,
-        };
-        this.pending.set(id, pending);
-        if (steer) {
-          s.queued.unshift({ id, pending });
-          this.cancelTurn(params.sessionId, s);
-        } else {
-          s.queued.push({ id, pending });
-          this.announce();
+      const start = (prompt: unknown[]): boolean => {
+        const s = this.session(params.sessionId, agentId);
+        const queued = s.prompts > 0;
+        const steer = msg.params?._meta?.karm?.steer === true;
+        if (messageId) {
+          this.accepted.add(messageId);
+          this.sayAccepted(client, messageId);
         }
+        this.promptStarted(params.sessionId, prompt as Array<{ type: string }>, client, messageId);
+        if (queued) {
+          // An agent runs one prompt at a time; this one goes as soon as it's free.
+          const id = this.nextId("d");
+          const pending: Pending = {
+            agent: agentId,
+            client,
+            clientId: msg.id!,
+            method,
+            params: { ...params, prompt },
+          };
+          this.pending.set(id, pending);
+          if (steer) {
+            s.queued.unshift({ id, pending });
+            this.cancelTurn(params.sessionId, s);
+          } else {
+            s.queued.push({ id, pending });
+            this.announce();
+          }
+          return true;
+        }
+        return false;
+      };
+      if (hasPromptAttachments(params.prompt)) {
+        // Attachments belong on the computer the agent runs on; save them in
+        // this conversation's folder before it sees the message.
+        const cwd = this.sessions.get(params.sessionId)?.cwd ?? this.opts.workFolder();
+        void savePromptAttachments(cwd, params.prompt, messageId).then(
+          (prompt) => {
+            if (!this.clients.has(client.device.id)) return;
+            if (start(prompt)) return;
+            forward({ ...params, prompt });
+          },
+          (e: Error) =>
+            client.device.send({
+              jsonrpc: "2.0",
+              id: msg.id!,
+              error: { code: -32000, message: e.message },
+            }),
+        );
         return;
       }
+      if (start(params.prompt ?? [])) return;
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
@@ -799,12 +829,6 @@ export class AgentHub {
     }
     if (method === "session/new" || method === "session/resume") this.view(client, null);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const forward = (params: any, tools?: ProjectTools) => {
-      const id = this.nextId("d");
-      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, tools });
-      run.link.send({ jsonrpc: "2.0", id, method, params });
-    };
     // Only opening one hands out tools: for anything else there's no project to
     // look up, and the conversation would lose its board.
     if (method !== "session/new" && method !== "session/load" && method !== "session/resume")

@@ -19,10 +19,12 @@ import {
   AcpClient,
   type AgentCommand,
   type AgentInfo,
+  type ChatAttachment,
   type ConfigOption,
   type ContextUsage,
   type FormAnswer,
   type FormField,
+  type IncomingAttachment,
   type KarmNotification,
   type LiveSession,
   type PermissionOption,
@@ -80,6 +82,8 @@ export type AgentItem =
       id: string;
       text: string;
       from?: string;
+      /** Images and files sent with this message. */
+      attachments?: ChatAttachment[];
       /**
        * Not on the computer yet: on its way, waiting for a connection, or not
        * sent before you say so (it's old, or its conversation is gone).
@@ -117,6 +121,7 @@ export type AgentItem =
       id: string;
       text: string;
       /** A message to offer sending again. */ retry?: string;
+      retryAttachments?: ChatAttachment[];
     };
 
 /** Starting work from a project: its name, and what the agent is told with your first message. */
@@ -176,7 +181,10 @@ interface AgentState {
   /** Check the connection, or try again, right now. */
   retryNow(): void;
   /** `voice`: you said it, and will hear the reply (conversation mode). `steer`: send it now. */
-  send(text: string, opts?: { voice?: boolean; steer?: boolean }): void;
+  send(
+    text: string,
+    opts?: { voice?: boolean; steer?: boolean; attachments?: ChatAttachment[] },
+  ): void;
   /** Send a queued message now, interrupting what the agent is doing. */
   sendNow(id: string): Promise<void>;
   /** Your answer about a message that waits for one (`unsent: "ask"`). */
@@ -325,7 +333,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }));
 
   /** Add streamed text to the current bubble of this kind, or start one. */
-  const stream = (kind: "agent" | "thought" | "user", text: string, from?: string) => {
+  const stream = (
+    kind: "agent" | "thought" | "user",
+    text: string,
+    from?: string,
+    messageId?: string,
+  ) => {
     if (!text) return;
     if (streaming?.kind === kind) {
       const id = streaming.id;
@@ -336,9 +349,34 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }));
       return;
     }
-    const id = uuid();
+    const id = kind === "user" && messageId ? messageId : uuid();
     streaming = { kind, id };
     push(kind === "user" ? { kind, id, text, from } : { kind, id, text });
+  };
+
+  /** Add an incoming image/file to the user bubble it came with, or start one. */
+  const addUserAttachment = (attachment: IncomingAttachment, from?: string, messageId?: string) => {
+    const full: ChatAttachment = { ...attachment, id: uuid() };
+    const id = messageId ?? (streaming?.kind === "user" ? streaming.id : undefined) ?? uuid();
+    streaming = { kind: "user", id };
+    const existing = get().items.find((it) => it.id === id && it.kind === "user");
+    if (existing?.kind === "user") {
+      patch(id, {
+        attachments: [...(existing.attachments ?? []), full],
+      } as Partial<AgentItem>);
+      return;
+    }
+    push({ kind: "user", id, text: "", from, attachments: [full] });
+  };
+
+  const sameMessage = (
+    a: { text: string; attachments?: ChatAttachment[] },
+    b: { text: string; attachments?: ChatAttachment[] },
+  ) => {
+    if (a.text !== b.text) return false;
+    const key = (list?: ChatAttachment[]) =>
+      JSON.stringify((list ?? []).map((x) => [x.name, x.size, x.mime]));
+    return key(a.attachments) === key(b.attachments);
   };
 
   /** Forget unanswered questions without answering them (other devices still can). */
@@ -425,7 +463,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const showUnsent = (sessionId: string | null) => {
     for (const m of unsentHere())
       if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id))
-        push({ kind: "user", id: m.id, text: m.text, unsent: m.ask ? "ask" : "waiting" });
+        push({
+          kind: "user",
+          id: m.id,
+          text: m.text,
+          ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+          unsent: m.ask ? "ask" : "waiting",
+        });
   };
 
   const deliver = async (c: AcpClient, m: Unsent) => {
@@ -452,6 +496,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         extra || undefined,
         c.messageIds ? m.id : undefined,
         m.steer ? { steer: true } : undefined,
+        m.attachments,
       );
       arrived(m.id);
       if (!stillActive()) return;
@@ -468,7 +513,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
       arrived(m.id);
       if (!stillActive()) return;
       set({ about: m.about ?? null, status: "ready" });
-      push({ kind: "note", id: uuid(), text: "That didn't go through. Try again.", retry: m.text });
+      push({
+        kind: "note",
+        id: uuid(),
+        text: "That didn't go through. Try again.",
+        retry: m.text,
+        ...(m.attachments?.length ? { retryAttachments: m.attachments } : {}),
+      });
     } finally {
       clearTimeout(slow);
       if (client === c) {
@@ -487,7 +538,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (m.tried && !c.messageIds) {
         // This computer can't recognise a repeat: look, and ask if it isn't there.
         const there = get().items.some(
-          (it) => it.kind === "user" && it.id !== m.id && it.text === m.text,
+          (it) => it.kind === "user" && it.id !== m.id && sameMessage(it, m),
         );
         removeUnsent(m.id);
         set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
@@ -498,6 +549,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
           id: uuid(),
           text: "Your last message didn't reach the computer.",
           retry: m.text,
+          ...(m.attachments?.length ? { retryAttachments: m.attachments } : {}),
         });
       } else if (Date.now() - m.at > ASK_AFTER_MS) {
         changeUnsent(m.id, { ask: true });
@@ -757,7 +809,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
               // Ours, sent just before the connection dropped.
               if (messageId && get().items.some((it) => it.id === messageId))
                 return arrived(messageId);
-              stream("user", text, from);
+              stream("user", text, from, messageId);
+            },
+            onUserAttachment(attachment, from, messageId) {
+              // Ours, already on screen with its own preview.
+              if (messageId && get().items.some((it) => it.id === messageId)) return;
+              addUserAttachment(attachment, from, messageId);
             },
             onToolCall(tc) {
               streaming = null; // text after a tool step starts a new bubble
@@ -972,9 +1029,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
           for (const m of there)
             if (
               m.sessionId === get().sessionId &&
-              !get().items.some((it) => it.kind === "user" && it.text === m.text)
+              !get().items.some((it) => it.kind === "user" && sameMessage(it, m))
             )
-              push({ kind: "user", id: m.id, text: m.text });
+              push({
+                kind: "user",
+                id: m.id,
+                text: m.text,
+                ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+              });
           client = c;
           readyAt = Date.now();
           // Pick up notifications sent while this device was closed or asleep.
@@ -1020,8 +1082,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
     send(text, opts) {
       const t = text.trim();
+      const files = (opts?.attachments ?? []).filter((a) => !!a.data);
       const node = savedHomeNode();
-      if (!t || !node) return;
+      if ((!t && !files.length) || !node) return;
       askForNotificationsOnGesture();
       const active = activeTabNow();
       const message: Unsent = {
@@ -1030,6 +1093,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         // The conversation being opened, if we're not connected or still opening it.
         sessionId: client ? client.currentSession : (get().sessionId ?? active?.sessionId ?? null),
         text: t,
+        ...(files.length ? { attachments: files } : {}),
         about: get().about,
         ...(opts?.voice ? { voice: true } : {}),
         ...(opts?.steer ? { steer: true } : {}),
@@ -1040,13 +1104,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (active) {
         const patch: Partial<ConversationTab> = { draft: "", unread: false };
         if (!active.title.trim() || active.title === "New conversation")
-          patch.title = t.slice(0, 80);
+          patch.title = t ? t.slice(0, 80) : files[0].name.slice(0, 80);
         updateTab(active.key, patch);
       }
       push({
         kind: "user",
         id: message.id,
         text: t,
+        ...(files.length ? { attachments: files } : {}),
         unsent: client && !get().trouble ? "sending" : "waiting",
       });
       set({ about: null });

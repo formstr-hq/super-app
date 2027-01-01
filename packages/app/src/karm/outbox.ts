@@ -3,6 +3,8 @@
  * this device until it does, so closing the app or losing the connection never
  * loses one. The id lets the computer recognise a message it already has.
  */
+import type { ChatAttachment } from "../ai/acp/acpClient";
+
 import type { AboutProject } from "./agentStore";
 
 export interface Unsent {
@@ -12,6 +14,8 @@ export interface Unsent {
   /** Its conversation; null for one that's still being started. */
   sessionId: string | null;
   text: string;
+  /** Images and files to send with it. */
+  attachments?: ChatAttachment[];
   about?: AboutProject | null;
   /** Spoken in conversation mode: the reply will be read aloud. */
   voice?: boolean;
