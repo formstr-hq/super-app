@@ -49,7 +49,12 @@ export class Computer {
   old = false;
   /** Everything the computer sends gets lost. */
   mute = false;
+  /** Conversations whose running turn was cancelled. */
+  readonly cancels: string[] = [];
   private pendingPrompts: Array<{ sessionId: string; answer: (result: unknown) => void }> = [];
+  private agentToHub: (m: RpcMessage) => void = () => {};
+  private questionSeq = 0;
+  private questionAnswers = new Map<string | number, (m: RpcMessage) => void>();
   private stopNow: (() => void) | null = null;
   hub: AgentHub | null = null;
   phone = "";
@@ -58,6 +63,19 @@ export class Computer {
   /** Its files, as the person's devices see them. */
   files?: HomeFiles;
   private token = "";
+
+  /** The agent asks a question (ACP elicitation/create); resolves with the device's answer. */
+  askQuestion(sessionId: string, params: Record<string, unknown> = {}): Promise<RpcMessage> {
+    const id = `q${++this.questionSeq}`;
+    const answer = new Promise<RpcMessage>((resolve) => this.questionAnswers.set(id, resolve));
+    this.agentToHub({
+      jsonrpc: "2.0",
+      id,
+      method: "elicitation/create",
+      params: { sessionId, mode: "form", message: "Questions", ...params },
+    });
+    return answer;
+  }
 
   /** The agent uses one of Karm's tools; what it's told. */
   async useTool(name: string, args: object = {}): Promise<string> {
@@ -138,11 +156,25 @@ export class Computer {
       });
     return {
       pid: 1,
-      onMessage: (h: typeof toHub) => (toHub = h),
+      onMessage: (h: typeof toHub) => {
+        toHub = h;
+        this.agentToHub = h;
+      },
       onExit() {},
       stop() {},
       send: (m: RpcMessage) =>
         queueMicrotask(() => {
+          if (
+            m.method === undefined &&
+            m.id !== undefined &&
+            m.id !== null &&
+            this.questionAnswers.has(m.id)
+          ) {
+            const done = this.questionAnswers.get(m.id)!;
+            this.questionAnswers.delete(m.id);
+            done(m);
+            return;
+          }
           const id = m.params?.sessionId as string;
           const answer = (result: unknown) => toHub({ id: m.id, result });
           if (m.method === "initialize")
@@ -170,6 +202,15 @@ export class Computer {
             say(id, "agent_message_chunk", `re: ${text}`);
             if (!this.busy) answer({ stopReason: "end_turn" });
             else this.pendingPrompts.push({ sessionId: id, answer });
+          }
+          if (m.method === "session/cancel") {
+            this.cancels.push(id);
+            const remaining: typeof this.pendingPrompts = [];
+            for (const p of this.pendingPrompts) {
+              if (p.sessionId === id) p.answer({ stopReason: "cancelled" });
+              else remaining.push(p);
+            }
+            this.pendingPrompts = remaining;
           }
         }),
     };

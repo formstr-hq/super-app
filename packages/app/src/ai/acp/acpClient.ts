@@ -20,6 +20,50 @@ export interface PermissionOption {
   kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
 }
 
+/** One choice an agent offers in a form question. */
+export interface FormOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+/** One question in an ACP `elicitation/create` form. */
+export interface FormField {
+  key: string;
+  title?: string;
+  description?: string;
+  kind: "choice" | "text" | "number" | "boolean";
+  /** Choice fields only: pick more than one. */
+  multiple?: boolean;
+  /** Number fields only: the schema only allows whole numbers. */
+  integer?: boolean;
+  options?: FormOption[];
+  /** Choice fields only: an optional typed answer beside the options (opencode's "Other"). */
+  allowOther?: boolean;
+  /** The schema key the typed answer goes in, e.g. `q0_custom`. */
+  otherKey?: string;
+  required?: boolean;
+}
+
+export interface FormRequest {
+  /** Stable id for this question, from the Karm home node (or tool call). */
+  id: string;
+  sessionId?: string;
+  toolCallId?: string;
+  message: string;
+  fields: FormField[];
+}
+
+/** Values keyed by form field key (e.g. `q0`, `q0_custom`). */
+export type FormAnswer = Record<string, string | string[] | boolean | number>;
+
+export interface FormResolvedInfo {
+  formId?: string;
+  toolCallId?: string;
+  result?: unknown;
+  by: string;
+}
+
 export interface PermissionRequest {
   toolCallId?: string;
   /** What the agent wants to do, e.g. "Run `pnpm test`". */
@@ -80,6 +124,8 @@ export interface LiveSession {
   cwd?: string;
   /** A permission question is waiting for an answer. */
   waiting: boolean;
+  /** Messages waiting for the current turn: their `_meta.karm.messageId`s. */
+  queued?: string[];
 }
 
 /** What session/new and session/load answer with (any of these, by agent age). */
@@ -163,6 +209,10 @@ export interface AcpEvents {
   onPlan?(entries: Array<{ content: string; priority?: string; status?: string }>): void;
   /** Resolve with the chosen optionId, or null to cancel. */
   onPermissionRequest?(req: PermissionRequest): Promise<string | null>;
+  /** Resolve with the form's answers, or null to dismiss it. */
+  onFormRequest?(req: FormRequest): Promise<FormAnswer | null>;
+  /** Another device answered a form question first. */
+  onFormResolved?(info: FormResolvedInfo): void;
   onUsage?(usage: ContextUsage): void;
   /** The computer needs this device's login for Drive (`_karm/drive/<what>`). */
   onDrive?(what: string, params: RpcParams): Promise<Record<string, unknown>>;
@@ -198,6 +248,113 @@ function notificationOf(params: RpcParams): KarmNotification | null {
   };
 }
 
+function schemaOptions(schema: Record<string, unknown>): FormOption[] {
+  const list =
+    (Array.isArray(schema.oneOf) && schema.oneOf) ||
+    (Array.isArray(schema.anyOf) && schema.anyOf) ||
+    (Array.isArray(schema.enum) && schema.enum) ||
+    null;
+  if (!list) return [];
+  return list.flatMap((entry) => {
+    if (entry && typeof entry === "object") {
+      const o = entry as Record<string, unknown>;
+      const value = o.const ?? o.value ?? o.enum ?? o.title;
+      if (value === undefined || value === null) return [];
+      const label =
+        typeof o.title === "string" && o.title
+          ? o.title
+          : typeof o.label === "string" && o.label
+            ? o.label
+            : String(value);
+      return [
+        {
+          value: String(value),
+          label,
+          ...(typeof o.description === "string" && o.description
+            ? { description: o.description }
+            : {}),
+        },
+      ];
+    }
+    if (entry === undefined || entry === null) return [];
+    return [{ value: String(entry), label: String(entry) }];
+  });
+}
+
+/** Turn an ACP `elicitation/create` form schema into fields the UI can show. */
+export function formRequestOf(params: RpcParams, fallbackId = "form"): FormRequest {
+  const rawSchema = params.requestedSchema;
+  const schema =
+    rawSchema && typeof rawSchema === "object" ? (rawSchema as Record<string, unknown>) : {};
+  const rawProps = schema.properties;
+  const props =
+    rawProps && typeof rawProps === "object" ? (rawProps as Record<string, unknown>) : {};
+  const required = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((k): k is string => typeof k === "string")
+      : [],
+  );
+  const keys = Object.keys(props);
+  const baseKeys = new Set(keys);
+  // opencode adds `<key>_custom` beside a choice field for "Type your own answer".
+  const customFor = new Map<string, string>();
+  for (const key of keys) {
+    if (!key.endsWith("_custom")) continue;
+    const base = key.slice(0, -"_custom".length);
+    if (baseKeys.has(base)) customFor.set(base, key);
+  }
+  const fields: FormField[] = [];
+  for (const key of keys) {
+    if (key.endsWith("_custom") && baseKeys.has(key.slice(0, -"_custom".length))) continue;
+    const raw = props[key];
+    const prop = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const type = typeof prop.type === "string" ? prop.type : "";
+    const items =
+      prop.items && typeof prop.items === "object" ? (prop.items as Record<string, unknown>) : null;
+    const isArray = type === "array";
+    const options = schemaOptions(prop).concat(items ? schemaOptions(items) : []);
+    const title = typeof prop.title === "string" && prop.title ? prop.title : undefined;
+    const description =
+      typeof prop.description === "string" && prop.description ? prop.description : undefined;
+    const otherKey = customFor.get(key);
+    const kind: FormField["kind"] =
+      options.length > 0
+        ? "choice"
+        : type === "boolean"
+          ? "boolean"
+          : type === "number" || type === "integer"
+            ? "number"
+            : "text";
+    fields.push({
+      key,
+      ...(title ? { title } : {}),
+      ...(description ? { description } : {}),
+      kind,
+      ...(kind === "choice" ? { multiple: isArray, options } : {}),
+      ...(kind === "number" && type === "integer" ? { integer: true } : {}),
+      ...(otherKey ? { allowOther: true, otherKey } : {}),
+      ...(required.has(key) ? { required: true } : {}),
+    });
+  }
+  const meta = params._meta as { karm?: { formId?: unknown } } | undefined;
+  const formId =
+    typeof meta?.karm?.formId === "string" && meta.karm.formId
+      ? meta.karm.formId
+      : typeof params.toolCallId === "string" && params.toolCallId
+        ? params.toolCallId
+        : fallbackId;
+  return {
+    id: formId,
+    ...(typeof params.sessionId === "string" ? { sessionId: params.sessionId } : {}),
+    ...(typeof params.toolCallId === "string" ? { toolCallId: params.toolCallId } : {}),
+    message:
+      typeof params.message === "string" && params.message.trim()
+        ? params.message
+        : "The agent has a question",
+    fields,
+  };
+}
+
 /**
  * Drives an ACP agent (opencode) over the transport duplex. We declare NO
  * fs/terminal client capabilities, so the agent uses its own local tools on the
@@ -207,6 +364,7 @@ function notificationOf(params: RpcParams): KarmNotification | null {
 export class AcpClient {
   private readonly peer: JsonRpcPeer;
   private sessionId: string | null = null;
+  private forms = 0;
 
   constructor(
     private readonly duplex: Duplexish,
@@ -256,9 +414,19 @@ export class AcpClient {
             by: String(params.by ?? "another device"),
           });
         },
+        "_karm/form_resolved": (params) => {
+          if (params.sessionId !== this.sessionId) return;
+          this.events.onFormResolved?.({
+            formId: typeof params.formId === "string" ? params.formId : undefined,
+            toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : undefined,
+            result: params.result,
+            by: String(params.by ?? "another device"),
+          });
+        },
       },
       requests: {
         "session/request_permission": (params) => this.onRequestPermission(params),
+        "elicitation/create": (params) => this.onRequestForm(params),
         ...(events.onDrive &&
           Object.fromEntries(
             ["account", "key", "authorize"].map((what) => [
@@ -297,7 +465,8 @@ export class AcpClient {
     }>("initialize", {
       protocolVersion: ACP_PROTOCOL_VERSION,
       // No fs/terminal: the agent must use its own local tools (home node fs).
-      clientCapabilities: {},
+      // Form elicitation lets opencode show its question tool's choices.
+      clientCapabilities: { elicitation: { form: {} } },
       clientInfo: { name: "karm", version: "0.1.0" },
     });
     this.capabilities = {
@@ -454,14 +623,33 @@ export class AcpClient {
    * `extra` goes to the agent as a second block (e.g. what the project is).
    * With an id, sending the same message again is safe (if `messageIds`).
    */
-  async prompt(text: string, extra?: string, messageId?: string): Promise<StopReason> {
+  async prompt(
+    text: string,
+    extra?: string,
+    messageId?: string,
+    opts?: { steer?: boolean },
+  ): Promise<StopReason> {
     if (!this.sessionId) throw new Error("call connect() first");
+    const meta = {
+      ...(messageId ? { messageId } : {}),
+      ...(opts?.steer ? { steer: true } : {}),
+    };
     const res = await this.peer.request<{ stopReason: StopReason }>("session/prompt", {
       sessionId: this.sessionId,
       prompt: [{ type: "text", text }, ...(extra ? [{ type: "text", text: extra }] : [])],
-      ...(messageId ? { _meta: { karm: { messageId } } } : {}),
+      ...(Object.keys(meta).length ? { _meta: { karm: meta } } : {}),
     });
     return res.stopReason;
+  }
+
+  /** Interrupt the current turn and send a queued message next. */
+  async steer(messageId: string): Promise<boolean> {
+    if (!this.sessionId) return false;
+    const res = await this.peer.request<{ steered?: boolean }>("_karm/steer", {
+      sessionId: this.sessionId,
+      messageId,
+    });
+    return !!res?.steered;
   }
 
   /** Interrupt the current turn (notification, no response). */
@@ -536,6 +724,19 @@ export class AcpClient {
       }
       default:
         break; // mode changes, available commands, etc.
+    }
+  }
+
+  private async onRequestForm(params: RpcParams): Promise<unknown> {
+    if (params.mode === "url") return { action: "cancel" };
+    const req = formRequestOf(params, `form-${++this.forms}`);
+    if (!this.events.onFormRequest) return { action: "cancel" };
+    try {
+      const answer = await this.events.onFormRequest(req);
+      if (answer === null) return { action: "cancel" };
+      return { action: "accept", content: answer };
+    } catch {
+      return { action: "cancel" };
     }
   }
 

@@ -26,6 +26,9 @@
  * - A message with an id (`_meta.karm.messageId`) reaches the agent once, however
  *   often it's sent: devices send again when they can't tell whether it arrived.
  *   `_karm/accepted` says it did.
+ * - A message sent while the agent is working waits its turn. With
+ *   `_meta.karm.steer`, or `_karm/steer` for one already queued, the current turn
+ *   is interrupted and that message goes next.
  * - Conversations about a project get that project's board as tools (an MCP
  *   server on this computer), and Formstr Pages if it keeps its docs there. A card given to an agent becomes a
  *   conversation the hub starts itself (cardWork.ts), and so does each run of a
@@ -107,6 +110,8 @@ export interface LiveSessionInfo {
   cwd?: string;
   /** Waiting for someone to answer a permission question. */
   waiting: boolean;
+  /** Messages waiting for the current turn: their `_meta.karm.messageId`s. */
+  queued?: string[];
 }
 
 interface Client {
@@ -160,6 +165,8 @@ interface Permission {
   agentId: RpcId;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   params: any;
+  /** An ACP `elicitation/create` form question, rather than a tool approval. */
+  form?: boolean;
   /** The notification about this question, so it can be taken down again. */
   notificationId?: string;
   /** Hub-side request id used with each device it was shown to. */
@@ -174,6 +181,8 @@ interface Live {
   busy: boolean;
   /** Messages the agent hasn't finished answering. */
   prompts: number;
+  /** Prompts waiting for the one in flight to finish: ACP takes one at a time. */
+  queued: Array<{ id: string; pending: Pending }>;
   /** What the agent has said since its last tool call: at the end of its turn, its answer. */
   answer: string;
   cwd?: string;
@@ -182,6 +191,8 @@ interface Live {
   /** The agent used notify_user during this turn, so its end needn't notify again. */
   notified?: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** Waiting for the agent to stop after a cancel; closed if it doesn't. */
+  stopTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface Running {
@@ -249,7 +260,8 @@ const ZONE = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const INITIALIZE = {
   protocolVersion: 1,
   // No fs/terminal: agents use their own tools on this computer.
-  clientCapabilities: {},
+  // Form elicitation lets opencode show its question tool's choices.
+  clientCapabilities: { elicitation: { form: {} } },
   clientInfo: { name: "karm-home-node", version: "0.1.0" },
 };
 
@@ -445,8 +457,19 @@ export class AgentHub {
         // A device that just reconnected can still have its old connection here.
         .filter((name, i, all) => all.indexOf(name) === i);
       const waiting = [...this.permissions.values()].some((p) => p.sessionId === s.id);
+      const queued = s.queued
+        .map((item) => messageIdOf(item.pending.params))
+        .filter((id): id is string => !!id);
       if (devices.length || s.busy || waiting)
-        out.push({ sessionId: s.id, agent: s.agent, busy: s.busy, devices, cwd: s.cwd, waiting });
+        out.push({
+          sessionId: s.id,
+          agent: s.agent,
+          busy: s.busy,
+          devices,
+          cwd: s.cwd,
+          waiting,
+          ...(queued.length ? { queued } : {}),
+        });
     }
     return out;
   }
@@ -542,6 +565,7 @@ export class AgentHub {
     for (const [sid, s] of this.sessions) {
       if (s.agent !== agentId) continue;
       clearTimeout(s.idleTimer);
+      clearTimeout(s.stopTimer);
       this.sessions.delete(sid);
       if (s.busy) this.turnEnded(sid, { error: { message: `${name} closed` } });
       for (const c of this.clients.values())
@@ -586,7 +610,12 @@ export class AgentHub {
       // Notifications (session/cancel, …) go to the conversation's agent.
       if (!msg.method) return;
       const params = this.withWorkFolder(msg.params);
-      if (msg.method === "session/cancel") this.dropQuestions(String(params?.sessionId), true);
+      if (msg.method === "session/cancel") {
+        const sessionId = String(params?.sessionId ?? "");
+        const s = sessionId ? this.sessions.get(sessionId) : undefined;
+        if (s) this.clearQueued(s);
+        this.dropQuestions(sessionId, true);
+      }
       const agent = this.agentFor(params);
       if (agent) this.running.get(agent)?.link.send({ ...msg, params });
       return;
@@ -695,6 +724,7 @@ export class AgentHub {
       const known = ids.filter((id) => typeof id === "string" && this.accepted.has(id));
       return client.device.send({ jsonrpc: "2.0", id: msg.id, result: { ids: known } });
     }
+    if (method === "_karm/steer") return this.steer(client, msg.id!, msg.params);
     if (method === "_karm/delete_session")
       return void this.deleteSession(client, msg.params).then(
         () => client.device.send({ jsonrpc: "2.0", id: msg.id, result: {} }),
@@ -734,12 +764,34 @@ export class AgentHub {
     }
 
     if (method === "session/prompt" && params?.sessionId) {
-      this.session(params.sessionId, agentId);
+      const s = this.session(params.sessionId, agentId);
+      const queued = s.prompts > 0;
+      const steer = msg.params?._meta?.karm?.steer === true;
       if (messageId) {
         this.accepted.add(messageId);
         this.sayAccepted(client, messageId);
       }
       this.promptStarted(params.sessionId, params.prompt ?? [], client, messageId);
+      if (queued) {
+        // An agent runs one prompt at a time; this one goes as soon as it's free.
+        const id = this.nextId("d");
+        const pending: Pending = {
+          agent: agentId,
+          client,
+          clientId: msg.id!,
+          method,
+          params,
+        };
+        this.pending.set(id, pending);
+        if (steer) {
+          s.queued.unshift({ id, pending });
+          this.cancelTurn(params.sessionId, s);
+        } else {
+          s.queued.push({ id, pending });
+          this.announce();
+        }
+        return;
+      }
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
@@ -940,14 +992,67 @@ export class AgentHub {
     const s = this.sessions.get(sessionId);
     const run = s && this.running.get(s.agent);
     if (!s?.busy || !run) return;
+    this.clearQueued(s);
+    this.cancelTurn(sessionId, s);
+  }
+
+  /** Interrupt the agent's current turn; close it if it doesn't stop. */
+  private cancelTurn(sessionId: string, s: Live): void {
+    const run = this.running.get(s.agent);
+    if (!s.busy || !run) return;
     run.link.send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
     // It may be waiting for one of these.
     this.dropQuestions(sessionId);
     this.notifications.removePermissions(sessionId);
     this.announce();
-    setTimeout(() => {
+    clearTimeout(s.stopTimer);
+    s.stopTimer = setTimeout(() => {
       if (this.sessions.get(sessionId) === s && s.busy) run.link.stop();
-    }, this.opts.stopMs ?? STOP_MS).unref?.();
+    }, this.opts.stopMs ?? STOP_MS);
+    s.stopTimer.unref?.();
+  }
+
+  /** Messages waiting their turn are cancelled along with the work. */
+  private clearQueued(s: Live): void {
+    if (!s.queued.length) return;
+    const dropped = s.queued.splice(0);
+    const cancelled: RpcMessage = { result: { stopReason: "cancelled" } };
+    for (const item of dropped) {
+      this.pending.delete(item.id);
+      const { pending } = item;
+      if (pending.done) pending.done(cancelled);
+      else {
+        if (
+          pending.client &&
+          pending.clientId !== null &&
+          this.clients.has(pending.client.device.id)
+        )
+          pending.client.device.send({ jsonrpc: "2.0", id: pending.clientId, ...cancelled });
+        s.prompts = Math.max(0, s.prompts - 1);
+        s.busy = s.prompts > 0;
+      }
+    }
+    this.announce();
+  }
+
+  /** Send a queued message now: put it first, and interrupt what the agent is doing. */
+  private steer(client: Client, clientId: RpcId, params: unknown): void {
+    const p = (params ?? {}) as { sessionId?: unknown; messageId?: unknown };
+    const sessionId = typeof p.sessionId === "string" ? p.sessionId : "";
+    const messageId = typeof p.messageId === "string" ? p.messageId : "";
+    const s = sessionId ? this.sessions.get(sessionId) : undefined;
+    const at =
+      s && messageId ? s.queued.findIndex((q) => messageIdOf(q.pending.params) === messageId) : -1;
+    if (!s || at < 0) {
+      client.device.send({ jsonrpc: "2.0", id: clientId, result: { steered: false } });
+      return;
+    }
+    if (at > 0) {
+      const [item] = s.queued.splice(at, 1);
+      s.queued.unshift(item);
+    }
+    this.cancelTurn(sessionId, s);
+    client.device.send({ jsonrpc: "2.0", id: clientId, result: { steered: true } });
   }
 
   /** Stop asking this conversation's questions, or only the hub's own. */
@@ -963,18 +1068,32 @@ export class AgentHub {
       this.running.get(p.agent)?.link.send({
         jsonrpc: "2.0",
         id: p.agentId,
-        result: { outcome: { outcome: "cancelled" } },
+        result: p.form ? { action: "cancel" } : { outcome: { outcome: "cancelled" } },
       });
-    for (const [client, requestId] of p.sentTo)
-      client.device.send({
-        jsonrpc: "2.0",
-        method: "_karm/permission_resolved",
-        params: {
-          sessionId: p.sessionId,
-          requestId,
-          toolCallId: p.params?.toolCall?.toolCallId,
-        },
-      });
+    for (const [client, requestId] of p.sentTo) {
+      if (p.form)
+        client.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/form_resolved",
+          params: {
+            sessionId: p.sessionId,
+            formId: p.key,
+            toolCallId: p.params?.toolCallId,
+            result: { action: "cancel" },
+            by: "Karm",
+          },
+        });
+      else
+        client.device.send({
+          jsonrpc: "2.0",
+          method: "_karm/permission_resolved",
+          params: {
+            sessionId: p.sessionId,
+            requestId,
+            toolCallId: p.params?.toolCall?.toolCallId,
+          },
+        });
+    }
     this.clearNotification(p.notificationId);
     if (p.notificationId) this.notifications.remove(p.notificationId);
     this.announce();
@@ -996,10 +1115,28 @@ export class AgentHub {
   private say(sessionId: string, prompt: Said[], from = "the board"): void {
     const agentId = this.sessions.get(sessionId)?.agent;
     if (!agentId) return this.turnEnded(sessionId, { error: { message: "it closed" } });
-    this.session(sessionId, agentId);
+    const s = this.session(sessionId, agentId);
+    const queued = s.prompts > 0;
     this.promptStarted(sessionId, prompt, undefined, undefined, from);
-    void this.ask(agentId, "session/prompt", { sessionId, prompt }).then((answer) => {
-      this.promptEnded(sessionId, answer);
+    const answer = new Promise<RpcMessage>((done) => {
+      const run = this.running.get(agentId);
+      if (!run) return done({ error: { code: -32000, message: "agent stopped" } });
+      const id = this.nextId("h");
+      const params = { sessionId, prompt };
+      const pending: Pending = {
+        agent: agentId,
+        client: null,
+        clientId: null,
+        method: "session/prompt",
+        params,
+        done,
+      };
+      this.pending.set(id, pending);
+      if (queued) s.queued.push({ id, pending });
+      else run.link.send({ jsonrpc: "2.0", id, method: "session/prompt", params });
+    });
+    void answer.then((msg) => {
+      this.promptEnded(sessionId, msg);
       if (!this.isViewed(sessionId)) this.maybeIdle(sessionId);
     });
   }
@@ -1045,7 +1182,9 @@ export class AgentHub {
   private promptEnded(sessionId: string, answer: RpcMessage): void {
     const s = this.sessions.get(sessionId);
     if (!s) return; // its agent stopped; agentGone has dealt with it
-    // A message sent mid-turn overlaps the first: busy until the last one is done.
+    clearTimeout(s.stopTimer);
+    s.stopTimer = undefined;
+    // A queued message starts now: busy until the last one is done.
     const wasBusy = s.busy;
     s.prompts = Math.max(0, s.prompts - 1);
     s.busy = s.prompts > 0;
@@ -1059,8 +1198,39 @@ export class AgentHub {
         this.announceTurnDone(sessionId, answer);
         this.notifyTurnDone(sessionId, answer);
       }
+    } else {
+      this.startNextPrompt(s);
     }
     this.announce();
+  }
+
+  /** Send a conversation's next queued prompt to its agent. */
+  private startNextPrompt(s: Live): void {
+    const next = s.queued.shift();
+    if (!next) return;
+    const run = this.running.get(next.pending.agent);
+    if (run) {
+      // The next message's answer (and notification) start fresh.
+      s.answer = "";
+      s.notified = false;
+      run.link.send({
+        jsonrpc: "2.0",
+        id: next.id,
+        method: next.pending.method,
+        params: next.pending.params,
+      });
+      return;
+    }
+    // The agent stopped just now; fail this one like the others.
+    this.pending.delete(next.id);
+    const error = { code: -32000, message: "agent stopped" };
+    const { pending } = next;
+    if (pending.done) pending.done({ error });
+    else {
+      if (pending.client && pending.clientId !== null && this.clients.has(pending.client.device.id))
+        pending.client.device.send({ jsonrpc: "2.0", id: pending.clientId, error });
+      this.promptEnded(s.id, { error });
+    }
   }
 
   /** Tell the person an agent finished, unless it already notified them itself. */
@@ -1202,6 +1372,7 @@ export class AgentHub {
     if (live && run && caps.close) await this.ask(agentId, "session/close", { sessionId });
     if (live) {
       clearTimeout(live.idleTimer);
+      clearTimeout(live.stopTimer);
       this.sessions.delete(sessionId);
     }
 
@@ -1429,12 +1600,25 @@ export class AgentHub {
       // A device that has moved to another conversation (or Start fresh)
       // doesn't get to cancel this one's question for everyone else.
       if (client.session !== p.sessionId) return;
+      // An older app doesn't know elicitation/create and answers with an error.
+      // That device just can't show the form; keep waiting for the others.
+      if (p.form && msg.error) {
+        p.sentTo.delete(client);
+        return;
+      }
       this.permissions.delete(p.key);
       this.clearNotification(p.notificationId);
       if (p.notificationId) this.notifications.remove(p.notificationId);
       if (![...this.permissions.values()].some((x) => x.sessionId === p.sessionId))
         this.notifications.removePermissions(p.sessionId);
+      const formAnswer = p.form ? formResult(msg.result, msg.error) : null;
       if (p.own) p.own({ option: msg.result?.outcome?.optionId ?? null, peer: peerOf(client) });
+      else if (p.form)
+        this.running.get(p.agent)?.link.send({
+          jsonrpc: "2.0",
+          id: p.agentId,
+          result: formAnswer,
+        });
       else
         this.running
           .get(p.agent)
@@ -1442,6 +1626,20 @@ export class AgentHub {
       const optionId = msg.result?.outcome?.optionId ?? null;
       for (const [other, otherId] of p.sentTo) {
         if (other === client || !this.clients.has(other.device.id)) continue;
+        if (p.form) {
+          other.device.send({
+            jsonrpc: "2.0",
+            method: "_karm/form_resolved",
+            params: {
+              sessionId: p.sessionId,
+              formId: p.key,
+              toolCallId: p.params?.toolCallId,
+              result: formAnswer,
+              by: client.device.name,
+            },
+          });
+          continue;
+        }
         other.device.send({
           jsonrpc: "2.0",
           method: "_karm/permission_resolved",
@@ -1467,6 +1665,7 @@ export class AgentHub {
 
     if (msg.method && msg.id !== undefined && msg.id !== null) {
       if (msg.method === "session/request_permission") return this.askPermission(agentId, msg);
+      if (msg.method === "elicitation/create") return this.askForm(agentId, msg);
       // We don't offer files or terminals to agents; they use their own tools.
       this.running.get(agentId)?.link.send({
         jsonrpc: "2.0",
@@ -1598,8 +1797,7 @@ export class AgentHub {
         break;
       }
       case "session/prompt":
-        this.promptEnded(p.params?.sessionId, msg);
-        break;
+        break; // answered below, after the device hears back
       case "session/set_config_option":
         if (ok && p.params?.configId !== "mode" && typeof p.params?.value === "string")
           this.opts.remember?.(agentId, p.params.configId, p.params.value);
@@ -1628,6 +1826,7 @@ export class AgentHub {
 
     if (p.client && p.clientId !== null && this.clients.has(p.client.device.id))
       p.client.device.send({ ...msg, id: p.clientId });
+    if (p.method === "session/prompt") this.promptEnded(p.params?.sessionId, msg);
   }
 
   private askPermission(agentId: string, msg: RpcMessage): void {
@@ -1664,16 +1863,42 @@ export class AgentHub {
     this.show(perm, what ? `Wants to run: ${what}` : "Open Karm to answer its question.");
   }
 
+  /** An ACP `elicitation/create` form, e.g. opencode's question tool with choices. */
+  private askForm(agentId: string, msg: RpcMessage): void {
+    const params = msg.params ?? {};
+    const sessionId = String(params.sessionId ?? "");
+    const decline = () =>
+      this.running.get(agentId)?.link.send({
+        jsonrpc: "2.0",
+        id: msg.id,
+        result: { action: "decline" },
+      });
+    if (!sessionId || (params.mode && params.mode !== "form")) return decline();
+    const perm: Permission = {
+      key: this.nextId("form"),
+      agent: agentId,
+      sessionId,
+      agentId: msg.id!,
+      params,
+      form: true,
+      sentTo: new Map(),
+    };
+    this.show(perm, formSummary(params));
+  }
+
   /** Put a question to the person: on the devices viewing its conversation, and as a notification. */
   private show(perm: Permission, body: string): void {
     const { sessionId, agent } = perm;
+    const form = !!perm.form;
     this.permissions.set(perm.key, perm);
     for (const c of this.clients.values())
       if (c.session === sessionId) this.showPermission(perm, c);
     perm.notificationId = this.notify({
-      title: `${this.shortName(agent)} needs your approval`,
+      title: form
+        ? `${this.shortName(agent)} has a question`
+        : `${this.shortName(agent)} needs your approval`,
       body,
-      kind: "permission",
+      kind: form ? "question" : "permission",
       sessionId,
       agent,
     }).id;
@@ -1786,11 +2011,20 @@ export class AgentHub {
     if (perm.sentTo.has(client)) return;
     const id = this.nextId("p");
     perm.sentTo.set(client, id);
+    const params = perm.form
+      ? {
+          ...perm.params,
+          _meta: {
+            ...(perm.params?._meta ?? {}),
+            karm: { ...(perm.params?._meta?.karm ?? {}), formId: perm.key },
+          },
+        }
+      : perm.params;
     client.device.send({
       jsonrpc: "2.0",
       id,
-      method: "session/request_permission",
-      params: perm.params,
+      method: perm.form ? "elicitation/create" : "session/request_permission",
+      params,
     });
   }
 
@@ -1799,7 +2033,7 @@ export class AgentHub {
   private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, agent, busy: false, prompts: 0, answer: "", replayTo: null };
+      s = { id, agent, busy: false, prompts: 0, queued: [], answer: "", replayTo: null };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);
@@ -1814,7 +2048,13 @@ export class AgentHub {
   private view(client: Client, sessionId: string | null): void {
     const left = client.session;
     client.session = sessionId;
-    if (left && left !== sessionId) this.maybeIdle(left);
+    if (left && left !== sessionId) {
+      // A question it was shown is sent again when it opens that conversation
+      // again, since the app starts with an empty conversation view.
+      for (const perm of this.permissions.values())
+        if (perm.sessionId === left) perm.sentTo.delete(client);
+      this.maybeIdle(left);
+    }
     this.announce();
   }
 
@@ -1890,6 +2130,45 @@ export class AgentHub {
 }
 
 const callKey = (token: string, id: unknown) => `${token} ${JSON.stringify(id)}`;
+
+/** A device's reply to an `elicitation/create` request, in the shape ACP expects. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function formResult(result: any, error: unknown): Record<string, unknown> {
+  if (error) return { action: "cancel" };
+  if (!result || typeof result !== "object") return { action: "cancel" };
+  if (result.action === "accept")
+    return {
+      action: "accept",
+      content: result.content && typeof result.content === "object" ? result.content : {},
+    };
+  if (result.action === "decline") return { action: "decline" };
+  return { action: "cancel" };
+}
+
+/** A short line for a form question's notification, from its first field. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function formSummary(params: any): string {
+  const props = params?.requestedSchema?.properties;
+  if (props && typeof props === "object") {
+    const keys = Object.keys(props).filter(
+      (key) => !(key.endsWith("_custom") && Object.hasOwn(props, key.slice(0, -"_custom".length))),
+    );
+    for (const key of keys) {
+      const field = props[key];
+      if (!field || typeof field !== "object") continue;
+      const text =
+        typeof field.description === "string" && field.description.trim()
+          ? field.description.trim()
+          : typeof field.title === "string" && field.title.trim()
+            ? field.title.trim()
+            : "";
+      if (!text) continue;
+      return keys.length > 1 ? `${text} (+${keys.length - 1} more)` : text;
+    }
+  }
+  if (typeof params?.message === "string" && params.message.trim()) return params.message.trim();
+  return "Open Karm to answer its question.";
+}
 
 const peerOf = (c: Client): string => c.device.peer ?? c.device.id;
 
