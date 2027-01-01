@@ -78,6 +78,7 @@ import { teamSdk } from "./sharing";
 const homeNode = (file: string): Promise<any> =>
   import(/* @vite-ignore */ resolve(process.cwd(), "../home-node/src", file));
 
+const told = { said: [] as string[], fail: false };
 const asks = () => useOrgAsks.getState().asks;
 const kinds = () => asks().map((a) => a.request.kind);
 let boards: any;
@@ -91,6 +92,7 @@ beforeEach(async () => {
   localStorage.clear();
   world.events = [];
   world.refuse = false;
+  Object.assign(told, { said: [], fail: false });
   world.sk = generateSecretKey();
   me = getPublicKey(world.sk);
   useAuthStore.setState({ pubkey: me, locked: false });
@@ -114,6 +116,11 @@ beforeEach(async () => {
   ).project.id;
   world.projects = projects.list();
   world.computer = (what, params) => {
+    if (what === "board/reply") {
+      if (told.fail) throw new Error("It's being reviewed.");
+      told.said.push((params as { text: string }).text);
+      return {};
+    }
     if (what !== "share/bring") throw new Error(what);
     return org.bring(id, params);
   };
@@ -248,6 +255,58 @@ describe("an agent on an organization's project", () => {
     const before = world.signed;
     await expect(syncOrgProject(id, { all: true })).rejects.toThrow("doesn't sign");
     expect(world.signed).toBe(before);
+  });
+
+  it("hears from you in your own words, signed here and said once", async () => {
+    await plan();
+    told.fail = true;
+    await expect(own().replyToCard!(id, "plan", "x")).rejects.toThrow("reviewed");
+    const writes = own();
+    await expect(writes.replyToCard!(id, "plan", "Shorter")).rejects.toThrow("reviewed");
+    told.fail = false;
+    await writes.replyToCard!(id, "plan", "Shorter");
+    expect(told.said).toEqual(["Shorter"]);
+    expect(asks()).toEqual([]);
+    const { comments } = await everyone();
+    expect(comments.map((c) => c.content).sort()).toEqual(["Shorter", "x"]);
+    expect(boards.card(id, "plan").comments).toHaveLength(2);
+  });
+
+  it("asks about your own words if they're only on the computer, and moves them along", async () => {
+    await plan();
+    const mine = (text: string) =>
+      boards.comment(id, "plan", "person", "Ben", text, { pubkey: me, name: "Ben" });
+    mine("From before");
+    allowCard(id, "plan", "card");
+    await syncOrgProject(id);
+    expect(asks()).toMatchObject([{ says: "Add this to “Plan” as your own comment?" }]);
+    await answerAsk(asks()[0], "once");
+    mine("Moved along");
+    await syncOrgProject(id, { all: true });
+    expect((await everyone()).comments).toHaveLength(2);
+  });
+
+  it("is asked about again once its work is over, also if that was before you answered", async () => {
+    await plan();
+    boards.assign(id, "plan", "claude", "s1", { pubkey: me, name: "Ben" });
+    say("Done");
+    await syncOrgProject(id);
+    while (asks().length) await answerAsk(asks()[0], "card");
+    say("Something else");
+    await syncOrgProject(id);
+    expect(kinds()).toEqual(["comment"]);
+  });
+
+  it("isn't held up by something that can't be signed", async () => {
+    await plan();
+    say("Fine");
+    const real = world.computer;
+    world.computer = (what, params) => {
+      const answer = real(what, params) as any;
+      return { ...answer, requests: [{ kind: "role" }, ...answer.requests] };
+    };
+    await expect(syncOrgProject(id)).rejects.toThrow("doesn't sign");
+    expect(kinds()).toEqual(["comment"]);
   });
 
   it("does nothing while Karm is locked, or for another account", async () => {

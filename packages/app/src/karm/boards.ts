@@ -8,7 +8,7 @@ import { createContext, useCallback, useEffect, useMemo, useRef, useState } from
 import type { Account, Author } from "./accounts";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { readColumns, type Column } from "./columns";
-import { allowCard } from "./orgRequests";
+import { agentStarted, allowCard, endAllowance } from "./orgRequests";
 
 export interface CardLink {
   id: string;
@@ -204,9 +204,16 @@ export const assignCard = (projectId: string, cardId: string, person: string, as
  * Putting an agent on a card is also a yes to saying so on an organization's
  * board: whose card it is, and where it stands. What the agent writes isn't.
  */
-const withStatus = (projectId: string, cardId: string, what: string, params: object) => {
-  allowCard(projectId, cardId, "status");
-  return board(what)(projectId, { cardId, ...params });
+const withStatus = async (projectId: string, cardId: string, what: string, params: object) => {
+  allowCard(projectId, cardId, "status", true);
+  try {
+    const done = await board(what)(projectId, { cardId, ...params });
+    agentStarted(projectId, cardId);
+    return done;
+  } catch (e) {
+    endAllowance(projectId, cardId);
+    throw e;
+  }
 };
 /** Start an agent on a card, in a conversation of its own. */
 export const giveCard = (projectId: string, cardId: string, agent?: string, model?: string) =>
@@ -231,6 +238,8 @@ export interface CardWrites {
   unlinkFromCard: typeof unlinkFromCard;
   deleteCard: typeof deleteCard;
   assignCard: typeof assignCard;
+  /** If telling its agent something takes more than asking the computer. */
+  replyToCard?: typeof replyToCard;
   /** There's no computer: no agents, docs or conversations. */
   away?: boolean;
 }

@@ -12,20 +12,21 @@ import { useAuthStore } from "../stores";
 
 import { karmRequest, useAgentStore } from "./agentStore";
 import { useOrgAsks, type Ask, type AskAnswer } from "./askStore";
-import type { CardWrites } from "./boards";
+import { replyToCard, type CardWrites } from "./boards";
 import { columnsOn } from "./columns";
 import {
   allowCard,
   describeRequest,
-  endAllowance,
+  endFinished,
   forgetAllowances,
   isAllowed,
   readRequest,
+  withOwnName,
   type OrgRequest,
 } from "./orgRequests";
 import { orgBoards, useOrgsStore } from "./orgs";
 import { message } from "./projectParts";
-import { fetchShared, sharedWrites, type SharedBoard } from "./sharedBoard";
+import { fetchShared, ownName, sharedWrites, type SharedBoard } from "./sharedBoard";
 import { NotOnProjectError, teamSdk } from "./sharing";
 
 const setAsks = (projectId: string, asks: Ask[]) =>
@@ -33,14 +34,10 @@ const setAsks = (projectId: string, asks: Ask[]) =>
     asks: [...s.asks.filter((a) => a.projectId !== projectId), ...asks],
   }));
 
-/** Cards an agent was working on when the computer last said. */
-const working = new Map<string, Set<string>>();
-
 useAuthStore.subscribe((s, before) => {
   // What was allowed was for the account in use then.
   if (!before.pubkey || s.pubkey === before.pubkey) return;
   forgetAllowances();
-  working.clear();
   useOrgAsks.setState({ asks: [] });
 });
 
@@ -115,10 +112,20 @@ export function ownWrites(
       // It's with everyone. The computer hears of it again if this doesn't get through.
       await syncOrgProject(projectId).catch(() => {});
     };
+  const commentOnCard = thenSync(writes.commentOnCard);
+  /** Everyone has it, but the agent couldn't be told. Trying again doesn't say it twice. */
+  const untold = new Map<string, string>();
   return {
     addCard: thenSync(writes.addCard),
     updateCard: thenSync(writes.updateCard),
-    commentOnCard: thenSync(writes.commentOnCard),
+    commentOnCard,
+    async replyToCard(id, cardId, text) {
+      if (untold.get(cardId) !== text) await commentOnCard(id, cardId, text);
+      untold.set(cardId, text);
+      const told = await replyToCard(id, cardId, text);
+      untold.delete(cardId);
+      return told;
+    },
     linkToCard: thenSync(writes.linkToCard),
     unlinkFromCard: thenSync(writes.unlinkFromCard),
     deleteCard: thenSync(writes.deleteCard),
@@ -132,8 +139,10 @@ async function sign(
   board: KanbanBoard,
   cards: Map<string, KanbanCard>,
   r: OrgRequest,
+  name: string,
 ): Promise<void> {
-  const { cardId, kind, draft, comment } = r;
+  const { cardId, kind, comment } = r;
+  const draft = { ...r.draft, extraTags: withOwnName(r.draft.extraTags, name) };
   if (comment)
     return void (await teamSdk.createComment(board, cardId, {
       ...comment,
@@ -203,10 +212,17 @@ async function syncNow(
       sent,
       ...forComputer(now),
     });
-    const requests = (answer.requests ?? []).map(readRequest);
-    const before = working.get(projectId) ?? new Set();
+    // One that can't be signed doesn't hold up the others.
+    let unreadable: string | undefined;
+    const requests = (answer.requests ?? []).flatMap((raw) => {
+      try {
+        return [readRequest(raw)];
+      } catch (e) {
+        unreadable = message(e);
+        return [];
+      }
+    });
     const busy = new Set(answer.working ?? []);
-    working.set(projectId, busy);
 
     const cards = new Map(now.raw.map((c) => [c.id, c]));
     sent = [];
@@ -217,7 +233,7 @@ async function syncNow(
       if (!(all || yes.has(exactly(r)) || isAllowed(projectId, r))) continue;
       if (useAuthStore.getState().pubkey !== pubkey) throw new Error("The account changed.");
       try {
-        await sign(now.board, cards, r);
+        await sign(now.board, cards, r, ownName(pubkey));
         sent.push(r.id);
       } catch (e) {
         problems.set(exactly(r), message(e));
@@ -228,9 +244,11 @@ async function syncNow(
       deny = [];
       continue;
     }
-    // Its work is over, and so is what was allowed for it.
-    for (const id of before)
-      if (!busy.has(id) && !requests.some((r) => r.cardId === id)) endAllowance(projectId, id);
+    endFinished(projectId, (id) => {
+      if (busy.has(id)) return "working";
+      const agent = cards.get(id)?.rawTags.find((t) => t[0] === "karm-agent");
+      return agent?.[1] && agent[2] === pubkey ? "over" : "none";
+    });
 
     const columns = columnsOn(now.board);
     const org = useOrgsStore.getState().orgs.find((o) => o.id === orgId)?.name ?? "";
@@ -245,11 +263,13 @@ async function syncNow(
         ...describeRequest(request, {
           card: cards.get(request.cardId),
           columnName: (id) => columns.find((c) => c.id === id)?.name ?? id,
+          me: pubkey,
           personName: (p) => (p === pubkey ? "You" : profileName(p)),
         }),
       })),
     );
-    if (problems.size) throw new Error([...problems.values()][0]);
+    const problem = [...problems.values()][0] ?? unreadable;
+    if (problem) throw new Error(problem);
     return;
   }
 }

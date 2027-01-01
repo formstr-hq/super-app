@@ -28,7 +28,7 @@ import {
   giveCard,
   hasFindings,
   listDocs,
-  replyToCard,
+  replyToCard as tellAgent,
   useCardActivity,
   useReviewerAsking,
   type CardLink,
@@ -165,8 +165,16 @@ export function ProjectCardDialog({
   onAskReview?: (agent: string, instructions: string, folder?: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
-  const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, assignCard, away } =
-    useContext(CardWritesContext);
+  const {
+    updateCard,
+    commentOnCard,
+    linkToCard,
+    unlinkFromCard,
+    deleteCard,
+    assignCard,
+    replyToCard = tellAgent,
+    away,
+  } = useContext(CardWritesContext);
   const navigate = useNavigate();
   const agents = useAgentStore((s) => s.agents);
   const openConversation = useAgentStore((s) => s.openConversation);

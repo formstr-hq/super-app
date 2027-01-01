@@ -759,7 +759,8 @@ export class CardWork {
     try {
       await this.claim(project.id, card.id, this.projects.accountOf(project.id));
       await this.inTime(this.talk.open(card.sessionId, card.agent, project.folder));
-      this.comment(project.id, card.id, said);
+      // In an organization the person's app has signed it for everyone by now.
+      if (!project.shared?.org) this.comment(project.id, card.id, said);
       // From here on it works for whoever asked.
       const me = this.projects.accountOf(project.id);
       this.boards.grant(project.id, card.sessionId, me);

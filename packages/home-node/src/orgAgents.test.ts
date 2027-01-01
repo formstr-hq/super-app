@@ -225,6 +225,15 @@ describe("agents on an organization's project", () => {
     await until(() => card(ben, "Plan")!.comments.some((c) => c.text === "Any news?"));
   }, 30_000);
 
+  it("hear what you tell them, without the computer writing it on the card as you", async () => {
+    const { asha, ben } = await acme();
+    const id = await both(asha, ben, "Plan", ben);
+    await ben.give("Plan");
+    await ben.work.request("_karm/board/reply", { projectId: ben.id, cardId: id, text: "Shorter" });
+    expect(ben.said.at(-1)).toContain("Shorter");
+    expect(card(ben, "Plan")!.comments.filter((c) => c.by === "person")).toEqual([]);
+  }, 30_000);
+
   it("keep the board on this computer when the project is deleted, and say so", async () => {
     const { asha, ben, ashaOrg } = await acme();
     await both(asha, ben, "Plan");
