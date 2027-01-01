@@ -54,37 +54,91 @@ const mimeForName = (name: string) =>
   MIME_BY_EXTENSION[/\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? ""] ??
   "application/octet-stream";
 
+/** Index of the bracket/paren matching the one at `open`, honoring nesting and escapes. */
+function matching(text: string, open: number, opener: string, closer: string): number {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === opener) depth++;
+    else if (ch === closer && --depth === 0) return i;
+  }
+  return -1;
+}
+
+const isChatAttachmentUrl = (url: string): boolean => {
+  if (!/^file:/i.test(url)) return false;
+  let path = url;
+  try {
+    path = decodeURIComponent(url);
+  } catch {
+    /* check the raw URL below */
+  }
+  return /(?:^|[\\/])\.karm[\\/]attachments[\\/]/.test(path);
+};
+
 /**
  * Real agents replay file attachments as markdown links to the saved copy.
- * Pull them out of the message so they show as attachments instead of raw URLs.
+ * Pull links to saved chat attachments out of the message so they show as
+ * attachments, leaving every other markdown link exactly as written.
  */
 export function splitFileLinks(text: string): {
   text: string;
   links: IncomingAttachment[];
 } {
   const links: IncomingAttachment[] = [];
-  if (!text.includes("](file://")) return { text, links };
-  const cleaned = text.replace(
-    /\[@?([^\]]+)\]\((file:\/\/[^)]+)\)/g,
-    (_all, raw: string, uri: string) => {
-      let name = raw;
+  let out = "";
+  let at = 0;
+  for (let i = 0; i < text.length; ) {
+    const open = text.indexOf("[", i);
+    if (open === -1) break;
+    const labelEnd = matching(text, open, "[", "]");
+    if (labelEnd === -1 || text[labelEnd + 1] !== "(") {
+      i = open + 1;
+      continue;
+    }
+    const urlEnd = matching(text, labelEnd + 1, "(", ")");
+    if (urlEnd === -1) {
+      i = open + 1;
+      continue;
+    }
+    const rawUrl = text.slice(labelEnd + 2, urlEnd).trim();
+    if (!isChatAttachmentUrl(rawUrl)) {
+      i = urlEnd + 1;
+      continue;
+    }
+    out += text.slice(at, open);
+    const rawLabel = text.slice(open + 1, labelEnd);
+    let name = rawLabel.startsWith("@") ? rawLabel.slice(1) : rawLabel;
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+      /* keep the raw name */
+    }
+    if (!name) {
       try {
-        name = decodeURIComponent(raw);
+        name = decodeURIComponent(rawUrl.split("/").pop() ?? "file");
       } catch {
-        /* keep the raw name */
+        name = "file";
       }
-      const mime = mimeForName(name);
-      links.push({
-        name,
-        mime,
-        size: 0,
-        kind: /^image\//i.test(mime) ? "image" : "file",
-        uri,
-      });
-      return "";
-    },
-  );
-  return { text: links.length ? cleaned.replace(/[ \t]+$/gm, "").trimEnd() : text, links };
+    }
+    const mime = mimeForName(name);
+    links.push({
+      name,
+      mime,
+      size: 0,
+      kind: /^image\//i.test(mime) ? "image" : "file",
+      uri: rawUrl,
+    });
+    at = urlEnd + 1;
+    i = urlEnd + 1;
+  }
+  if (!links.length) return { text, links };
+  out += text.slice(at);
+  return { text: out.replace(/[ \t]+$/gm, "").trimEnd(), links };
 }
 
 function readBytes(file: File): Promise<Uint8Array> {

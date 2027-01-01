@@ -243,6 +243,8 @@ let streaming: {
 } | null = null;
 /** Messages already sent over the current connection. */
 let onTheWay = new Set<string>();
+/** Restores and sends queued messages one at a time, in their order. */
+let deliveryChain: Promise<void> = Promise.resolve();
 /** Automatic reconnection after a dropped connection. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
@@ -550,30 +552,19 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }
   };
 
-  const deliver = async (c: AcpClient, m: Unsent) => {
+  const deliver = async (
+    c: AcpClient,
+    m: Unsent,
+    attachments: ChatAttachment[] | undefined = m.attachments,
+  ) => {
     const tabKey = get().activeTabKey;
     const promptSession = c.currentSession;
+    if (client !== c || !promptSession) {
+      onTheWay.delete(m.id);
+      return;
+    }
     const stillActive = () =>
       client === c && get().activeTabKey === tabKey && c.currentSession === promptSession;
-    let attachments = m.attachments;
-    if (attachments?.some((a) => !a.data)) {
-      try {
-        attachments = await hydrateAttachments(attachments);
-      } catch (e) {
-        removeUnsent(m.id);
-        set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
-        if (stillActive()) {
-          set({ status: "ready" });
-          push({
-            kind: "note",
-            id: uuid(),
-            text:
-              (e as Error)?.message ?? "An attached file couldn't be restored. Attach it again.",
-          });
-        }
-        return;
-      }
-    }
     onTheWay.add(m.id);
     changeUnsent(m.id, { tried: true });
     streaming = null;
@@ -615,7 +606,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         id: uuid(),
         text: "That didn't go through. Try again.",
         retry: m.text,
-        ...(m.attachments?.length ? { retryAttachments: m.attachments } : {}),
+        ...(attachments?.length ? { retryAttachments: attachments } : {}),
       });
     } finally {
       clearTimeout(slow);
@@ -630,8 +621,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const flush = () => {
     const c = client;
     if (!c?.currentSession || get().loading || get().starting) return;
+    const sessionId = c.currentSession;
     for (const m of unsentHere()) {
-      if (m.sessionId !== c.currentSession || m.ask || onTheWay.has(m.id)) continue;
+      if (m.sessionId !== sessionId || m.ask || onTheWay.has(m.id)) continue;
       if (m.tried && !c.messageIds) {
         // This computer can't recognise a repeat: look, and ask if it isn't there.
         const there = get().items.some(
@@ -651,7 +643,66 @@ export const useAgentStore = create<AgentState>((set, get) => {
       } else if (Date.now() - m.at > ASK_AFTER_MS) {
         changeUnsent(m.id, { ask: true });
         patch(m.id, { unsent: "ask" } as Partial<AgentItem>);
-      } else void deliver(c, m);
+      } else {
+        // Reserve the place before restoring bytes, so another flush can't send it twice.
+        onTheWay.add(m.id);
+        deliveryChain = deliveryChain
+          .then(async () => {
+            if (client !== c || c.currentSession !== sessionId) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            if (!unsentHere().some((x) => x.id === m.id)) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            let attachments = m.attachments;
+            if (attachments?.some((a) => !a.data)) {
+              try {
+                attachments = await hydrateAttachments(attachments);
+              } catch {
+                onTheWay.delete(m.id);
+                if (client !== c || c.currentSession !== sessionId) return;
+                if (m.text.trim()) {
+                  // Bytes never reached the device: keep and send what you wrote.
+                  changeUnsent(m.id, { attachments: undefined });
+                  patch(m.id, { attachments: undefined } as Partial<AgentItem>);
+                  push({
+                    kind: "note",
+                    id: uuid(),
+                    text: "An attached file couldn't be restored, so the text was sent without it.",
+                  });
+                  void deliver(c, { ...m, attachments: undefined }, undefined);
+                } else {
+                  removeUnsent(m.id);
+                  set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+                  if (client === c) {
+                    set({ status: "ready" });
+                    push({
+                      kind: "note",
+                      id: uuid(),
+                      text: "An attached file couldn't be restored. Attach it again.",
+                    });
+                  }
+                }
+                return;
+              }
+            }
+            if (client !== c || c.currentSession !== sessionId) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            if (!unsentHere().some((x) => x.id === m.id)) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            // Synchronously writes the prompt before returning; next item waits its turn.
+            void deliver(c, m, attachments);
+          })
+          .catch(() => {
+            onTheWay.delete(m.id);
+          });
+      }
     }
   };
 
@@ -1137,6 +1188,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
                 mine: true,
               });
           client = c;
+          deliveryChain = Promise.resolve();
           readyAt = Date.now();
           // Pick up notifications sent while this device was closed or asleep.
           void fetchMissedNotifications(c, node.npub);

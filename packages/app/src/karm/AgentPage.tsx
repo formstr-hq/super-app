@@ -1068,25 +1068,32 @@ export function AgentPage() {
   const pickFiles = async (picked: File[]) => {
     setAttachProblem(null);
     if (!picked.length) return;
-    if (attachments.length + picked.length > MAX_CHAT_ATTACHMENTS) {
-      setAttachProblem(`Attach at most ${MAX_CHAT_ATTACHMENTS} files in one message.`);
-      return;
-    }
     setAttaching(true);
     try {
       const next: ChatAttachment[] = [];
+      const problems: string[] = [];
       let total = attachments.reduce((sum, a) => sum + a.size, 0);
+      let count = attachments.length;
       for (const file of picked) {
-        const attachment = await attachmentFromFile(file);
-        total += attachment.size;
-        if (total > MAX_CHAT_ATTACHMENT_TOTAL) {
-          throw new Error("Those files are too large together. Attach up to 20 MB at once.");
+        if (count >= MAX_CHAT_ATTACHMENTS) {
+          problems.push(`Attach at most ${MAX_CHAT_ATTACHMENTS} files in one message.`);
+          break;
         }
-        next.push(attachment);
+        try {
+          const attachment = await attachmentFromFile(file);
+          if (total + attachment.size > MAX_CHAT_ATTACHMENT_TOTAL) {
+            problems.push("Those files are too large together. Attach up to 20 MB at once.");
+            continue;
+          }
+          total += attachment.size;
+          count++;
+          next.push(attachment);
+        } catch (e) {
+          problems.push((e as Error)?.message ?? "That file couldn't be attached.");
+        }
       }
-      updateAttachments((shown) => [...shown, ...next]);
-    } catch (e) {
-      setAttachProblem((e as Error)?.message ?? "That file couldn't be attached.");
+      if (next.length) updateAttachments((shown) => [...shown, ...next]);
+      if (problems.length) setAttachProblem([...new Set(problems)].join(" "));
     } finally {
       setAttaching(false);
     }

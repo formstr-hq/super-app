@@ -36,9 +36,10 @@ describe("chat attachments", () => {
     expect(attachmentSize(2_000_000)).toBe("2.0 MB");
   });
 
-  it("turns replayed file links back into attachments", () => {
+  it("turns replayed attachment links back into attachments", () => {
     const replayed =
       "What colour is it?[@orange%20one.png](file:///work/.karm/attachments/m/orange%20one.png)" +
+      "[@photo%20(1).png](file:///work/.karm/attachments/m/photo%20(1).png)" +
       "[@notes.txt](file:///work/.karm/attachments/m/notes.txt)";
     const { text, links } = splitFileLinks(replayed);
     expect(text).toBe("What colour is it?");
@@ -51,6 +52,13 @@ describe("chat attachments", () => {
         uri: "file:///work/.karm/attachments/m/orange%20one.png",
       },
       {
+        name: "photo (1).png",
+        mime: "image/png",
+        size: 0,
+        kind: "image",
+        uri: "file:///work/.karm/attachments/m/photo%20(1).png",
+      },
+      {
         name: "notes.txt",
         mime: "text/plain",
         size: 0,
@@ -59,5 +67,17 @@ describe("chat attachments", () => {
       },
     ]);
     expect(splitFileLinks("No links here")).toEqual({ text: "No links here", links: [] });
+  });
+
+  it("leaves user-written file links and other markdown alone", () => {
+    const typed =
+      "Please read [the spec](file:///home/me/spec.md) and [docs](https://example.com/a_(b)) before";
+    expect(splitFileLinks(typed)).toEqual({ text: typed, links: [] });
+    const mixed =
+      "See [the spec](file:///home/me/spec.md) and [@a.png](file:///w/.karm/attachments/1/a.png) now";
+    expect(splitFileLinks(mixed)).toMatchObject({
+      text: "See [the spec](file:///home/me/spec.md) and  now",
+      links: [{ name: "a.png", kind: "image" }],
+    });
   });
 });
