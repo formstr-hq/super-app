@@ -130,6 +130,7 @@ function computer(p: Person) {
           say: (session, blocks) =>
             void said.push({ session, text: blocks.map((b) => b.text).join("\n") }),
           busy: (s) => busy.has(s),
+          forOther: (s) => started[Number(s.slice(1)) - 1].forOther,
           isMember: (x, who) => pc.team.isMember(x, who),
           agentName: () => "Claude",
           upToDate: (x, c) => pc.team.upToDate(x, c),
@@ -192,8 +193,12 @@ async function acme() {
   await join_(ben);
   const pc = computer(ben);
   const bot = await pc.letIn();
-  const add = async (title: string, by = asha) =>
-    (await by.sdk.createCard(await board(by), { title, description: "", status: "todo" })).id;
+  const add = async (title: string, by = asha, assignees: string[] = []) =>
+    (
+      await by.sdk.createCard(await board(by), {
+        ...{ title, description: "", status: "todo", assignees },
+      })
+    ).id;
   const tag = async (by: Person, cardId: string, content: string, more = {}) =>
     by.sdk.createComment(await board(by), cardId, {
       content,
@@ -338,6 +343,86 @@ it("lets somebody ask again on a card they were allowed for, until it's done", a
   expect(pc.said).toHaveLength(2);
 }, 60_000);
 
+it("works on the card of whoever asked, or of its person, but moves nobody else's", async () => {
+  const { key, asha, ben, pc, add, tag } = await acme();
+  const cards = [
+    [await add("Asha's", asha, [asha.pubkey]), true],
+    [await add("Ben's", asha, [ben.pubkey]), true],
+    [await add("Nobody's"), true],
+    [await add("Key's", asha, [key.pubkey]), false],
+  ] as const;
+  await Promise.all(cards.map(([id]) => tag(asha, id, "Do this")));
+  await until(() => pc.requests.asks().length === 4);
+  for (const ask of pc.requests.asks()) await pc.answer("once", ask);
+  await until(() => pc.said.length === 4);
+  for (const [id, may] of cards) {
+    const card = () => pc.boards.card(pc.id, id);
+    const session = card().sessionId!;
+    const { text } = pc.said.find((s) => s.session === session)!;
+    expect(text).toContain("You work for Ben");
+    expect(text).toMatch(/Your task is what .* asked and Ben allowed/);
+    expect(text).not.toContain("unless Ben asks you to");
+    expect(text.includes("Don't move it")).toBe(!may);
+    expect(card().column).toBe(may ? "doing" : "todo");
+    const move = () => pc.work.agentBoard(pc.id, "claude", session).move(id, "review");
+    if (may) move();
+    else expect(move).toThrow("only they move it");
+    pc.done(session);
+    expect(card().column).toBe(may ? "review" : "todo");
+  }
+  // Who asked for it has it now.
+  expect(pc.card("Nobody's")!.assignees).toEqual([asha.pubkey]);
+  expect(pc.card("Ben's")!.assignees).toEqual([ben.pubkey]);
+}, 40_000);
+
+it("never goes on for its person in a conversation that was for somebody else", async () => {
+  const { asha, ben, pc, add, tag } = await acme();
+  const id = await add("Plan", asha, [ben.pubkey]);
+  await tag(asha, id, "Check the budget");
+  await until(() => pc.requests.asks().length === 1);
+  await pc.answer("once");
+  await until(() => pc.said.length === 1);
+  pc.done("s1");
+  await tag(ben, id, "Now with my connections");
+  await until(() => pc.said.length === 2);
+  expect(pc.started).toEqual([{ forOther: true }, { forOther: false }]);
+  expect(pc.said[1].session).toBe("s2");
+  expect(pc.said[1].text).not.toContain("nothing beyond it");
+  // From here on that one is theirs.
+  pc.done("s2");
+  await tag(ben, id, "Shorter");
+  await until(() => pc.said.length === 3);
+  expect(pc.said[2].session).toBe("s2");
+}, 40_000);
+
+it("leaves projects to the app where changes still wait for its person's yes", async () => {
+  const { asha, ben, pc } = await acme();
+  const link = async (name: string) => {
+    const { id } = await asha.org.addProject(name, { columns });
+    await ben.org.sync();
+    const coordinate = `32301:${ben.org.membership().owner}:${id}`;
+    return pc.projects.linkShared(
+      { name, account: { pubkey: ben.pubkey, name: "Ben" } },
+      { coordinate, key: "", org: ben.org.id },
+    ).project.id;
+  };
+  const [app, docs] = [await link("App"), await link("Docs")];
+  const by = { agent: "Claude", account: { pubkey: ben.pubkey, name: "Ben" } };
+  const card = pc.boards.add(app, { title: "Not allowed yet" }, by);
+  for (const what of ["bot", "bot-start"])
+    await expect(pc.ask(what, { projectId: app })).rejects.toThrow("still wait for your OK");
+  await pc.ask("bot-start", { projectId: docs });
+  expect(pc.team.status(docs)).toMatchObject({ bot: true });
+  expect(pc.projects.find(app).shared!.bot).toBeUndefined();
+  await settle();
+  const there = boardOf(asha.org, asha.org.projects().find((p) => p.name === "App")!);
+  expect(await asha.sdk.fetchCards(there)).toEqual([]);
+  // Once that's answered, it can.
+  pc.boards.removeCard(app, card.id);
+  await pc.ask("bot-start", { projectId: app });
+  expect(pc.team.status(app)).toMatchObject({ bot: true });
+}, 40_000);
+
 it("doesn't take an admin's copy of somebody's comment for their word", async () => {
   const { asha, ben, pc, bot, add, tag } = await acme();
   const id = await add("Plan");
@@ -365,7 +450,7 @@ it("doesn't take an admin's copy of somebody's comment for their word", async ()
 }, 30_000);
 
 it("asks about other bots too, and can't pass for its person", async () => {
-  const { asha, ben, pc, bot, add, tag } = await acme();
+  const { key, asha, ben, pc, bot, add, tag, admin } = await acme();
   const id = await add("Plan");
   const signer = new LocalSigner();
   const robot: Person = {
@@ -391,6 +476,32 @@ it("asks about other bots too, and can't pass for its person", async () => {
   await expect(robot.org.inviteBot("a".repeat(64), "x")).rejects.toThrow("can't bring in");
   await asha.org.sync();
   await expect(asha.org.giveRoles(bot, [])).rejects.toThrow("only be a member");
+  await expect(robot.org.invite("a".repeat(64))).rejects.toThrow("can't invite");
+  // Nor one that's on its way, and nobody with a role becomes one.
+  const phone = await new LocalSigner().getPublicKey();
+  await ben.org.inviteBot(phone, "phone");
+  await expect(asha.org.giveRoles(phone, [admin])).rejects.toThrow("as their bot");
+  await expect(ben.org.inviteBot(asha.pubkey, "x")).rejects.toThrow("has a role");
+  // Calling somebody who's here a bot changes nothing for them.
+  const cara = await person("Cara");
+  await asha.org.invite(cara.pubkey);
+  await join_(cara);
+  await ben.org.inviteBot(cara.pubkey, "x");
+  await key.org.sync();
+  await key.org.giveRoles(cara.pubkey, [admin]);
+  // It says that it left each time it's out, also after it came back.
+  const left = async () => {
+    await ben.org.withdrawBot(robot.pubkey);
+    await robot.org.sync();
+    await robot.org.sync();
+    return (robot.org as unknown as { hasLeft: boolean }).hasLeft;
+  };
+  expect(await left()).toBe(true);
+  await ben.org.inviteBot(robot.pubkey, "desktop");
+  await join_(robot);
+  await robot.org.sync();
+  expect((robot.org as unknown as { hasLeft: boolean }).hasLeft).toBe(false);
+  expect(await left()).toBe(true);
 }, 30_000);
 
 it("asks again when what was written changes, and forgets what's taken back", async () => {
@@ -462,6 +573,15 @@ it("stops when its person takes it out, and can come back", async () => {
   await asha.org.sync();
   expect(asha.org.left().map((m) => m.pubkey)).toEqual([bot]);
   await asha.org.shutOutLeavers();
+  // What it was still doing is asked about now, like any change without a bot.
+  await expect(pc.letIn()).rejects.toThrow("still wait for your OK");
+  const now = await board(ben);
+  const bring = async (denied: string[] = []) => {
+    const { cards, comments } = await readBoard(ben.sdk, now);
+    return pc.ask("bring", { account: ben.pubkey, board: now, cards, comments, denied });
+  };
+  const { requests } = await bring();
+  await bring(requests.map((r: { id: string }) => r.id));
   expect(await pc.letIn()).toBe(bot);
   expect(pc.team.status(pc.id)).toMatchObject({ bot: true });
 }, 40_000);

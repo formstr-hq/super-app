@@ -173,8 +173,10 @@ export class Org {
   /** Under these keys, which bots are named as such, and who said "it's mine" or "I'm theirs". */
   private botsNamed = new Set<string>();
   private botsSaid = new Set<string>();
-  /** We said so ourselves, under these keys. */
+  /** The last we said ourselves under these keys is that we left. */
   private hasLeft = false;
+  /** Everyone somebody called their bot or computer, also before it came in. */
+  private vouchedFor = new Set<string>();
   /** False for a newcomer while whoever renewed the keys hasn't sent the list of members yet. */
   private everyoneKnown = true;
   private onControl = new Set<string>();
@@ -408,6 +410,7 @@ export class Org {
   async invite(person: string, label?: string): Promise<void> {
     // Always from the newest keys: an old one lets somebody into nothing.
     await this.sync();
+    if (this.guests.get(this.me)?.bot) throw new Error("A bot can't invite anyone.");
     if (this.roster.banned.has(person))
       throw new Error("They were removed. Let them back in first.");
     const others = (this.keys.invited ?? []).filter((i) => i.pubkey !== person);
@@ -483,6 +486,8 @@ export class Org {
   async inviteBot(pubkey: string, name: string): Promise<void> {
     await this.sync();
     if (this.guests.get(this.me)?.computerOf) throw new Error("A bot can't bring in other bots.");
+    if (this.roster.grants.get(pubkey)?.length)
+      throw new Error("This key has a role in the organization, so it can't be a bot.");
     if (this.removedBots().some((b) => b.computerOf === this.me))
       throw new Error("An admin took your bot out. Ask them to let it back in.");
     await this.vouch(pubkey);
@@ -544,6 +549,9 @@ export class Org {
   async giveRoles(member: string, roles: string[]): Promise<void> {
     await this.sync();
     if (this.guests.get(member)?.computerOf) throw new Error("A bot can only be a member.");
+    // Invited as one, and not here yet. Someone who is here isn't one because somebody else says so.
+    if (!this.guests.has(member) && this.vouchedFor.has(member))
+      throw new Error("Somebody is bringing this key in as their bot, so it can't have a role.");
     const had = this.roster.grants.get(member) ?? [];
     if (had.some((id) => !roles.includes(id)))
       throw new Error("Taking a role away isn't built yet: it has to keep what they decided.");
@@ -911,9 +919,13 @@ export class Org {
       if (at !== undefined) note(m.pubkey, { at, own: true, id: "", here: false });
     }
 
-    this.hasLeft = rumors.some(
-      (r) => r.kind === 3306 && r.pubkey === this.me && r.content === "leave",
+    this.vouchedFor = new Set(
+      [...vouched].filter((v) => !withdrawn.has(v)).map((v) => v.split(":")[0]),
     );
+    const last = rumors
+      .filter((r) => r.kind === 3306 && r.pubkey === this.me)
+      .sort((a, b) => timeOf(b)! - timeOf(a)!)[0];
+    this.hasLeft = last?.content === "leave";
 
     const { banned, grants } = this.roster;
     // Whoever has a role is in it, whatever the guestbook says.

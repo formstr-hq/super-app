@@ -279,6 +279,7 @@ export class TeamBoards {
         // For their app, which lets it in.
         const me = this.deps.projects.accountOf(project.id);
         if (!me) throw new Error("Choose your account in this project first.");
+        this.nothingToAnswer(project.id);
         return { pubkey: await this.bots.signer(me.pubkey).getPublicKey(), name: hostname() };
       }
       case "_karm/share/bot-start":
@@ -417,9 +418,18 @@ export class TeamBoards {
     await this.deps.askApp(projectId, enough);
   }
 
+  /** The bot would send what still waits for the person's yes, without asking. */
+  private nothingToAnswer(projectId: string): void {
+    if (this.viaApp(projectId) && this.orgs.waiting(projectId).length)
+      throw new Error(
+        "Changes by your agents still wait for your OK in this project. Answer those first, then add your bot.",
+      );
+  }
+
   /**
    * The person's app let their bot in: from now on it does the talking for all
-   * their projects in that organization, also while no app is open.
+   * their projects in that organization, also while no app is open. Except where
+   * changes wait for the person: there their app goes on asking.
    */
   private async startBot(projectId: string): Promise<unknown> {
     const { projects } = this.deps;
@@ -427,9 +437,12 @@ export class TeamBoards {
     const { shared } = projects.find(projectId);
     if (!me || !shared?.org) throw new Error("This project isn't in an organization.");
     if (shared.bot) return { ...this.status(projectId) };
+    this.nothingToAnswer(projectId);
     await this.bots.join(me.pubkey, shared.org);
+    this.nothingToAnswer(projectId);
     for (const p of projects.list()) {
       if (p.shared?.org !== shared.org || p.shared.bot || p.account?.pubkey !== me.pubkey) continue;
+      if (this.orgs.waiting(p.id).length) continue;
       const agreed = this.orgs.agreed(p.id);
       this.close(p.id);
       this.save(p.id, { ...this.state(p.id), agreed, lastChange: 0 });

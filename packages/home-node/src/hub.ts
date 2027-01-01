@@ -340,6 +340,7 @@ export class AgentHub {
             open: (sessionId, agent, cwd) => this.openFor(sessionId, agent, cwd),
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
+            forOther: (sessionId) => !!opts.connections?.withheld(sessionId),
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
             unpublished: (projectId) => this.team?.unpublished?.(projectId),
             denied: (projectId) =>
@@ -408,7 +409,11 @@ export class AgentHub {
           projectId: ask.projectId,
           cardId: ask.cardId,
         }).id,
-      clear: (notificationId) => this.clearNotification(notificationId),
+      clear: (notificationId) => {
+        this.clearNotification(notificationId);
+        // Nor is it shown later to a device that was away.
+        if (notificationId) this.notifications.remove(notificationId);
+      },
       changed: () => this.announceBotAsks(),
       log: opts.log,
     });

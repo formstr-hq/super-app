@@ -102,7 +102,7 @@ async function setup() {
   };
   const notes = () => inbox.filter((m) => m.method === "_karm/notification").map((m) => m.params);
   const cleared = () => inbox.filter((m) => m.method === "_karm/notification_cleared").length;
-  return { dir, bring, tool, notes, cleared, inbox, app, hub, id };
+  return { dir, bring, tool, notes, cleared, inbox, app, hub, id, ask, boards, projects };
 }
 
 it("tells the agent that its changes wait, and once what the person said no to", async () => {
@@ -149,4 +149,32 @@ it("asks the app to bring the board up to date, and says when it can't", async (
 it("throws away the keys from when this computer was a member", async () => {
   const t = await setup();
   expect(existsSync(join(t.dir, "shared", "organizations"))).toBe(false);
+});
+
+it("keeps no notification about a request to the bot once it's answered", async () => {
+  const t = await setup();
+  const at = Math.floor(Date.now() / 1000);
+  await t.tool("add_card", { title: "Plan" });
+  const [card] = t.boards.get(t.id).cards;
+  t.projects.setShared(t.id, { ...t.projects.find(t.id).shared!, bot: true });
+  const [bot, asha] = ["c", "d"].map((c) => c.repeat(64));
+  const comment = { id: "1", cardId: card.id, pubkey: asha, content: "Go", createdAt: at };
+  const before = t.inbox.length;
+  t.hub.team!.onBotRead!(t.id, {
+    ...{ bot, person: BEN, board: { admins: [], participants: [BEN, asha] } },
+    comments: [{ ...comment, mentions: [bot], rawTags: [] }],
+  } as never);
+  // An open app has the question before the notification, so it needn't show both.
+  const sent = t.inbox.slice(before).map((m) => m.method);
+  expect(sent.indexOf("_karm/bot/asks")).toBeLessThan(sent.indexOf("_karm/notification"));
+  expect(sent).toContain("_karm/bot/asks");
+  const kept = async () =>
+    (await t.ask("_karm/notifications/list", {})).notifications.filter((n: { title: string }) =>
+      n.title.includes("asks your bot"),
+    );
+  expect(await kept()).toHaveLength(1);
+  const { asks } = await t.ask("_karm/bot/list", {});
+  await t.ask("_karm/bot/answer", { id: asks[0].id, answer: "deny", account: BEN });
+  expect(await kept()).toEqual([]);
+  expect(t.cleared()).toBeGreaterThan(0);
 });

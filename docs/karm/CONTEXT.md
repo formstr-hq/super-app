@@ -380,7 +380,11 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
     later edit looks the same as the assignment.
   - Each comment counts once. An edited one asks again, a deleted one is cancelled, unanswered ones end after 7 days,
     and the person's own ask first when older than a day. If the saved requests can't be read, nothing starts.
-  - Work for somebody else runs without the person's Drive and MCP connections.
+  - Work for somebody else runs without the person's Drive and MCP connections, in a conversation the person's own
+    requests never go on in. It may move the card of whoever asked or of the bot's person, nobody else's; a card that's
+    nobody's becomes the asker's. The agent still works for the bot's person: only what they allowed is its task.
+  - A project with changes that still wait for the person's yes stays with the app until they're answered, or the bot
+    would send them unasked.
   - Cards only. Project chats come after PR #100.
 - **Fewer signer requests** (1 Jan 2027, branch `fix/karm-org-signer-requests`). What the signer decrypted is remembered in
   memory for as long as that signer is in use (`once` in `app/src/karm/sharing.ts`). Removing somebody from an

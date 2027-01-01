@@ -667,7 +667,8 @@ function LetBotIn({ org, projectId }: { org: Org; projectId: string }) {
   return (
     <Box sx={{ my: 1 }}>
       <Typography sx={{ fontSize: 14 }}>
-        Your bot isn’t in {org.name}, so you’re asked about each thing your agents change here.
+        Your bot doesn’t work on this project yet, so you’re asked about each thing your agents
+        change here.
       </Typography>
       <Button size="small" disabled={busy} onClick={() => void letIn()} sx={{ ml: -0.5 }}>
         {busy ? "Adding your bot…" : "Add your bot"}

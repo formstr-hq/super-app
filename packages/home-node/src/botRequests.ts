@@ -116,7 +116,10 @@ export class BotRequests {
 
   /** The bot came in, or was taken out. */
   bot(projectId: string, here: boolean): void {
-    if (this.problem) return;
+    if (this.problem) {
+      if (!here) this.deps.cards.stopAll(projectId);
+      return;
+    }
     if (here) {
       const before = this.saved.projects[projectId] as ForProject | undefined;
       const since = Math.floor(this.now() / 1000) - SLACK;
@@ -187,6 +190,7 @@ export class BotRequests {
       return how !== "done" && how !== "gone";
     });
 
+    const fresh: Request[] = [];
     for (const [id, c] of [...there].sort(([, a], [, b]) => a.createdAt - b.createdAt)) {
       const key = keyOf(c);
       if (Object.hasOwn(state.done, key) || this.of(projectId).some((r) => r.id === id)) continue;
@@ -220,8 +224,7 @@ export class BotRequests {
       }
       this.saved.requests.push(request);
       if (request.allowed) continue;
-      const ask = this.shown(request);
-      if (ask) request.notificationId = this.deps.notify(ask);
+      fresh.push(request);
       if (!own && !state.told.includes(key)) {
         state.told = [...state.told, key].slice(-MOST_TOLD);
         this.say(request, `Waiting for ${this.person(projectId)} to allow this.`);
@@ -231,6 +234,12 @@ export class BotRequests {
       this.save();
       this.deps.changed();
     }
+    // The question itself first, so an open app needs no notification on top of it.
+    for (const r of fresh) {
+      const ask = this.saved.requests.includes(r) && this.shown(r);
+      if (ask) r.notificationId = this.deps.notify(ask);
+    }
+    if (fresh.length) this.save();
     this.startAllowed(projectId);
   }
 
@@ -291,7 +300,13 @@ export class BotRequests {
       void this.deps.cards
         .botAsked(projectId, r.cardId, {
           text: r.text,
-          ...(own ? {} : { from: r.from, called: this.called(r) }),
+          ...(own
+            ? {}
+            : {
+                from: r.from,
+                called: this.called(r),
+                by: r.botOf ? { pubkey: r.botOf } : r.from,
+              }),
         })
         .catch((e: Error) => this.say(r, `The agent couldn't start: ${e.message}`.slice(0, 1000)))
         .finally(() => this.starting.delete(at));

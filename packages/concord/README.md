@@ -34,7 +34,8 @@ under their own name, or take back what they wrote. Karm versions before this do
 **Bots** are computers with a clear role (1 Jan 2027). A member brings their own in (`inviteBot`), one key per person
 per computer. It counts only when both say so: the bot's join (`karm-bot:` label) and a note from its person in the
 guestbook. Both are encrypted for the organization, so nobody outside learns that the bot exists or whose it is.
-Whatever role somebody gives it, it's never an admin, can't invite and can't bring in bots. It goes with its person, and
+It can't be given a role, invite anyone or bring in bots. This package refuses that; like Karm's other rules, a
+changed app with the bot's own key could still send invitations. It goes with its person, and
 its person can withdraw it; either way it loses access once an admin's app renews the keys. A bot an admin removed
 only comes back, also under another key, when an admin lets it.
 
