@@ -1,12 +1,13 @@
 import { relayManager } from "@formstr/core";
 import { Box, Drawer } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 
 import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPalette";
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
+import { useAgentStore } from "../karm/agentStore";
 import { CallBar } from "../karm/meet/CallBar";
 import { UpdateBar } from "../karm/UpdateBar";
 import { accentVars } from "../lib/moduleAccent";
@@ -16,9 +17,13 @@ import { isFullBleedRoute } from "./fullBleed";
 import { Header } from "./Header";
 import { Sidebar, SIDEBAR_WIDTH } from "./Sidebar";
 
+/** With what organizations need, which most pages do without. */
+const OrgAsks = lazy(() => import("../karm/OrgAsks").then((m) => ({ default: m.OrgAsks })));
+
 export function AppShell() {
   const { sidebarOpen, setSidebarOpen } = useSettingsStore();
   const openAuthModal = useAuthStore((s) => s.openAuthModal);
+  const hasOrgProjects = useAgentStore((s) => !!s.projects?.some((p) => p.shared?.org));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
@@ -150,6 +155,11 @@ export function AppShell() {
         </Box>
       </Box>
 
+      {hasOrgProjects && (
+        <Suspense fallback={null}>
+          <OrgAsks />
+        </Suspense>
+      )}
       <MigrationDialog />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <CommandPalette

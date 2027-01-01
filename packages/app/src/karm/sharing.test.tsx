@@ -54,8 +54,10 @@ vi.mock("@formstr/core", async (original) => ({
   signerManager: { getSigner: async () => world.signer, getSignerIfAvailable: () => world.signer },
 }));
 vi.mock("../stores", () => ({
-  useAuthStore: (pick: (s: object) => unknown = (s) => s) =>
-    pick({ pubkey: signedIn, locked: false }),
+  useAuthStore: Object.assign(
+    (pick: (s: object) => unknown = (s) => s) => pick({ pubkey: signedIn, locked: false }),
+    { subscribe: () => () => {} },
+  ),
 }));
 vi.mock("../lib/profileCache", () => ({
   useProfileName: () => "",

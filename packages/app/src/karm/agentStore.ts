@@ -932,6 +932,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
               patch(item.id, { answer, by } as Partial<AgentItem>);
             },
             onDrive: driveLogin,
+            // Loaded when needed: it uses this store.
+            onOrgSync: async (projectId) => (await import("./orgSync")).syncOrgProject(projectId),
           });
           await c.initialize();
           set({ agents: c.agents });

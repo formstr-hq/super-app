@@ -297,16 +297,31 @@ function unlisten(id: string): void {
   clearTimeout(timers.get(id));
 }
 
-/** Somebody left: an admin's app keeps their work and changes the keys. Not all of them at once. */
+/** Computers that came in as members, before people signed for their agents. They don't belong in it. */
+const computersIn = (org: Org) =>
+  org
+    .members()
+    .filter((m) => m.computerOf)
+    .map((m) => m.pubkey);
+
+/**
+ * Somebody left, or there are still computers in it: an admin's app keeps their
+ * work and changes the keys. Not all of them at once.
+ */
 const tidying = new Set<string>();
 function tidy(org: Org): void {
   const { account } = get();
-  if (!org.left().length || !org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id)) return;
+  if (!org.left().length && !computersIn(org).length) return;
+  if (!org.can(CAN.BAN | CAN.MANAGE_CHANNELS) || tidying.has(org.id)) return;
   tidying.add(org.id);
   setTimeout(
     () =>
       void change(org, async () => {
-        if (get().account === account) await shutOutLeavers(org, teamSdk);
+        if (get().account !== account) return;
+        await org.sync();
+        const computers = computersIn(org);
+        if (computers.length) await removeFromOrg(org, teamSdk, computers);
+        else await shutOutLeavers(org, teamSdk);
       })
         .catch(() => {})
         .finally(() => tidying.delete(org.id)),
@@ -586,8 +601,8 @@ export const addProjectTo = (org: Org, name: string, goal: string): Promise<Chan
 
 /**
  * Give the connected computer a local project for one in an organization, so
- * this account's agents can work on it. The computer becomes a member of its
- * own, as this account's: it's invited here, and gets the keys from that.
+ * this account's agents can work on it. The computer isn't let in: this app
+ * hands it the cards, and signs what its agents do (orgSync.ts).
  */
 export async function attachOrgProject(
   orgId: string,
@@ -600,45 +615,21 @@ export async function attachOrgProject(
   return attachProject(
     board,
     { coordinate, key: "", org: orgId },
-    async (projectId) => {
-      await bringComputer(org, projectId);
-      await karmRequest("share/start", { projectId, coordinate, key: "" });
-      // Its cards count here once we know it's in.
-      void syncOrg(org).catch(() => {});
-    },
+    async (projectId) =>
+      (await orgSync()).syncOrgProject(projectId, { at: { org: orgId, coordinate } }),
     folder,
-  ).catch((e: unknown) => {
-    if (message(e).includes("key is missing")) throw new Error(TOO_OLD);
-    throw e;
-  });
-}
-const TOO_OLD = "This needs the latest Karm on your computer. Update it there.";
-
-/** Let the connected computer into an organization, as this account's. */
-async function bringComputer(org: Org, projectId: string): Promise<void> {
-  const computer = await karmRequest<{ pubkey: string; name: string; org?: string }>(
-    "share/computer",
-    { projectId, org: org.id },
   );
-  // An older one answers with a key for something else.
-  if (computer.org !== org.id) throw new Error(TOO_OLD);
-  const account = await signer.getPublicKey();
-  await change(org, async () => {
-    await org.sync();
-    const known = org
-      .members()
-      .some((m) => m.pubkey === computer.pubkey && m.computerOf === account);
-    if (!known) await org.inviteComputer(computer.pubkey, computer.name);
-  });
 }
+/** Loaded when needed: it uses this. */
+const orgSync = () => import("./orgSync");
 
 // ── Moving a project into one ──
 
 const movingKey = (project: Project, org: Org) => `karm-moving:${project.id}:${org.id}`;
 
 /**
- * Move a project on the connected computer into an organization. The computer
- * sends the cards of one that's only there. Of a shared one they're copied
+ * Move a project on the connected computer into an organization. The cards of
+ * one that's only there are sent from here, as this person. Of a shared one they're copied
  * here first, as only an admin can keep other people's names on what they
  * wrote. The old board isn't changed. Stopped halfway, it can be done again.
  */
@@ -651,6 +642,8 @@ export async function moveProject(
   if (!mayManage(org))
     throw new Error("Only an admin of the organization can move projects into it.");
   await setAccount(project, account);
+  // Before anything is made there: an older Karm on the computer can't follow.
+  await karmRequest("share/ready", { projectId: project.id });
   let old: KanbanBoard | null = null;
   if (project.shared) {
     if (project.shared.coordinate.split(":")[1] !== account)
@@ -668,9 +661,6 @@ export async function moveProject(
     if (elsewhere && elsewhere.org.id !== org.id)
       throw new Error(`This project is already in ${elsewhere.org.name}.`);
   }
-  onStep("Adding your computer to the organization…");
-  await bringComputer(org, project.id);
-
   onStep("Adding the project…");
   const columns = inOrder(
     old
@@ -710,13 +700,13 @@ export async function moveProject(
   localStorage.removeItem(movingKey(project, org));
 }
 
-const switchTo = (projectId: string, org: Org, id: string, moving = false) =>
-  karmRequest("share/move", {
-    projectId,
-    org: org.id,
-    coordinate: `32301:${org.membership().owner}:${id}`,
-    moving,
-  });
+async function switchTo(projectId: string, org: Org, id: string, moving = false): Promise<void> {
+  const { cardsFor, syncOrgProject } = await orgSync();
+  const at = { org: org.id, coordinate: `32301:${org.membership().owner}:${id}` };
+  await karmRequest("share/move", { projectId, ...at, moving, ...(await cardsFor(org.id, id)) });
+  // Moving it is asking for its cards to be there. What's only switched over is asked about.
+  await syncOrgProject(projectId, { at, all: moving });
+}
 
 export interface Moved {
   org: Org;
@@ -737,7 +727,6 @@ export const deleteOrgProject = (org: Org, id: string) => change(org, () => org.
 /** Its owner moved it: use it there on this computer too. */
 export async function followProject(project: Project, { org, id }: Moved): Promise<void> {
   await setAccount(project, await meIn(project));
-  await bringComputer(org, project.id);
   await switchTo(project.id, org, id);
 }
 

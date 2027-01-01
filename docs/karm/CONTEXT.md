@@ -362,6 +362,14 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   ("Wontfix"), so agents can't move cards there. On a shared board the columns are the board's own
   (owner and admins change them, signed in the app) and computers take them over. Cards in a column
   that's gone are read as To do. Karm versions before this show such cards as To do, or not at all.
+- **Organizations: people sign for their agents** (1 Jan 2027). Computers are never members: they have no organization
+  keys and not the person's. The app reads the board and hands over plain cards (`_karm/share/bring`,
+  `app/src/karm/orgSync.ts`); the computer answers with what agents want to change (`home-node/src/orgCards.ts`). The app
+  checks it (`orgRequests.ts`: only cards and comments), asks (`AskPanel.tsx`), and signs as the person. A yes is for
+  exactly what was shown. Giving a card to an agent also allows changing where it stands. What the person changes
+  themselves is signed in the app, so whatever the computer asks for is an agent's. `_karm/org/sync` is the computer
+  asking a connected app to do this now; an organization's card only starts when that works. Admins' apps take out
+  computers that were members before. Ordinary shared projects still give each computer a key of its own.
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these

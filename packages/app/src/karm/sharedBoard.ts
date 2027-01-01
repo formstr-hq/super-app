@@ -201,13 +201,18 @@ function text(value: string, field: keyof typeof MAX): string {
  * `current` has to be the board as the relays have it, not a saved copy: that may
  * have an old key, which people who were removed can read.
  */
+/** What this account is called, for others to see on what it signs. */
+export function ownName(me: string): string {
+  const called = profileName(me);
+  return called && called !== formatNpub(me) ? called : "";
+}
+
 export function sharedWrites(
   current: () => Promise<SharedBoard>,
   me: string,
   changed: (change: Change) => void,
 ): CardWrites & { move: (cardId: string, column: string, index?: number) => Promise<void> } {
-  const called = profileName(me);
-  const myName = called && called !== formatNpub(me) ? called : "";
+  const myName = ownName(me);
   const signed = ["karm-name", myName];
   const find = ({ raw }: SharedBoard, id: string) => {
     const card = raw.find((c) => c.id === id && !c.binned);

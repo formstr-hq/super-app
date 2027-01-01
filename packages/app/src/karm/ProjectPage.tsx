@@ -9,7 +9,7 @@ import {
   Typography,
 } from "@mui/material";
 import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
@@ -18,7 +18,13 @@ import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou, assignedTo, CardRow } from "./assignees";
-import { saveColumns, useBoard, useCardActivity, type ProjectCard } from "./boards";
+import {
+  CardWritesContext,
+  saveColumns,
+  useBoard,
+  useCardActivity,
+  type ProjectCard,
+} from "./boards";
 import { useChatStore } from "./chat/chatStore";
 import { ProjectChat } from "./chat/ProjectChat";
 import { ColumnsContext, type Column } from "./columns";
@@ -30,6 +36,7 @@ import { KarmScreen } from "./KarmScreen";
 import { MovedNote, MoveProject, useMoveTargets } from "./MoveProject";
 import { OrgPeople } from "./OrgPeople";
 import { chooseOrg, useOrgs, useOrgsStore } from "./orgs";
+import { ownWrites } from "./orgSync";
 import { PeopleDialog } from "./PeopleDialog";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
@@ -343,10 +350,20 @@ export function ProjectPage() {
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
   const mayMove = useMoveTargets(project).length > 0;
-  const board = useBoard(id ?? "");
+  const { org: orgId, coordinate, removed } = project?.shared ?? {};
+  const owner = project?.account?.pubkey;
+  /** In an organization what you change is signed here, not by way of the computer. */
+  const own = useMemo(
+    () =>
+      id && orgId && coordinate && owner && !removed
+        ? ownWrites(id, { org: orgId, coordinate }, owner)
+        : undefined,
+    [id, orgId, coordinate, owner, removed],
+  );
+  const board = useBoard(id ?? "", own?.move);
+  const onComputer = useContext(CardWritesContext);
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
-  const coordinate = project?.shared?.coordinate;
   const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
@@ -629,7 +646,9 @@ export function ProjectPage() {
   );
   return (
     <ColumnsContext.Provider value={board.columns}>
-      <PublishingContext.Provider value={publishing}>{page}</PublishingContext.Provider>
+      <PublishingContext.Provider value={publishing}>
+        <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
+      </PublishingContext.Provider>
     </ColumnsContext.Provider>
   );
 }
