@@ -3,7 +3,7 @@
  * They travel with the prompt as base64, so keep them small enough for the
  * relay tunnel and for this device's outbox.
  */
-import type { ChatAttachment } from "../ai/acp/acpClient";
+import type { ChatAttachment, IncomingAttachment } from "../ai/acp/acpClient";
 import { uuid } from "../lib/uuid";
 
 export const MAX_CHAT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -35,6 +35,56 @@ function base64(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += chunk)
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   return btoa(binary);
+}
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+  pdf: "application/pdf",
+};
+
+const mimeForName = (name: string) =>
+  MIME_BY_EXTENSION[/\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? ""] ??
+  "application/octet-stream";
+
+/**
+ * Real agents replay file attachments as markdown links to the saved copy.
+ * Pull them out of the message so they show as attachments instead of raw URLs.
+ */
+export function splitFileLinks(text: string): {
+  text: string;
+  links: IncomingAttachment[];
+} {
+  const links: IncomingAttachment[] = [];
+  if (!text.includes("](file://")) return { text, links };
+  const cleaned = text.replace(
+    /\[@?([^\]]+)\]\((file:\/\/[^)]+)\)/g,
+    (_all, raw: string, uri: string) => {
+      let name = raw;
+      try {
+        name = decodeURIComponent(raw);
+      } catch {
+        /* keep the raw name */
+      }
+      const mime = mimeForName(name);
+      links.push({
+        name,
+        mime,
+        size: 0,
+        kind: /^image\//i.test(mime) ? "image" : "file",
+        uri,
+      });
+      return "";
+    },
+  );
+  return { text: links.length ? cleaned.replace(/[ \t]+$/gm, "").trimEnd() : text, links };
 }
 
 function readBytes(file: File): Promise<Uint8Array> {

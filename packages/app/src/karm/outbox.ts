@@ -6,6 +6,7 @@
 import type { ChatAttachment } from "../ai/acp/acpClient";
 
 import type { AboutProject } from "./agentStore";
+import { putAttachmentData, removeAttachmentData } from "./attachmentStore";
 
 export interface Unsent {
   id: string;
@@ -43,12 +44,39 @@ function read(): Unsent[] {
   }
 }
 
+/** Keep attachment bytes in IndexedDB too, for when localStorage is too small. */
+function keepAttachmentBytes(all: Unsent[]): void {
+  for (const m of all)
+    for (const a of m.attachments ?? []) if (a.data) void putAttachmentData(a.id, a.data);
+}
+
+/** Same outbox without the base64 bytes (about 4 MB fits in localStorage). */
+function withoutAttachmentBytes(all: Unsent[]): Unsent[] {
+  return all.map((m) => ({
+    ...m,
+    ...(m.attachments?.length
+      ? {
+          attachments: m.attachments.map(({ data: _data, ...a }) => a as ChatAttachment),
+        }
+      : {}),
+  }));
+}
+
 function write(all: Unsent[]): void {
+  keepAttachmentBytes(all);
   try {
     if (all.length) localStorage.setItem(KEY, JSON.stringify(all));
     else localStorage.removeItem(KEY);
     memory = null;
   } catch {
+    // Too big for localStorage: keep the message itself there and its bytes in
+    // IndexedDB, hydrated again when it's time to send it.
+    try {
+      if (all.length) localStorage.setItem(KEY, JSON.stringify(withoutAttachmentBytes(all)));
+      else localStorage.removeItem(KEY);
+    } catch {
+      /* storage unavailable: kept in memory for this session */
+    }
     memory = all;
   }
 }
@@ -63,5 +91,9 @@ export const changeUnsent = (id: string, change: Partial<Unsent>): void =>
 
 export const removeUnsent = (id: string): void => {
   const all = read();
-  if (all.some((m) => m.id === id)) write(all.filter((m) => m.id !== id));
+  const gone = all.find((m) => m.id === id);
+  if (!gone) return;
+  write(all.filter((m) => m.id !== id));
+  const ids = (gone.attachments ?? []).map((a) => a.id);
+  if (ids.length) void removeAttachmentData(ids);
 };

@@ -304,13 +304,12 @@ export function ProjectBoard({
                   {footer(c.id)}
                 </ButtonBase>
                 <IconButton
-                  size="small"
                   aria-label={`Delete card ${c.title}`}
                   title="Delete card"
                   onClick={() => askDelete(c.id)}
-                  sx={{ mt: 0.75, mr: 0.75 }}
+                  sx={{ mt: 0.25, mr: 0.25, p: 1.5, minWidth: 44, minHeight: 44 }}
                 >
-                  <Trash2 size={15} />
+                  <Trash2 size={18} />
                 </IconButton>
               </Card>
             ))}

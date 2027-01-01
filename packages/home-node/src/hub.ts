@@ -288,6 +288,8 @@ export class AgentHub {
   private readonly tokens = new Map<string, string>();
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
+  /** Prompts are handled one at a time per conversation so files can't reorder them. */
+  private readonly promptQueues = new Map<string, Promise<void>>();
   /** What the hub asked a device (`_karm/drive/*`), waiting for its answer. */
   private readonly asked = new Map<string, { client: Client; done(msg: RpcMessage): void }>();
   private readonly drive?: DriveTools;
@@ -771,15 +773,16 @@ export class AgentHub {
       run.link.send({ jsonrpc: "2.0", id, method, params });
     };
     if (method === "session/prompt" && params?.sessionId) {
-      const start = (prompt: unknown[]): boolean => {
-        const s = this.session(params.sessionId, agentId);
+      const sessionId = params.sessionId as string;
+      const begin = (prompt: unknown[], requestParams: typeof params): boolean => {
+        const s = this.session(sessionId, agentId);
         const queued = s.prompts > 0;
         const steer = msg.params?._meta?.karm?.steer === true;
         if (messageId) {
           this.accepted.add(messageId);
           this.sayAccepted(client, messageId);
         }
-        this.promptStarted(params.sessionId, prompt as Array<{ type: string }>, client, messageId);
+        this.promptStarted(sessionId, prompt as Array<{ type: string }>, client, messageId);
         if (queued) {
           // An agent runs one prompt at a time; this one goes as soon as it's free.
           const id = this.nextId("d");
@@ -788,12 +791,12 @@ export class AgentHub {
             client,
             clientId: msg.id!,
             method,
-            params: { ...params, prompt },
+            params: requestParams,
           };
           this.pending.set(id, pending);
           if (steer) {
             s.queued.unshift({ id, pending });
-            this.cancelTurn(params.sessionId, s);
+            this.cancelTurn(sessionId, s);
           } else {
             s.queued.push({ id, pending });
             this.announce();
@@ -802,26 +805,48 @@ export class AgentHub {
         }
         return false;
       };
-      if (hasPromptAttachments(params.prompt)) {
-        // Attachments belong on the computer the agent runs on; save them in
-        // this conversation's folder before it sees the message.
-        const cwd = this.sessions.get(params.sessionId)?.cwd ?? this.opts.workFolder();
-        void savePromptAttachments(cwd, params.prompt, messageId).then(
-          (prompt) => {
+      const hasFiles = hasPromptAttachments(params.prompt);
+      const previous = this.promptQueues.get(sessionId);
+      if (!hasFiles && !previous) {
+        // Nothing waiting on files: the common path stays synchronous.
+        if (begin(params.prompt ?? [], params)) return;
+      } else {
+        const fail = (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id!,
+            error: { code: -32000, message: e.message },
+          });
+        const handle = async () => {
+          let prompt = (params.prompt ?? []) as unknown[];
+          if (hasPromptAttachments(prompt)) {
+            // Attachments belong on the computer the agent runs on; save them in
+            // this conversation's folder before it sees the message. Prompts for
+            // the same conversation wait here, so a later text can't overtake it.
+            const cwd = this.sessions.get(sessionId)?.cwd ?? this.opts.workFolder();
+            try {
+              prompt = await savePromptAttachments(cwd, prompt, messageId);
+            } catch (e) {
+              fail(e as Error);
+              return;
+            }
             if (!this.clients.has(client.device.id)) return;
-            if (start(prompt)) return;
-            forward({ ...params, prompt });
-          },
-          (e: Error) =>
-            client.device.send({
-              jsonrpc: "2.0",
-              id: msg.id!,
-              error: { code: -32000, message: e.message },
-            }),
-        );
+          }
+          if (this.running.get(agentId) !== run) {
+            fail(new Error(`${run.spec.name} stopped`));
+            return;
+          }
+          const requestParams = { ...params, prompt };
+          if (begin(prompt, requestParams)) return;
+          forward(requestParams);
+        };
+        const work = (previous ?? Promise.resolve()).then(handle, handle).catch(() => {});
+        this.promptQueues.set(sessionId, work);
+        void work.finally(() => {
+          if (this.promptQueues.get(sessionId) === work) this.promptQueues.delete(sessionId);
+        });
         return;
       }
-      if (start(params.prompt ?? [])) return;
     }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);

@@ -309,6 +309,9 @@ export class Session {
     while (this.outLen >= MTU) {
       await this.waitForWindow();
       if (this.dead) throw new Error("session closed");
+      // An ack that freed the window may already have flushed most of what was
+      // buffered; don't send a short frame padded with zero bytes.
+      if (this.outLen < MTU) break;
       this.flushOne(MTU);
     }
     if (this.outLen > 0) this.scheduleFlush();

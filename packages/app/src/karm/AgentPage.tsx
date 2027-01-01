@@ -58,6 +58,9 @@ import { onStandby, useVoiceStore } from "./voice/voiceStore";
 /** When the context is this full, suggest a new conversation. */
 const FULL_AT = 0.6;
 
+/** Files picked for each tab, kept while moving around Karm (not across reloads). */
+const pickedFiles = new Map<string, ChatAttachment[]>();
+
 /** Is the conversation on screen busy, here or on another device? */
 function useBusy(): boolean {
   const status = useAgentStore((s) => s.status);
@@ -959,7 +962,9 @@ export function AgentPage() {
   const busy = useBusy();
   const talking = useVoiceStore((s) => s.phase !== "off" && !onStandby(s));
   const [text, setText] = useState(activeTab?.draft ?? "");
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>(() =>
+    activeTabKey ? (pickedFiles.get(activeTabKey) ?? []) : [],
+  );
   const [attachProblem, setAttachProblem] = useState<string | null>(null);
   const [attaching, setAttaching] = useState(false);
   const [listOpen, setListOpen] = useState(false);
@@ -989,9 +994,22 @@ export function AgentPage() {
   useEffect(() => {
     const state = useAgentStore.getState();
     setText(state.tabs.find((t) => t.key === state.activeTabKey)?.draft ?? "");
-    setAttachments([]);
+    setAttachments(activeTabKey ? (pickedFiles.get(activeTabKey) ?? []) : []);
     setAttachProblem(null);
   }, [activeTabKey]);
+
+  const updateAttachments = (
+    update: ChatAttachment[] | ((shown: ChatAttachment[]) => ChatAttachment[]),
+  ) => {
+    setAttachments((shown) => {
+      const next = typeof update === "function" ? update(shown) : update;
+      if (activeTabKey) {
+        if (next.length) pickedFiles.set(activeTabKey, next);
+        else pickedFiles.delete(activeTabKey);
+      }
+      return next;
+    });
+  };
 
   // Open at the latest message and follow new ones, unless you've scrolled up to read.
   const pinned = useRef(true);
@@ -1040,7 +1058,7 @@ export function AgentPage() {
     const files = attachments;
     setText("");
     setDraft("");
-    setAttachments([]);
+    updateAttachments([]);
     setAttachProblem(null);
     pinned.current = true;
     if (talking && !files.length) useVoiceStore.getState().type(spoken);
@@ -1066,7 +1084,7 @@ export function AgentPage() {
         }
         next.push(attachment);
       }
-      setAttachments((shown) => [...shown, ...next]);
+      updateAttachments((shown) => [...shown, ...next]);
     } catch (e) {
       setAttachProblem((e as Error)?.message ?? "That file couldn't be attached.");
     } finally {
@@ -1340,7 +1358,7 @@ export function AgentPage() {
                     size="small"
                     aria-label={`Remove ${a.name}`}
                     title="Remove"
-                    onClick={() => setAttachments((shown) => shown.filter((x) => x.id !== a.id))}
+                    onClick={() => updateAttachments((shown) => shown.filter((x) => x.id !== a.id))}
                   >
                     <X size={14} />
                   </IconButton>

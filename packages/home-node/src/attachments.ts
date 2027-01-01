@@ -11,11 +11,14 @@
  * always under `.karm/attachments/`.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { ensureKarmDir } from "./docs.js";
+
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const OLD_ATTACHMENT_MS = 30 * 24 * 60 * 60_000;
 export const MAX_ATTACHMENT_TOTAL = 20 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
 
@@ -93,7 +96,8 @@ export async function savePromptAttachments(
   const used = new Set<string>();
   let count = 0;
   let total = 0;
-  const dir = resolve(cwd, ".karm", "attachments", safeDir(tag));
+  const attachments = join(ensureKarmDir(cwd), "attachments");
+  const dir = join(attachments, safeDir(tag));
   for (const raw of prompt as unknown[]) {
     if (!raw || typeof raw !== "object") {
       out.push(raw as Block);
@@ -133,5 +137,28 @@ export async function savePromptAttachments(
       size: bytes.byteLength,
     });
   }
+  if (count) void pruneAttachments(cwd).catch(() => {});
   return out;
+}
+
+/** Remove saved attachment folders nobody has used for a while. */
+export async function pruneAttachments(cwd: string, maxAgeMs = OLD_ATTACHMENT_MS): Promise<void> {
+  const root = join(cwd, ".karm", "attachments");
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - maxAgeMs;
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const path = join(root, entry.name);
+    try {
+      const info = await stat(path);
+      if (info.mtimeMs < cutoff) await rm(path, { recursive: true, force: true });
+    } catch {
+      /* gone or busy: try again next time */
+    }
+  }
 }

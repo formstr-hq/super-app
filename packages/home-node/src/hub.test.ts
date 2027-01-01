@@ -202,6 +202,47 @@ describe("AgentHub", () => {
     expect(readFileSync(new URL(link.uri), "utf8")).toBe("hello");
   });
 
+  it("keeps a file prompt before a text sent right after it", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "karm-hub-order-"));
+    const agent = fakeAgent();
+    const hub = new AgentHub({
+      agents: () => [{ id: "claude", name: "Claude", start: agent.link }],
+      workFolder: () => cwd,
+    });
+    const phone = device("Phone");
+    const p = hub.attach(phone.d);
+    await tick();
+    await open(agent, p, 1);
+    const data = Buffer.from("hello").toString("base64");
+    p.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/prompt",
+      params: {
+        sessionId: "s1",
+        prompt: [
+          { type: "text", text: "first with file" },
+          { type: "resource", resource: { name: "a.txt", mimeType: "text/plain", blob: data } },
+        ],
+      },
+    });
+    p.receive({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "session/prompt",
+      params: { sessionId: "s1", prompt: [{ type: "text", text: "second" }] },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const first = agent.received.filter((m) => m.method === "session/prompt");
+    expect(first).toHaveLength(1);
+    expect(first[0].params.prompt[0]).toEqual({ type: "text", text: "first with file" });
+    agent.say({ jsonrpc: "2.0", id: first[0].id, result: { stopReason: "end_turn" } });
+    await new Promise((r) => setTimeout(r, 30));
+    const all = agent.received.filter((m) => m.method === "session/prompt");
+    expect(all).toHaveLength(2);
+    expect(all[1].params.prompt[0]).toEqual({ type: "text", text: "second" });
+  });
+
   it("sends a replay only to the device loading the conversation", async () => {
     const { agent, phone, laptop, p, l } = await setup();
     await open(agent, p, 1);

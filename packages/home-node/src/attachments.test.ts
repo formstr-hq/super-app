@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,6 +11,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   savePromptAttachments,
 } from "./attachments.js";
+import { listDocs } from "./docs.js";
 
 const blob = (text: string) => Buffer.from(text).toString("base64");
 
@@ -72,6 +73,25 @@ describe("chat attachments", () => {
     const notes = out[3] as { type: string; uri: string; name: string };
     expect(notes).toMatchObject({ type: "resource_link", name: "notes.txt" });
     expect(readFileSync(new URL(notes.uri), "utf8")).toBe("hello");
+  });
+
+  it("hides attachments from git and doesn't list them as project docs", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "karm-attach-"));
+    mkdirSync(join(cwd, ".git"));
+    await savePromptAttachments(
+      cwd,
+      [
+        {
+          type: "resource",
+          resource: { name: "plan.md", mimeType: "text/markdown", blob: blob("# Secret plan") },
+        },
+      ],
+      "m-doc",
+    );
+    const ignore = join(cwd, ".karm", ".gitignore");
+    expect(existsSync(ignore)).toBe(true);
+    expect(readFileSync(ignore, "utf8")).toContain("*");
+    expect(listDocs(cwd)).toEqual([]);
   });
 
   it("keeps duplicate names apart and refuses oversized files", async () => {

@@ -35,6 +35,8 @@ import { ConnectionLost, JsonRpcError } from "../ai/acp/jsonrpc";
 import { uuid } from "../lib/uuid";
 import { useSettingsStore } from "../stores/settingsStore";
 
+import { getAttachmentData } from "./attachmentStore";
+import { splitFileLinks } from "./chatAttachments";
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
 import {
   activeConversationTab,
@@ -84,6 +86,8 @@ export type AgentItem =
       from?: string;
       /** Images and files sent with this message. */
       attachments?: ChatAttachment[];
+      /** Sent from this device (so its own echo is dropped). */
+      mine?: true;
       /**
        * Not on the computer yet: on its way, waiting for a connection, or not
        * sent before you say so (it's old, or its conversation is gone).
@@ -232,7 +236,11 @@ const waiting = new Map<string, (optionId: string | null) => void>();
 /** Resolvers for form questions (e.g. opencode's question tool) waiting on the person. */
 const formWaiting = new Map<string, (answer: FormAnswer | null) => void>();
 /** The bubble being streamed (agent text, thinking, or a replayed user message). */
-let streaming: { kind: "agent" | "thought" | "user"; id: string } | null = null;
+let streaming: {
+  kind: "agent" | "thought" | "user";
+  id: string;
+  messageId?: string;
+} | null = null;
 /** Messages already sent over the current connection. */
 let onTheWay = new Set<string>();
 /** Automatic reconnection after a dropped connection. */
@@ -340,8 +348,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
     messageId?: string,
   ) => {
     if (!text) return;
-    if (streaming?.kind === kind) {
-      const id = streaming.id;
+    const same =
+      streaming?.kind === kind &&
+      (kind !== "user" || !messageId || !streaming.messageId || streaming.messageId === messageId);
+    if (same) {
+      const id = streaming!.id;
       set((s) => ({
         items: s.items.map((it) =>
           it.id === id && "text" in it ? ({ ...it, text: it.text + text } as AgentItem) : it,
@@ -350,23 +361,83 @@ export const useAgentStore = create<AgentState>((set, get) => {
       return;
     }
     const id = kind === "user" && messageId ? messageId : uuid();
-    streaming = { kind, id };
+    streaming = { kind, id, ...(messageId ? { messageId } : {}) };
     push(kind === "user" ? { kind, id, text, from } : { kind, id, text });
   };
 
   /** Add an incoming image/file to the user bubble it came with, or start one. */
   const addUserAttachment = (attachment: IncomingAttachment, from?: string, messageId?: string) => {
     const full: ChatAttachment = { ...attachment, id: uuid() };
-    const id = messageId ?? (streaming?.kind === "user" ? streaming.id : undefined) ?? uuid();
-    streaming = { kind: "user", id };
+    const sameStream =
+      streaming?.kind === "user" &&
+      (!messageId || !streaming.messageId || streaming.messageId === messageId);
+    const id = messageId ?? (sameStream ? streaming!.id : undefined) ?? uuid();
+    streaming = { kind: "user", id, ...(messageId ? { messageId } : {}) };
     const existing = get().items.find((it) => it.id === id && it.kind === "user");
     if (existing?.kind === "user") {
+      const list = existing.attachments ?? [];
+      // One image travels as an inline block and a file link; show it once.
+      const isFileLink = attachment.kind === "image" && !attachment.data;
+      const placeholder = isFileLink
+        ? list.findIndex((a) => a.kind === "image" && a.data && a.name === "Image" && !a.uri)
+        : attachment.kind === "image" && attachment.data
+          ? list.findIndex((a) => a.kind === "image" && !a.data)
+          : -1;
+      if (placeholder >= 0) {
+        patch(id, {
+          attachments: list.map((a, i) =>
+            i !== placeholder
+              ? a
+              : isFileLink
+                ? {
+                    ...a,
+                    name: attachment.name,
+                    uri: attachment.uri,
+                    ...(attachment.size ? { size: attachment.size } : {}),
+                  }
+                : {
+                    ...a,
+                    data: attachment.data,
+                    mime: attachment.mime || a.mime,
+                    ...(attachment.size ? { size: attachment.size } : {}),
+                  },
+          ),
+        } as Partial<AgentItem>);
+        return;
+      }
+      const duplicate = list.some(
+        (a) =>
+          (!!a.uri && a.uri === attachment.uri) ||
+          (!!a.data &&
+            !!attachment.data &&
+            a.data === attachment.data &&
+            a.name === attachment.name),
+      );
+      if (duplicate) return;
       patch(id, {
-        attachments: [...(existing.attachments ?? []), full],
+        attachments: [...list, full],
       } as Partial<AgentItem>);
       return;
     }
     push({ kind: "user", id, text: "", from, attachments: [full] });
+  };
+
+  const isOwnMessage = (messageId: string | undefined) =>
+    !!messageId && get().items.some((it) => it.kind === "user" && it.id === messageId && it.mine);
+
+  /** Fill in attachment bytes kept in IndexedDB after a reload. */
+  const hydrateAttachments = async (
+    attachments: ChatAttachment[] | undefined,
+  ): Promise<ChatAttachment[] | undefined> => {
+    if (!attachments?.some((a) => !a.data)) return attachments;
+    return Promise.all(
+      attachments.map(async (a) => {
+        if (a.data) return a;
+        const data = await getAttachmentData(a.id);
+        if (!data) throw new Error("An attached file couldn't be restored.");
+        return { ...a, data };
+      }),
+    );
   };
 
   const sameMessage = (
@@ -462,14 +533,21 @@ export const useAgentStore = create<AgentState>((set, get) => {
   /** Show a conversation's unsent messages after everything else. */
   const showUnsent = (sessionId: string | null) => {
     for (const m of unsentHere())
-      if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id))
+      if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id)) {
         push({
           kind: "user",
           id: m.id,
           text: m.text,
           ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+          mine: true,
           unsent: m.ask ? "ask" : "waiting",
         });
+        if (m.attachments?.some((a) => !a.data))
+          void hydrateAttachments(m.attachments).then(
+            (attachments) => patch(m.id, { attachments } as Partial<AgentItem>),
+            () => {},
+          );
+      }
   };
 
   const deliver = async (c: AcpClient, m: Unsent) => {
@@ -477,6 +555,25 @@ export const useAgentStore = create<AgentState>((set, get) => {
     const promptSession = c.currentSession;
     const stillActive = () =>
       client === c && get().activeTabKey === tabKey && c.currentSession === promptSession;
+    let attachments = m.attachments;
+    if (attachments?.some((a) => !a.data)) {
+      try {
+        attachments = await hydrateAttachments(attachments);
+      } catch (e) {
+        removeUnsent(m.id);
+        set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+        if (stillActive()) {
+          set({ status: "ready" });
+          push({
+            kind: "note",
+            id: uuid(),
+            text:
+              (e as Error)?.message ?? "An attached file couldn't be restored. Attach it again.",
+          });
+        }
+        return;
+      }
+    }
     onTheWay.add(m.id);
     changeUnsent(m.id, { tried: true });
     streaming = null;
@@ -496,7 +593,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         extra || undefined,
         c.messageIds ? m.id : undefined,
         m.steer ? { steer: true } : undefined,
-        m.attachments,
+        attachments,
       );
       arrived(m.id);
       if (!stillActive()) return;
@@ -807,13 +904,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
               const text = withoutIntro(sent);
               if (isBookkeeping(text)) return;
               // Ours, sent just before the connection dropped.
-              if (messageId && get().items.some((it) => it.id === messageId))
-                return arrived(messageId);
-              stream("user", text, from, messageId);
+              if (isOwnMessage(messageId)) return arrived(messageId!);
+              const parsed = splitFileLinks(text);
+              if (parsed.text) stream("user", parsed.text, from, messageId);
+              for (const link of parsed.links) addUserAttachment(link, from, messageId);
             },
             onUserAttachment(attachment, from, messageId) {
               // Ours, already on screen with its own preview.
-              if (messageId && get().items.some((it) => it.id === messageId)) return;
+              if (isOwnMessage(messageId)) return;
               addUserAttachment(attachment, from, messageId);
             },
             onToolCall(tc) {
@@ -1036,6 +1134,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
                 id: m.id,
                 text: m.text,
                 ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+                mine: true,
               });
           client = c;
           readyAt = Date.now();
@@ -1112,6 +1211,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         id: message.id,
         text: t,
         ...(files.length ? { attachments: files } : {}),
+        mine: true,
         unsent: client && !get().trouble ? "sending" : "waiting",
       });
       set({ about: null });
