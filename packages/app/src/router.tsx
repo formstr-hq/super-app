@@ -16,8 +16,8 @@ const DevicesPage = lazy(() =>
 const OverviewPage = lazy(() =>
   import("./karm/OverviewPage").then((m) => ({ default: m.OverviewPage })),
 );
-const EveryonePage = lazy(() =>
-  import("./karm/chat/EveryoneChat").then((m) => ({ default: m.EveryonePage })),
+const OrgChatPage = lazy(() =>
+  import("./karm/chat/OrgChat").then((m) => ({ default: m.OrgChatPage })),
 );
 const MeetPage = lazy(() => import("./karm/meet/MeetPage").then((m) => ({ default: m.MeetPage })));
 const PairPage = lazy(() => import("./karm/PairPage").then((m) => ({ default: m.PairPage })));
@@ -33,6 +33,9 @@ const ScheduledPage = lazy(() =>
 );
 const SharedProjectPage = lazy(() =>
   import("./karm/SharedProjectPage").then((m) => ({ default: m.SharedProjectPage })),
+);
+const OrgProjectPage = lazy(() =>
+  import("./karm/SharedProjectPage").then((m) => ({ default: m.OrgProjectPage })),
 );
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
@@ -120,6 +123,14 @@ const pages: RouteObject[] = [
         ),
       },
       {
+        path: "projects/org/:org/:id",
+        element: (
+          <LazyRoute>
+            <OrgProjectPage />
+          </LazyRoute>
+        ),
+      },
+      {
         path: "projects/shared/:id",
         element: (
           <LazyRoute>
@@ -128,10 +139,10 @@ const pages: RouteObject[] = [
         ),
       },
       {
-        path: "projects/everyone/:owner",
+        path: "projects/org/:org/chat/:id",
         element: (
           <LazyRoute>
-            <EveryonePage />
+            <OrgChatPage />
           </LazyRoute>
         ),
       },

@@ -505,24 +505,23 @@ and without the list of who's on the board every card signed by a computer looks
 
 ### Chat and Meet (branch `feat/karm-meet-chat`, 31 Dec)
 
-- **Chat** (`karm/chat/`): every shared project has a group chat, made by itself, on the project's Chat tab. There's no page
-  of chats and nobody makes groups. New messages show in Overview, the project list and a toast.
-  - Over **Concord** (concordprotocol.org) with `@applesauce/concord` (MIT). Armada is a reference only: it's AGPL, so none
-    of its code is here. The chats also open in Armada.
-  - **Who's in it is who's on the project** (`rooms.ts`, `keepPeople` in `concord.ts`). The owner's app makes the community
-    and invites; the members' apps accept by themselves. The project's address is in the community's description, and counts
-    only if the project's owner also owns the community, and the invitation is from the owner or an admin.
-  - **Taking someone off the project** gives the others a new key at once, also when an admin does it while the owner is away.
-    Other managers' apps wait 20 to 40 seconds before they do the same: two new keys at once split the chat.
-  - Not banned: a ban hides everything the person wrote. Concord goes on listing whoever wrote something, so who is out is
-    in the community's metadata (`karm_out`).
-  - An invitation from before a new key opens nothing, so everyone who hasn't joined is invited again.
-  - Someone new reads what was written since the last new key.
-  - **Everyone on your projects**: one chat, only when the owner asks for it, because people of separate projects then see
-    each other. After that it's kept in step the same way.
-  - The library is big (about 470 kB compressed), so it's only loaded once a project is shared with someone.
-  - Keys are kept on the device encrypted, with a key only the account can open; messages only in memory. Gone at sign-out.
-  - No files yet.
+- **Chat** (`karm/chat/`): every shared project has a group chat, on its Chat tab, and every organization has one for
+  everyone in it. Nobody makes groups. New messages show in Overview, the project list and a toast.
+  - **Whoever has the project's keys has its chat** (`rooms.ts`): nobody is added or invited to it. Computers aren't in it.
+  - Messages are Concord's (`messages.ts`), with `packages/concord` for the format and the keys. In an **organization** a
+    project is a Concord channel already, so its chat is that channel's messages, and other Concord apps can read them. The
+    chat for everyone is its "general" channel.
+  - A project shared **without an organization** has no Concord community. Its messages have the same format, under keys
+    made from the board's own ("karm/chat"), so only Karm finds them.
+  - **Someone taken off** can't read what's written after the keys were renewed. What they wrote before stays. Someone who
+    joins an organization after that doesn't see it, as their app can't tell when it was written.
+  - Whoever renews a shared board's keys here says so at an address made from the old one (`sayRenewed`), so the others look
+    at once. If a computer does it, they notice within 5 minutes.
+  - A project that **moved** into an organization starts a new chat. Whoever was on it before also sees the old messages
+    there, as long as the old board exists.
+  - 30 messages of each chat are read at the start, more when it's opened. They're only kept in memory. What you've read is
+    kept per device.
+  - No files yet, and editing in other apps isn't shown.
 - **News from chats** (`chat/ChatNews.tsx`): through the same system notifications as the agent's `notify_user` tool
   (`karm/notifications.ts`), not through that tool: it's for agents, and needs a paired computer that is on.
   - A call rings in Karm for 30 seconds, with Join and Decline (`Ringing.tsx`), and as a notification when nobody is looking.

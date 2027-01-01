@@ -96,8 +96,8 @@ export function PeopleDialog({ project, onClose }: { project: Project; onClose: 
         <DialogContent>
           <Typography>
             {leaving
-              ? "You stop getting changes, and need a new invitation to come back. The cards stay on this computer as they are now."
-              : "They can’t change anything, or read new cards and chat messages, from now on. They can still read what was on the board until now, and keep what they’ve copied. Their cards, comments and messages stay."}
+              ? "You stop getting changes, and need a new invitation to come back. The cards stay on this computer as they are now, and your cards, comments and messages stay there for the others."
+              : "They can’t change anything or read new cards and chat messages from now on. They can still read what was on the board until now, and keep what they’ve copied. Their cards, comments and messages stay."}
           </Typography>
           <Problem text={problem} />
         </DialogContent>

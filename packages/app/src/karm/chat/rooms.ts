@@ -1,77 +1,111 @@
 /**
- * Which chats there should be, and who belongs in them. People don't make
- * groups: each shared project has one, with whoever is on the project, and
- * someone with several projects can have one for everyone on them.
+ * Which chats there are, and who belongs in them. People don't make groups: each
+ * shared project has one, and so does each organization. Nobody has to be
+ * added either: whoever has the project's keys has its chat.
  */
+import {
+  bytesToHex,
+  groupKey,
+  sha256,
+  utf8ToBytes,
+  type GroupKey,
+  type Org,
+} from "@formstr/concord";
+import { boardOf } from "@formstr/concord/board";
 import type { KanbanBoard } from "@formstr/kanban-team";
+import { nip19 } from "nostr-tools";
 
+import { movedTo } from "../orgs";
 import { coordinateOf, peopleOn } from "../sharing";
 
+/** Where messages are, and the key they're under. */
+export interface Stream {
+  channel: string;
+  /** As Concord counts them, in an organization. */
+  epoch?: number;
+  key: GroupKey;
+}
 export interface Room {
-  /** The project's address, or `everyone:` and whose projects. */
+  /** The project's address, or `org:`, the organization and the channel. */
   key: string;
   name: string;
-  /** Whoever owns the project. Their Karm makes the chat. */
-  owner: string;
-  /** They keep the people in step too, so that nobody has to wait for the owner. */
-  admins: string[];
-  /** Everyone, also the owner. Only known to those who keep it in step. */
+  /** Its page, unless the project is on this computer. */
+  path: string;
+  /** Everyone, also you. Computers aren't in chats. */
   people: string[];
+  /** To write under the first. The others are from before the keys were renewed. */
+  streams: Stream[];
+  /** What people who are gone wrote counts until then, in milliseconds: the
+   * end of the second their keys were replaced in. */
+  until: number;
+  /** Something arrives here when the keys were renewed, and messages are elsewhere. */
+  renewed?: GroupKey;
 }
 
-const KEY = /\((32301:([0-9a-f]{64}):[^\s()]+|everyone:([0-9a-f]{64}))\)$/;
+const secretOf = (nsec: string) => nip19.decode(nsec as `nsec1${string}`).data;
 
-export const everyoneKey = (owner: string) => `everyone:${owner}`;
-
-/**
- * What the chat says about itself. The key in it is how the others' Karm knows
- * which project it's for, in the invitation and once they're in.
- */
-export const aboutRoom = (key: string) =>
-  key.startsWith("everyone:")
-    ? `For everyone on one person’s projects in Karm. (${key})`
-    : `The chat of a project in Karm. (${key})`;
-
-/** Which project it's for. Anyone can write one of those: only the project's owner counts. */
-export function roomIn(about: string | undefined, owner: string): string | null {
-  const [, key, ofProject, ofPerson] = KEY.exec(about ?? "") ?? [];
-  return key && (ofProject ?? ofPerson) === owner ? key : null;
-}
-
-/** Concord takes names of up to 64 bytes. */
-export function roomName(name: string): string {
-  let short = name.trim() || "Project";
-  while (new TextEncoder().encode(short).length > 64) short = [...short].slice(0, -1).join("");
-  return short;
-}
-
-export function roomsFor(boards: KanbanBoard[], me: string): Room[] {
-  const projects = boards.map((board) => ({
-    key: coordinateOf(board),
-    name: roomName(board.title),
-    owner: board.pubkey,
-    admins: board.admins,
+/** A shared project outside an organization: under keys made from the board's own. */
+function roomOf(board: KanbanBoard): Room {
+  const key = coordinateOf(board);
+  const id = sha256(utf8ToBytes(key));
+  const now = board.viewKey!;
+  const before = board.team!.keys.filter((k) => k !== now).reverse();
+  return {
+    ...{ key, name: board.title.trim() || "Project", path: `/projects/shared/${board.id}` },
     people: peopleOn(board).map((p) => p.pubkey),
-  }));
-  const owners = [...new Set(projects.map((p) => p.owner))];
-  const everyone = owners.map((owner) => ({
-    key: everyoneKey(owner),
-    name: "Everyone",
-    owner,
-    admins: [],
-    people:
-      owner === me
-        ? [...new Set(projects.filter((p) => p.owner === me).flatMap((p) => p.people))]
-        : [],
-  }));
-  return [...projects, ...everyone];
+    streams: [now, ...before].map((nsec) => ({
+      ...{ channel: bytesToHex(id), key: groupKey("karm/chat", secretOf(nsec), id, 0) },
+    })),
+    until: board.team!.lastChange * 1000 + 999,
+    renewed: groupKey("karm/chat-renewed", secretOf(now), id, 0),
+  };
+}
+
+/** An organization's projects are Concord channels, and so is the chat for everyone in it. */
+function roomsIn(org: Org): Room[] {
+  const { owner, given } = org.membership();
+  const people = [...org.members(), ...org.left()]
+    // The organization's own key is nobody.
+    .filter((m) => !m.computerOf && m.pubkey !== owner)
+    .map((m) => m.pubkey);
+  const projects = new Set(org.projects().map((p) => p.id));
+  const channels = org.roster.channels().filter((c) => !c.private);
+  const others = channels.filter((c) => !projects.has(c.id)).length;
+  return channels.map((channel) => {
+    const { id, name } = channel;
+    const project = projects.has(id);
+    return {
+      key: project ? coordinateOf(boardOf(org, channel)) : `org:${org.id}:${id}`,
+      name: project ? name : others > 1 ? `${org.name} #${name}` : org.name,
+      path: `/projects/org/${org.id}/${project ? "" : "chat/"}${id}`,
+      ...{ people, until: given ? given.at + 999 : 0 },
+      streams: org.projectKeys(id).map((k) => ({ channel: id, ...k })),
+    };
+  });
+}
+
+/** Everything you can chat in. A project that moved into an organization is only there. */
+export function roomsFor(boards: KanbanBoard[], orgs: Org[]): Room[] {
+  const ready = orgs.filter((o) => o.ready);
+  const rooms = new Map(ready.flatMap(roomsIn).map((r) => [r.key, r]));
+  for (const board of boards) {
+    if (!board.team?.hasCurrentKey || !board.viewKey) continue;
+    const room = roomOf(board);
+    const moved = movedTo(ready, room.key, board.team.firstKey);
+    if (!moved) rooms.set(room.key, room);
+    // You were on it before too, so what was written there is still yours to read.
+    else
+      rooms.get(`32301:${moved.org.membership().owner}:${moved.id}`)?.streams.push(...room.streams);
+  }
+  return [...rooms.values()];
 }
 
 /** Where a chat is in Karm. */
-export function roomPath(key: string, projects: { id: string; shared?: { coordinate: string } }[]) {
-  if (key.startsWith("everyone:")) return `/projects/everyone/${key.slice("everyone:".length)}`;
-  const here = projects.find((p) => p.shared?.coordinate === key);
-  return here
-    ? `/projects/${here.id}?tab=chat`
-    : `/projects/shared/${key.split(":").slice(2).join(":")}?tab=chat`;
+export function roomPath(
+  { key, path }: Pick<Room, "key" | "path">,
+  projects: { id: string; shared?: { coordinate: string; removed?: unknown } }[],
+): string {
+  if (key.startsWith("org:")) return path;
+  const here = projects.find((p) => p.shared?.coordinate === key && !p.shared.removed);
+  return `${here ? `/projects/${here.id}` : path}?tab=chat`;
 }

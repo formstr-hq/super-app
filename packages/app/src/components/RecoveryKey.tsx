@@ -7,8 +7,18 @@ import { copyText } from "../lib/clipboard";
 import { downloadTextFile } from "../lib/downloadTextFile";
 import { MONO_FONT } from "../theme";
 
+const recoveryText = (value: string) =>
+  `Karm recovery key\n\n${value}\n\nAnyone with this key can use your account. Keep it private.\nTo get back in: open Karm, choose Sign in, then “Use my recovery key”.\n`;
+
 /** A recovery key on screen, with ways to save it. */
-export function RecoveryKey({ value }: { value: string }) {
+export function RecoveryKey({
+  value,
+  file = ["karm-recovery-key.txt", recoveryText(value)],
+}: {
+  value: string;
+  /** What it's saved as: a name, and what's in it. */
+  file?: [name: string, text: string];
+}) {
   const [copied, setCopied] = useState<boolean | null>(null);
   return (
     <>
@@ -44,13 +54,7 @@ export function RecoveryKey({ value }: { value: string }) {
             size="small"
             variant="outlined"
             startIcon={<Download size={14} />}
-            onClick={() =>
-              downloadTextFile(
-                "karm-recovery-key.txt",
-                "text/plain",
-                `Karm recovery key\n\n${value}\n\nAnyone with this key can use your account. Keep it private.\nTo get back in: open Karm, choose Sign in, then “Use my recovery key”.\n`,
-              )
-            }
+            onClick={() => downloadTextFile(file[0], "text/plain", file[1])}
           >
             Save as a file
           </Button>

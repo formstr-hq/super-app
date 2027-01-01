@@ -37,9 +37,13 @@ const key = `32301:${"a".repeat(64)}:launch`;
 const secret = "0123456789abcdef";
 const news = (text: string, secondsAgo = 0) =>
   act(async () => {
-    const at = Math.floor(Date.now() / 1000) - secondsAgo;
+    const at = Date.now() - secondsAgo * 1000;
     const message = { id: `m${Math.random()}`, from: "b".repeat(64), at, text };
-    for (const l of heard) l({ chat: { key, name: "Launch" }, message } as unknown as News);
+    for (const l of heard)
+      l({
+        chat: { key, name: "Launch", path: "/projects/shared/launch" },
+        message,
+      } as unknown as News);
   });
 const call = (secondsAgo = 0) => news(`Join my call: ${meetLink(secret)}`, secondsAgo);
 const Where = () => {

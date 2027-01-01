@@ -86,6 +86,13 @@ describe("a message sent twice", () => {
     phone.ask("session/load", load);
     await tick();
     for (const id of [undefined, undefined, "a", "b"]) phone.ask("session/prompt", prompt(id));
+    // They go to the agent one at a time, but all four are sent.
+    for (let i = 0; i < 4; i++) {
+      expect(t.prompts()).toHaveLength(i + 1);
+      const sent = t.prompts().at(-1)!;
+      t.say({ jsonrpc: "2.0", id: sent.id, result: { stopReason: "end_turn" } });
+      await tick();
+    }
     expect(t.prompts()).toHaveLength(4);
   });
 

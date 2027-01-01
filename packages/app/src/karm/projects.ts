@@ -31,11 +31,15 @@ export interface Project {
   /** Shared with other people, and how keeping it in step is going. */
   shared?: {
     coordinate: string;
+    /** The organization it's in, if it's in one. */
+    org?: string;
     waiting: boolean;
     /** While a lot is being sent. */
     progress?: { done: number; total: number };
     problem?: string;
     removed?: boolean;
+    /** Because it was deleted for everyone. */
+    deleted?: boolean;
   };
   conversations: KeptConversation[];
   /** How many cards its board has in the columns every board has; missing if its Karm is too old for boards. */

@@ -3,6 +3,7 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
+import { keepLeaversWork, withLeavers } from "@formstr/concord/board";
 import {
   mainRelays,
   SHARED_BOARD_RELAYS,
@@ -112,7 +113,7 @@ export const mayRemove = (me: Role | undefined, them: Person) =>
 export const coordinateOf = (board: KanbanBoard) => `32301:${board.pubkey}:${board.id}`;
 
 /** The signed-in account, which has to be the one the project uses. */
-async function meIn(project: Project): Promise<string> {
+export async function meIn(project: Project): Promise<string> {
   const me = await signer.getPublicKey();
   if (project.account && project.account.pubkey !== me)
     throw new Error(
@@ -122,7 +123,7 @@ async function meIn(project: Project): Promise<string> {
 }
 
 /** Record work in the project as this account, which has to be on the computer. */
-async function setAccount(project: Project, me: string): Promise<void> {
+export async function setAccount(project: Project, me: string): Promise<void> {
   if (project.account) return;
   const { accounts = [] } = await karmRequest<{ accounts?: string[] }>("projects/accounts");
   if (!accounts.includes(me))
@@ -212,9 +213,23 @@ async function connectComputer(projectId: string, board: KanbanBoard): Promise<K
  * agents can work on this board's cards from any computer. Reuses one that is
  * already linked; otherwise makes it and adds this computer to the board.
  */
-export async function attachSharedProject(
+export const attachSharedProject = (
   board: KanbanBoard,
   saved: SavedBoard,
+  folder?: string,
+): Promise<string> =>
+  attachProject(
+    board,
+    { coordinate: saved.coordinate, key: saved.viewKey },
+    (id) => connectComputer(id, board),
+    folder,
+  );
+
+/** The same, for a board from anywhere: `connect` gets the computer onto it. */
+export async function attachProject(
+  board: KanbanBoard,
+  link: { coordinate: string; key: string; org?: string },
+  connect: (projectId: string) => Promise<unknown>,
   folder?: string,
 ): Promise<string> {
   const me = await signer.getPublicKey();
@@ -226,8 +241,7 @@ export async function attachSharedProject(
   const { project, created } = await karmRequest<{ project: Project; created: boolean }>(
     "projects/link_shared",
     {
-      coordinate: saved.coordinate,
-      key: saved.viewKey,
+      ...link,
       project: {
         name: board.title,
         goal: board.description || undefined,
@@ -237,7 +251,7 @@ export async function attachSharedProject(
     },
   );
   try {
-    await connectComputer(project.id, board);
+    await connect(project.id);
   } catch (e) {
     if (created) await karmRequest("projects/delete", { id: project.id }).catch(() => {});
     throw e;
@@ -293,10 +307,11 @@ export const sendingText = ({ progress }: NonNullable<Project["shared"]>) =>
  * What each relay has of a board: the board itself, who's on it, its cards and
  * comments. Or only of one card and its comments.
  */
-export function compareBoard(
-  board: KanbanBoard,
+export async function compareBoard(
+  opened: KanbanBoard,
   card?: { id: string; comments: { id: string }[] },
 ): Promise<Copies> {
+  const board = await withLeavers(teamSdk, opened);
   const pointers = [...new Set(board.team!.keys.map((key) => boardPointer(board, key)))];
   // Only what counts on the board, so nobody else's events are passed on.
   const authors = [
@@ -326,11 +341,18 @@ export function compareBoard(
   ]);
 }
 
+/** A project's board in an organization. Loaded late: orgs.ts needs this file. */
+const inOrg = async (org: string, coordinate: string) =>
+  (await import("./orgs")).orgBoards(org)(coordinate.split(":")[2]);
+
 /** The shared board of a project on the computer, to look at. */
 export async function boardOf(project: Pick<Project, "id">): Promise<KanbanBoard> {
-  const { coordinate, key } = await karmRequest<{ coordinate: string; key: string }>("share/info", {
-    projectId: project.id,
-  });
+  const { coordinate, key, org } = await karmRequest<{
+    coordinate: string;
+    key: string;
+    org?: string;
+  }>("share/info", { projectId: project.id });
+  if (org) return (await inOrg(org, coordinate)).open();
   const board = await teamSdk.openTeam(coordinate, key);
   if (!board) throw new Error("The shared project can't be reached right now. Try again.");
   return board;
@@ -346,18 +368,54 @@ export async function peopleIn(project: Pick<Project, "id">): Promise<string[]> 
 }
 
 /** The shared board, as the signed-in account sees it. */
-export async function openShared(project: Project): Promise<{ board: KanbanBoard; me: string }> {
+export async function openShared(
+  project: Project,
+  /** Wait for what's left to do after somebody left, which can be a lot. */
+  settled = false,
+): Promise<{ board: KanbanBoard; me: string }> {
   const me = await meIn(project);
   const board = await boardOf(project);
-  return { board: await withKey(board, me), me };
+  if (!needsRenewal(board, me)) return { board, me };
+  // Its cards can be read without it.
+  const renewed = renew(board, me).catch(() => board);
+  return { board: settled ? await renewed : board, me };
 }
 
-/** Two people were removed at once, or someone withdrew a computer: an admin's app finishes it. */
-const withKey = async (board: KanbanBoard, me: string) =>
-  board.team!.needsKey && (board.pubkey === me || board.admins.includes(me))
-    ? // Its cards can be read without it.
-      teamSdk.renewTeamKey(board).catch(() => board)
-    : board;
+/** Somebody left, two people were removed at once, or someone withdrew a computer: an admin's app finishes it. */
+const needsRenewal = (board: KanbanBoard, me: string) =>
+  board.team!.needsKey && (board.pubkey === me || board.admins.includes(me));
+
+const renewals = new Map<string, Promise<KanbanBoard>>();
+/** Keep the work of who left, then change the keys. In that order: with new keys it no longer counts. */
+function renew(board: KanbanBoard, me: string): Promise<KanbanBoard> {
+  const at = `${me} ${coordinateOf(board)}`;
+  let going = renewals.get(at);
+  if (!going) {
+    going = keepLeaversWork(teamSdk, me, board)
+      .then(() => teamSdk.renewTeamKey(board))
+      .then((renewed) => {
+        teamChanged(renewed);
+        return renewed;
+      })
+      .finally(() => renewals.delete(at));
+    renewals.set(at, going);
+  }
+  return going;
+}
+const renewInBackground = (board: KanbanBoard, me: string) => {
+  // It's tried again the next time it's opened.
+  if (needsRenewal(board, me)) renew(board, me).catch(() => {});
+};
+
+/** Every change an admin makes also changes the keys if somebody left. */
+async function changeTeam(
+  known: KanbanBoard,
+  change: Parameters<typeof teamSdk.changeTeam>[1],
+): Promise<KanbanBoard> {
+  const me = await signer.getPublicKey();
+  const board = await teamSdk.refreshTeam(known);
+  return teamSdk.changeTeam(needsRenewal(board, me) ? await renew(board, me) : board, change);
+}
 
 export type SavedBoard = Pick<BoardListRef, "coordinate" | "viewKey">;
 
@@ -396,6 +454,10 @@ export async function mySharedProjects(
   );
   const boards = found.filter((b) => b !== null).sort((a, b) => a.title.localeCompare(b.title));
   if (boards.length === 0 && problems.length > 0) throw problems[0];
+  if (sdk === teamSdk) {
+    const me = await signer.getPublicKey();
+    for (const board of boards) renewInBackground(board, me);
+  }
   return { boards, missed: problems.length > 0 };
 }
 
@@ -413,7 +475,8 @@ export async function openSharedProject(saved: SavedBoard, sdk = teamSdk): Promi
   const board = await openSaved(sdk, saved);
   if (!board)
     throw new NotOnProjectError("This shared project can’t be opened. You may no longer be on it.");
-  return sdk === teamSdk ? withKey(board, await signer.getPublicKey()) : board;
+  if (sdk === teamSdk) renewInBackground(board, await signer.getPublicKey());
+  return board;
 }
 
 export async function changePeople(
@@ -422,7 +485,7 @@ export async function changePeople(
   change: Parameters<typeof teamSdk.changeTeam>[1],
 ): Promise<KanbanBoard> {
   await meIn(project);
-  const next = await teamSdk.changeTeam(board, change);
+  const next = await changeTeam(board, change);
   teamChanged(next);
   // It hears by itself too; this is only sooner.
   void karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
@@ -448,7 +511,7 @@ export async function changeColumns(
     throw new Error(
       `${wrong} Someone else changed the columns meanwhile. Close this and open it again to see them.`,
     );
-  return teamSdk.changeTeam(board, { columns: inOrder(columns) });
+  return changeTeam(board, { columns: inOrder(columns) });
 }
 
 /** May the project's account change the columns of its shared board? */
@@ -468,17 +531,32 @@ export async function changeProjectColumns(
   before: Column[],
 ): Promise<void> {
   const { board } = await openShared(project);
-  await changeColumns(board, wanted, before);
+  const { org, coordinate } = project.shared!;
+  await (org ? (await inOrg(org, coordinate)).changeColumns : changeColumns)(board, wanted, before);
   // It hears by itself too; this is only sooner.
   await karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
 }
 
-/** Leave a shared project. The cards stay here, as they are now. */
-export async function leaveProject(project: Project, board: KanbanBoard): Promise<void> {
-  const me = await meIn(project);
-  await teamSdk.changeTeam(board, { remove: [me] });
+/**
+ * Come off a shared board, and take it off this account's list. What they wrote
+ * stays: others go on counting it until an admin's app has taken it over.
+ */
+export async function leaveSharedBoard(board: KanbanBoard): Promise<void> {
+  await teamSdk.changeTeam(board, { remove: [await signer.getPublicKey()] });
   await teamSdk.leaveBoard(board);
   teamChanged(board, true);
+}
+
+/** Its owner's alone. What was on it stays encrypted on the relays, but nobody's app opens it. */
+export async function deleteSharedBoard(board: KanbanBoard): Promise<void> {
+  await teamSdk.deleteBoard(board);
+  teamChanged(board, true);
+}
+
+/** Leave a shared project. The cards stay here, as they are now. */
+export async function leaveProject(project: Project, board: KanbanBoard): Promise<void> {
+  await meIn(project);
+  await leaveSharedBoard(board);
   await karmRequest("share/stop", { projectId: project.id });
 }
 

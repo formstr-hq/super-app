@@ -1,83 +1,82 @@
 /**
- * The chats of your shared projects, as Karm shows them. Which there are is in
- * rooms.ts; how they travel, in concord.ts; what stays on this device, in vault.ts.
+ * The chats of your shared projects and organizations, as Karm shows them. Which
+ * there are is in rooms.ts; their messages are in messages.ts.
  */
-import { signerManager } from "@formstr/core";
+import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import type { KanbanBoard } from "@formstr/kanban-team";
 import { create } from "zustand";
 
 import { useAuthStore } from "../../stores/authStore";
-import { chatsLocked, watchChatsWhileClosed } from "../notifications";
+import { chatsLocked, watchChatsWhileClosed, type WatchedChat } from "../notifications";
+import { loadOrgs, useOrgsStore } from "../orgs";
 import { coordinateOf, mySharedProjects } from "../sharing";
 import { onTeamChange } from "../teamChange";
 
-import type { ConcordSession } from "./concord";
+import { openMessages, sayRenewed, type ChatMessage, type Messages } from "./messages";
 import { roomsFor, type Room } from "./rooms";
-import { emptyVault, openVault } from "./vault";
+
+export type { ChatMessage } from "./messages";
 
 const MAX_TEXT = 10_000;
 /** Others may have changed who's on a project. */
 const LOOK_EVERY_MS = 5 * 60_000;
+/** On a device that hasn't shown a chat before, what's older isn't new. */
+const NEW_FOR_MS = 7 * 24 * 60 * 60_000;
 
-export interface ChatMessage {
-  id: string;
-  from: string;
-  /** Seconds. */
-  at: number;
-  text: string;
-}
 /** Written here, and not on the relays yet. */
 export interface Outgoing extends ChatMessage {
   chat: string;
-  channel: string;
   state: "sending" | "failed";
 }
 export interface Chat {
-  /** Which project it's for: see rooms.ts. */
+  /** Which project or organization it's for: see rooms.ts. */
   key: string;
-  /** In Concord. */
-  id: string;
   name: string;
+  path: string;
   /** Everyone in it but you. */
   people: string[];
-  /** Taken off the project. Its people, as known here, can be minutes behind. */
-  out: string[];
-  /** One, unless more were made in another app. */
-  channels: { id: string; name: string; unread: number }[];
   unread: number;
   last?: ChatMessage;
+  /** Its messages have been read from the relays. */
+  ready: boolean;
 }
 
 interface ChatStore {
   me: string | null;
-  status: "off" | "starting" | "on";
+  /** The projects and organizations have been looked through. */
+  looked: boolean;
   problem: string | null;
-  /** What there should be. A chat may still be missing: whoever owns the project makes it. */
-  rooms: Room[];
   chats: Chat[];
-  /** Of the chat on the screen. */
+  /** Of the chat on the screen, oldest first. */
   messages: ChatMessage[];
+  hasEarlier: boolean;
   outgoing: Outgoing[];
 
-  /** Look which projects are shared with whom, and start chat if any are. */
+  /** Look which projects are shared with you, and what's new in their chats. */
   look(): Promise<void>;
+  /** Something in an organization changed. */
+  orgsChanged(): void;
   stop(): void;
-  startEveryone(key: string): Promise<void>;
-  end(key: string): Promise<void>;
-  show(chat: string, channel: string): () => void;
-  send(chat: string, channel: string, text: string): Promise<void>;
+  show(chat: string): () => void;
+  earlier(chat: string): Promise<void>;
+  send(chat: string, text: string): Promise<void>;
   again(id: string): Promise<void>;
-  markRead(chat: string, channel: string): void;
-  addresses(): ReturnType<ConcordSession["addresses"]>;
+  markRead(chat: string): void;
+  /**
+   * Where each chat's messages are on the relays, for a phone that looks while
+   * Karm is closed. That shows when something was written, not what: reading
+   * takes the keys, which stay here.
+   */
+  addresses(): WatchedChat[];
 }
 
-let session: ConcordSession | null = null;
 /** Changes when the account does: whatever is still under way for the last one is dropped. */
 let turn = 0;
+let session: Messages | null = null;
 /** The shared projects, as last seen. */
 const boards = new Map<string, KanbanBoard>();
-/** Those are all of them. */
-let complete = false;
+let rooms: Room[] = [];
+let showing: string | null = null;
 
 export interface News {
   chat: Chat;
@@ -89,13 +88,20 @@ export function onNews(listener: (news: News) => void): () => void {
   return () => void listeners.delete(listener);
 }
 
+// ── What you've read, on this device ──
+
+const readKey = (account: string) => `karm:chat-read:${account}`;
+function readMarks(account: string): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(readKey(account)) ?? "{}") as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
 const nothing = {
-  ...{ me: null, status: "off" as const, problem: null, rooms: [], chats: [] },
-  ...{ messages: [], outgoing: [] },
-};
-const need = (): ConcordSession => {
-  if (!session) throw new Error("Chat isn’t ready yet. Try again in a moment.");
-  return session;
+  ...{ me: null, looked: false, problem: null, chats: [] },
+  ...{ messages: [], hasEarlier: false, outgoing: [] },
 };
 const keepBoard = (board: KanbanBoard) => {
   const known = boards.get(coordinateOf(board));
@@ -105,53 +111,64 @@ const keepBoard = (board: KanbanBoard) => {
 };
 
 export const useChatStore = create<ChatStore>((set, get) => {
-  /** The rooms from the projects known now, and the chats after them. */
-  const keep = async (here = false) => {
-    const mine = turn;
-    const { pubkey, locked } = useAuthStore.getState();
-    if (!pubkey || locked) return;
-    const rooms = roomsFor([...boards.values()], pubkey).map((r) =>
-      // Whoever is on a project that couldn't be read would be put out of it.
-      !complete && r.key.startsWith("everyone:") ? { ...r, people: [] } : r,
-    );
-    set({ rooms });
-    if (!rooms.some((r) => r.people.length > 1)) return;
-    if (get().status === "off") await start();
-    if (mine === turn) void session?.keep(get().rooms, here);
+  const chatOf = (me: string, { key, name, path, people }: Room): Chat => {
+    const since = readMarks(me)[key] ?? Date.now() - NEW_FOR_MS;
+    const messages = session?.messages(key) ?? [];
+    return {
+      ...{ key, name, path, people: people.filter((p) => p !== me) },
+      unread: messages.filter((m) => m.from !== me && m.at > since).length,
+      last: messages.at(-1),
+      ready: !!session?.isRead(key),
+    };
+  };
+  let telling = false;
+  /** Once for everything that changed together. */
+  const tell = () => {
+    if (telling) return;
+    telling = true;
+    queueMicrotask(() => {
+      telling = false;
+      const { me } = get();
+      if (!me || !session) return;
+      set({
+        chats: rooms.map((r) => chatOf(me, r)),
+        messages: showing ? session.messages(showing) : [],
+        hasEarlier: !!showing && session.hasEarlier(showing),
+      });
+    });
   };
 
-  const start = async () => {
-    const mine = turn;
-    const live = () => mine === turn;
-    set({ status: "starting", problem: null });
-    try {
-      const [{ openConcord }, signer] = await Promise.all([
-        import("./concord"),
-        signerManager.getSigner(),
-      ]);
-      const me = await signer.getPublicKey();
-      const vault = await openVault(me, signer);
-      if (!live()) return;
-      const s = await openConcord(me, signer, vault, {
-        onChats: (chats) => live() && set({ chats }),
-        onMessages: (messages) => live() && set({ messages }),
-        onNew: (chat, message) => live() && listeners.forEach((l) => l({ chat, message })),
+  /** The chats, from the projects and organizations known now. */
+  const keep = async () => {
+    const { pubkey, locked } = useAuthStore.getState();
+    if (!pubkey || locked) return;
+    const { account, orgs } = useOrgsStore.getState();
+    rooms = roomsFor([...boards.values()], account === pubkey ? orgs : []);
+    if (!session) {
+      const mine = turn;
+      session = openMessages(pubkey, {
+        onChange: tell,
+        onNew: (key, message) => {
+          const room = rooms.find((r) => r.key === key);
+          if (mine !== turn || !room) return;
+          const news = { chat: chatOf(pubkey, room), message };
+          listeners.forEach((l) => l(news));
+        },
+        onRenewed: () => mine === turn && void get().look(),
       });
-      if (!live()) return s.close();
-      session = s;
-      set({ me, status: "on" });
-    } catch (e) {
-      if (live()) set({ status: "off", problem: (e as Error).message });
+      set({ me: pubkey });
     }
+    await session.keep(rooms);
   };
 
   const deliver = async (message: Outgoing) => {
     const mine = turn;
-    const { chat, channel, text, id } = message;
+    const { chat, text, id } = message;
     const others = () => get().outgoing.filter((m) => m.id !== id);
     set({ outgoing: [...others(), { ...message, state: "sending" }] });
     try {
-      await need().send(chat, channel, text, id.split(":")[1]);
+      if (!session) throw new Error("Chat isn’t ready yet.");
+      await session.send(chat, text, id.split(":")[1]);
       if (mine === turn) set({ outgoing: others() });
     } catch {
       if (mine === turn) set({ outgoing: [...others(), { ...message, state: "failed" }] });
@@ -159,11 +176,13 @@ export const useChatStore = create<ChatStore>((set, get) => {
   };
 
   onTeamChange((board, left) => {
-    if (left) {
-      boards.delete(coordinateOf(board));
-      void session?.leave(coordinateOf(board)).catch(() => {});
-    } else keepBoard(board);
-    void keep(true);
+    const key = coordinateOf(board);
+    const before = rooms.find((r) => r.key === key);
+    const other = boards.has(key) && boards.get(key)!.viewKey !== board.viewKey;
+    if (left) boards.delete(key);
+    else keepBoard(board);
+    void keep();
+    if (!left && other && before) void sayRenewed(before).catch(() => {});
   });
 
   return {
@@ -172,58 +191,93 @@ export const useChatStore = create<ChatStore>((set, get) => {
     async look() {
       const mine = turn;
       const { pubkey } = useAuthStore.getState();
+      if (!pubkey) return;
+      const { account, loaded } = useOrgsStore.getState();
+      const organizations =
+        // Once read, they're kept up to date by themselves.
+        account === pubkey && loaded && session ? undefined : loadOrgs(pubkey);
       try {
         const { boards: found, missed } = await mySharedProjects();
         if (mine !== turn) return;
         const keys = new Set(found.map(coordinateOf));
-        // Your own can't go away: then the list is only behind.
-        for (const [key, board] of boards)
-          if (!missed && !keys.has(key) && board.pubkey !== pubkey) boards.delete(key);
+        for (const key of boards.keys()) if (!missed && !keys.has(key)) boards.delete(key);
         found.forEach(keepBoard);
-        complete ||= !missed;
-        await keep();
+        set({ problem: null });
       } catch (e) {
-        if (mine === turn && !session) set({ problem: (e as Error).message });
+        if (mine === turn) set({ problem: (e as Error).message });
       }
+      await organizations;
+      if (mine !== turn) return;
+      const done = keep();
+      set({ looked: true });
+      await done;
+    },
+
+    orgsChanged() {
+      // Not before the first look, which starts all of it.
+      if (session) void keep();
     },
 
     stop() {
       turn++;
       session?.close();
       session = null;
+      showing = null;
+      rooms = [];
       boards.clear();
-      complete = false;
       set(nothing);
     },
 
-    startEveryone: (key) => need().startEveryone(key),
-    end: (key) => need().end(key),
-
-    show(chat, channel) {
-      set({ messages: [] });
-      const s = session;
-      s?.show(chat, channel);
+    show(chat) {
+      showing = chat;
+      set({ messages: [], hasEarlier: false });
+      tell();
+      // At the start only the last few are read, to know what's new.
+      if (session?.hasEarlier(chat) && session.messages(chat).length <= 30)
+        void session.earlier(chat).catch(() => {});
       return () => {
-        if (session !== s) return;
-        s?.hide();
-        set({ messages: [] });
+        if (showing !== chat) return;
+        showing = null;
+        set({ messages: [], hasEarlier: false });
       };
     },
+    async earlier(chat) {
+      await session?.earlier(chat);
+    },
 
-    async send(chat, channel, text) {
+    async send(chat, text) {
       const { me } = get();
       if (!me || !text.trim()) return;
       await deliver({
-        ...{ id: `${me}:${crypto.randomUUID()}`, from: me, at: Math.floor(Date.now() / 1000) },
-        ...{ chat, channel, state: "sending", text: text.trim().slice(0, MAX_TEXT) },
+        ...{ id: `${me}:${crypto.randomUUID()}`, from: me, at: Date.now() },
+        ...{ chat, state: "sending", text: text.trim().slice(0, MAX_TEXT) },
       });
     },
     async again(id) {
       const failed = get().outgoing.find((m) => m.id === id && m.state === "failed");
       if (failed) await deliver(failed);
     },
-    addresses: () => session?.addresses() ?? [],
-    markRead: (chat, channel) => void session?.markRead(chat, channel).catch(() => {}),
+    markRead(chat) {
+      const { me } = get();
+      const last = session?.messages(chat).at(-1);
+      if (!me || !last) return;
+      const marks = { ...readMarks(me), [chat]: last.at };
+      localStorage.setItem(readKey(me), JSON.stringify(marks));
+      tell();
+    },
+    addresses: () =>
+      rooms.map(({ key, name, path, streams, renewed }) => {
+        const org = useOrgsStore
+          .getState()
+          .orgs.find((o) => path.startsWith(`/projects/org/${o.id}/`));
+        return {
+          ...{ key, name, path, relays: SHARED_BOARD_RELAYS },
+          // Somebody may not have the newest key yet.
+          authors: streams.slice(0, 2).map((s) => s.key.pk),
+          // Of an organization, where its next keys will be.
+          renewed: renewed?.pk ?? org?.addresses().at(-1) ?? "",
+        };
+      }),
   };
 });
 
@@ -241,6 +295,10 @@ export function followAccount(): () => void {
   const timer = setInterval(look, LOOK_EVERY_MS);
   document.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
+  const unfollowOrgs = useOrgsStore.subscribe((now, before) => {
+    if (now.version !== before.version || now.orgs !== before.orgs)
+      useChatStore.getState().orgsChanged();
+  });
   const unfollow = useAuthStore.subscribe((now, before) => {
     if (now.pubkey !== before.pubkey || now.locked !== before.locked) {
       useChatStore.getState().stop();
@@ -249,12 +307,13 @@ export function followAccount(): () => void {
       else if (now.locked) chatsLocked();
       look();
     }
-    // Signed out here: its chats leave this device.
+    // Signed out here: nothing about its chats stays on this device.
     for (const { pubkey } of before.accounts)
-      if (!now.accounts.some((a) => a.pubkey === pubkey)) void emptyVault(pubkey).catch(() => {});
+      if (!now.accounts.some((a) => a.pubkey === pubkey)) localStorage.removeItem(readKey(pubkey));
   });
   return () => {
     unfollow();
+    unfollowOrgs();
     clearInterval(timer);
     document.removeEventListener("visibilitychange", look);
     window.removeEventListener("online", look);

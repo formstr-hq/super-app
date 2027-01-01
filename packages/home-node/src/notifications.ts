@@ -19,7 +19,7 @@ export interface Notification {
   body?: string;
   /** Milliseconds since the epoch, the computer's clock. */
   at: number;
-  /** Where it came from: "agent", "turn_done", "permission", "scheduled", … */
+  /** Where it came from: "agent", "turn_done", "permission", "question", "scheduled", … */
   kind?: string;
   sessionId?: string;
   projectId?: string;
@@ -114,9 +114,11 @@ export class NotificationStore {
     this.persist();
   }
 
-  /** A permission question was answered or cancelled: don't show it as still waiting. */
+  /** A permission or form question was answered or cancelled: don't show it as still waiting. */
   removePermissions(sessionId: string): void {
-    const next = this.items.filter((n) => !(n.kind === "permission" && n.sessionId === sessionId));
+    const next = this.items.filter(
+      (n) => !((n.kind === "permission" || n.kind === "question") && n.sessionId === sessionId),
+    );
     if (next.length === this.items.length) return;
     this.items = next;
     this.persist();

@@ -32,7 +32,8 @@ function News({ from, text }: { from: string; text: string }) {
   );
 }
 
-const pathOf = (key: string) => roomPath(key, useAgentStore.getState().projects ?? []);
+const pathOf = (chat: { key: string; path: string }) =>
+  roomPath(chat, useAgentStore.getState().projects ?? []);
 /** Someone is at this device and has Karm in front of them. */
 const looking = () => document.visibilityState === "visible" && document.hasFocus();
 
@@ -48,7 +49,7 @@ async function tellSystem({ chat, message }: ChatNewsItem, secret: string | null
       : secret
         ? `${name} started a call`
         : `${name}: ${message.text.slice(0, 200)}`,
-    path: secret ? `/meet#${secret}` : pathOf(chat.key),
+    path: secret ? `/meet#${secret}` : pathOf(chat),
     chat: chat.key,
     ring: rings,
   });
@@ -66,7 +67,7 @@ function useWatchWhileClosed(): void {
     const timer = setTimeout(() => {
       const heard = addresses().filter((a) => !muted.includes(a.key));
       void watchChatsWhileClosed(
-        messages ? heard.map((a) => ({ ...a, path: pathOf(a.key) })) : [],
+        messages ? heard.map((a) => ({ ...a, path: pathOf(a) })) : [],
         heard.length > 0 && (messages || calls),
       );
     }, 1_000);
@@ -89,14 +90,14 @@ export function ChatNews() {
         const secret = linkedSecret(message.text);
         if (secret ? !calls : !messages) return;
         const free = useMeetStore.getState().stage === "none" && !useRinging.getState().call;
-        const rings = !!secret && free && Date.now() / 1000 - message.at < RINGS_FOR_S;
+        const rings = !!secret && free && Date.now() - message.at < RINGS_FOR_S * 1000;
         if (!looking()) void tellSystem(news, secret, rings);
         if (rings) {
           const { id, from } = message;
           useRinging.setState({ call: { id, secret, from, chat: chat.name } });
           return;
         }
-        const path = pathOf(chat.key);
+        const path = pathOf(chat);
         if (window.location.pathname + window.location.search === path) return;
         const text = secret
           ? ` started a call in ${chat.name}`

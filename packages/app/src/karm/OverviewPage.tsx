@@ -259,11 +259,11 @@ function Overview({ projects }: { projects: Project[] }) {
             title={c.last && !linkedSecret(c.last.text) ? c.last.text.slice(0, 140) : "Call"}
             where={
               <>
-                {c.key.startsWith("everyone:") ? "Everyone" : c.name} · {c.unread} new
+                {c.key.startsWith("org:") ? `Everyone in ${c.name}` : c.name} · {c.unread} new
               </>
             }
-            when={c.last && new Date(c.last.at * 1000).toISOString()}
-            onOpen={() => navigate(roomPath(c.key, projects))}
+            when={c.last && new Date(c.last.at).toISOString()}
+            onOpen={() => navigate(roomPath(c, projects))}
           />
         ))}
       </Group>

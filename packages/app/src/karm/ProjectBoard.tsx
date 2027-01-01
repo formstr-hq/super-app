@@ -320,7 +320,7 @@ export function ProjectBoard({
 const has = (cards: ProjectCard[], id: string) => cards.some((c) => c.column === id);
 
 const EMPTY: Record<string, string> = {
-  todo: "Nothing to do. Add a card, and give it to an agent if you like.",
+  todo: "Nothing to do. Add a card.",
   doing: "Nothing in progress.",
   review: "Nothing waiting for you.",
   done: "Nothing done yet.",

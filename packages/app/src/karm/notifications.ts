@@ -560,7 +560,13 @@ export async function deliverNotification(
 ): Promise<void> {
   if (!readNotificationsEnabled()) return;
   const viewing = !!opts.viewing;
-  if ((notification.kind === "turn_done" || notification.kind === "permission") && viewing) return;
+  if (
+    (notification.kind === "turn_done" ||
+      notification.kind === "permission" ||
+      notification.kind === "question") &&
+    viewing
+  )
+    return;
 
   const visible = typeof document === "undefined" || document.visibilityState !== "hidden";
   if (visible) emitToast(notification);

@@ -1,0 +1,36 @@
+{
+  "name": "@formstr/concord",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Organizations as Concord communities (concordprotocol.org). Prototype: see README.md for what it leaves out.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./board": {
+      "types": "./dist/board.d.ts",
+      "import": "./dist/board.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf dist",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@formstr/kanban-sdk": "file:../home-node/vendor/formstr-kanban-sdk-0.3.0.tgz",
+    "@noble/hashes": "^2.0.1",
+    "@scure/base": "^2.0.0",
+    "nostr-tools": "^2.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.6.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.4"
+  }
+}

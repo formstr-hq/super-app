@@ -42,6 +42,10 @@ function program(env: Record<string, string> = { TOKEN: "sesame-1" }): Connectio
   return { id: ID, name: "t", on: true, command: process.execPath, args: [path], env };
 }
 
+/** Runs a connection as the home node does. Before Node 24, tsx has what a file exports under `default`. */
+const running = (file: string) =>
+  `import("./src/connectionPipe.ts").then((m) => (m.runConnection ?? m.default.runConnection)(${JSON.stringify(file)}, "${ID}")).then(() => process.exit(0))`;
+
 const servers: Server[] = [];
 afterEach(() => servers.splice(0).forEach((s) => s.close()));
 /** The same over HTTP, wanting a token. */
@@ -271,12 +275,7 @@ process.on("SIGTERM", () => {}); process.on("SIGINT", () => {}); setInterval(() 
       const { pidFile, c } = stubborn();
       const file = join(dir(), "connections.json");
       writeFileSync(file, JSON.stringify({ connections: [c] }));
-      const launcher = spawn(process.execPath, [
-        "--import",
-        "tsx",
-        "-e",
-        `import("./src/connectionPipe.ts").then((m) => m.runConnection(${JSON.stringify(file)}, "${ID}")).then(() => process.exit(0))`,
-      ]);
+      const launcher = spawn(process.execPath, ["--import", "tsx", "-e", running(file)]);
       const pid = await pidIn(pidFile);
       const ended = new Promise((r) => launcher.on("exit", r));
       if (closed) {
@@ -398,12 +397,7 @@ describe("in conversations", () => {
 it("works as the program an agent starts, and ends with it", async () => {
   const file = join(dir(), "connections.json");
   writeFileSync(file, JSON.stringify({ connections: [program()] }));
-  const child = spawn(process.execPath, [
-    "--import",
-    "tsx",
-    "-e",
-    `import("./src/connectionPipe.ts").then((m) => m.runConnection(${JSON.stringify(file)}, "${ID}")).then(() => process.exit(0))`,
-  ]);
+  const child = spawn(process.execPath, ["--import", "tsx", "-e", running(file)]);
   let out = "";
   child.stdout.on("data", (d) => (out += d));
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);

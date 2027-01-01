@@ -43,16 +43,14 @@ const Note = ({ children }: { children: ReactNode }) => (
   <Box sx={{ py: 2, color: "text.secondary", fontSize: 14 }}>{children}</Box>
 );
 
-/** The chat of a project, or of everyone on someone's projects. Nobody has to make it. */
+/** The chat of a project or an organization. Nobody has to make it. */
 export function ProjectChat({ room: key, account }: { room: string; account?: string }) {
   const { pubkey, locked, openAuthModal } = useAuthStore();
-  const { status, problem, chats, rooms, look } = useChatStore();
+  const { problem, looked, chats, look } = useChatStore();
   const chat = chats.find((c) => c.key === key);
-  const room = rooms.find((r) => r.key === key);
-  const owner = room?.owner ?? key.split(":")[1];
 
   // Just joined, perhaps: the next look could be minutes away.
-  const unknown = !!pubkey && !locked && (account ?? pubkey) === pubkey && !room;
+  const unknown = !!pubkey && !locked && (account ?? pubkey) === pubkey && !chat;
   useEffect(() => {
     if (unknown) void look();
   }, [unknown, key, look]);
@@ -74,56 +72,32 @@ export function ProjectChat({ room: key, account }: { room: string; account?: st
         This project uses the account <Name pubkey={account} />. Switch to it to see the chat.
       </Note>
     );
-  // Before that, there may be chats already, but nothing to read them with.
-  if (chat && status === "on")
-    return (
-      <Thread
-        key={chat.id}
-        chat={chat}
-        everyone={room?.people.filter((p) => !chat.out.includes(p)) ?? []}
-      />
-    );
-  if (problem)
+  if (chat?.ready) return <Thread key={key} chat={chat} />;
+  if (!looked)
     return (
       <Note>
-        <Typography role="alert" sx={{ mb: 1, fontSize: 14, color: "error.main" }}>
-          The chat couldn’t be opened. {problem}
-        </Typography>
-        <Button size="small" onClick={() => void look()}>
-          Try again
-        </Button>
-      </Note>
-    );
-  if (owner === pubkey && room && room.people.length < 2)
-    return <Note>Invite someone to the project, and its chat starts by itself.</Note>;
-  if (status === "on" && owner !== pubkey)
-    return (
-      <Note>
-        <Typography role="status" sx={{ fontSize: 14 }}>
-          You’re added to the chat once <Name pubkey={owner} /> has Karm open.
-        </Typography>
+        <CircularProgress size={22} aria-label="Opening the chat" />
       </Note>
     );
   return (
     <Note>
-      <CircularProgress size={22} aria-label="Opening the chat" />
+      <Typography role="alert" sx={{ mb: 1, fontSize: 14 }}>
+        {chat || problem
+          ? `The chat can’t be reached right now. ${problem ?? ""}`
+          : "You’re not in this chat, or not any more."}
+      </Typography>
+      <Button size="small" onClick={() => void look()}>
+        Try again
+      </Button>
     </Note>
   );
 }
 
-function Composer({
-  draft,
-  disabled,
-  onSend,
-}: {
-  draft: string;
-  disabled?: boolean;
-  onSend: (text: string) => void;
-}) {
+function Composer({ draft, onSend }: { draft: string; onSend: (text: string) => void }) {
   const [text, setText] = useState(drafts.get(draft) ?? "");
   useEffect(() => void drafts.set(draft, text), [draft, text]);
   const submit = () => {
-    if (!text.trim() || disabled) return;
+    if (!text.trim()) return;
     onSend(text);
     setText("");
   };
@@ -141,7 +115,6 @@ function Composer({
         maxRows={8}
         placeholder="Write a message"
         value={text}
-        disabled={disabled}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (!isSendKey(e)) return;
@@ -152,7 +125,7 @@ function Composer({
       />
       <Tooltip title={SEND_HINT}>
         <span>
-          <IconButton aria-label="Send" disabled={!text.trim() || disabled} onClick={submit}>
+          <IconButton aria-label="Send" disabled={!text.trim()} onClick={submit}>
             <Send size={18} />
           </IconButton>
         </span>
@@ -161,22 +134,18 @@ function Composer({
   );
 }
 
-function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
-  const { me, messages, outgoing, send, markRead, show } = useChatStore();
+function Thread({ chat: c }: { chat: Chat }) {
+  const { me, messages, hasEarlier, earlier, outgoing, send, markRead, show } = useChatStore();
   const { muted, mute } = useAlerts();
   const navigate = useNavigate();
-  const [picked, setPicked] = useState<string | null>(null);
-  const channel = c.channels.find((ch) => ch.id === picked) ?? c.channels[0];
-  const channelId = channel?.id;
-  useEffect(() => (channelId ? show(c.key, channelId) : undefined), [c.key, channelId, show]);
-  const unread = channel?.unread ?? 0;
+  const [looking, setLooking] = useState(false);
+  useEffect(() => show(c.key), [c.key, show]);
   useEffect(() => {
-    if (channelId && unread) markRead(c.key, channelId);
-  }, [c.key, channelId, unread, markRead]);
+    if (c.unread) markRead(c.key);
+  }, [c.key, c.unread, markRead]);
 
-  const going = outgoing.filter((m) => m.chat === c.key && m.channel === channelId);
+  const going = outgoing.filter((m) => m.chat === c.key);
   const all: (ChatMessage | Outgoing)[] = [
-    // Concord shows a message here before a relay has it.
     ...messages.filter((m) => !going.some((g) => g.id === m.id)),
     ...going,
   ];
@@ -188,7 +157,7 @@ function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
   }, [last]);
 
   const write = (what: string) => {
-    if (channelId) void send(c.key, channelId, what);
+    void send(c.key, what);
     askForChatNotifications();
   };
   const call = () => {
@@ -197,7 +166,6 @@ function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
     navigate(`/meet#${secret}`);
   };
   const quiet = muted.includes(c.key);
-  const missing = everyone.filter((p) => p !== me && !c.people.includes(p));
   return (
     <Box
       sx={{
@@ -233,38 +201,35 @@ function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
         <Button
           size="small"
           startIcon={<Video size={16} />}
-          disabled={!channelId || !c.people.length}
+          disabled={!c.people.length}
           onClick={call}
         >
           Call
         </Button>
       </Box>
-      {c.channels.length > 1 && (
-        <Box
-          role="tablist"
-          sx={{ display: "flex", gap: 0.5, px: 1.5, py: 0.75, overflowX: "auto", flexShrink: 0 }}
-        >
-          {c.channels.map((ch) => (
-            <Button
-              key={ch.id}
-              role="tab"
-              size="small"
-              aria-selected={ch.id === channelId}
-              variant={ch.id === channelId ? "outlined" : "text"}
-              onClick={() => setPicked(ch.id)}
-              sx={{ flexShrink: 0, fontWeight: ch.unread ? 700 : 500 }}
-            >
-              # {ch.name}
-            </Button>
-          ))}
-        </Box>
-      )}
       <Box
         ref={log}
         role="log"
         aria-label="Messages"
         sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: 2, py: 2 }}
       >
+        {hasEarlier && (
+          <Box sx={{ textAlign: "center", mb: 1 }}>
+            <Button
+              size="small"
+              color="inherit"
+              disabled={looking}
+              onClick={() => {
+                setLooking(true);
+                void earlier(c.key)
+                  .catch(() => {})
+                  .finally(() => setLooking(false));
+              }}
+            >
+              {looking ? "Looking…" : "Show earlier messages"}
+            </Button>
+          </Box>
+        )}
         {all.map((m, i) => (
           <Bubble
             key={m.id}
@@ -273,19 +238,8 @@ function Thread({ chat: c, everyone }: { chat: Chat; everyone: string[] }) {
             named={m.from !== me && all[i - 1]?.from !== m.from}
           />
         ))}
-        {missing.length > 0 && (
-          <Typography role="status" sx={{ fontSize: 13, color: "text.secondary" }}>
-            Not here yet: <Names people={missing} />. They’re added, with the messages so far, when
-            they open Karm.
-          </Typography>
-        )}
       </Box>
-      <Composer
-        key={channelId}
-        draft={`${c.id}:${channelId}`}
-        disabled={!channelId}
-        onSend={write}
-      />
+      <Composer draft={c.key} onSend={write} />
     </Box>
   );
 }
@@ -313,7 +267,7 @@ function Bubble({
         </Typography>
       )}
       <Box
-        title={when(new Date(m.at * 1000).toISOString())}
+        title={when(new Date(m.at).toISOString())}
         sx={{
           ...{ maxWidth: "min(560px, 85%)", px: 1.5, py: 1, borderRadius: 2.5, fontSize: 14.5 },
           ...{

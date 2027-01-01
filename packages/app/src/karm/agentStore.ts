@@ -21,6 +21,8 @@ import {
   type AgentInfo,
   type ConfigOption,
   type ContextUsage,
+  type FormAnswer,
+  type FormField,
   type KarmNotification,
   type LiveSession,
   type PermissionOption,
@@ -100,6 +102,17 @@ export type AgentItem =
       by?: string;
     }
   | {
+      kind: "question";
+      id: string;
+      toolCallId?: string;
+      message: string;
+      fields: FormField[];
+      /** The answers sent; undefined while waiting, null if dismissed or cancelled. */
+      answer?: FormAnswer | null;
+      /** Answered on another device. */
+      by?: string;
+    }
+  | {
       kind: "note";
       id: string;
       text: string;
@@ -162,11 +175,15 @@ interface AgentState {
   connect(): Promise<void>;
   /** Check the connection, or try again, right now. */
   retryNow(): void;
-  /** `voice`: you said it, and will hear the reply (conversation mode). */
-  send(text: string, opts?: { voice?: boolean }): void;
+  /** `voice`: you said it, and will hear the reply (conversation mode). `steer`: send it now. */
+  send(text: string, opts?: { voice?: boolean; steer?: boolean }): void;
+  /** Send a queued message now, interrupting what the agent is doing. */
+  sendNow(id: string): Promise<void>;
   /** Your answer about a message that waits for one (`unsent: "ask"`). */
   sendWaiting(id: string, yes: boolean): void;
   answer(id: string, optionId: string | null): void;
+  /** Answer a form question (opencode's question tool), or dismiss it with null. */
+  answerQuestion(id: string, answer: FormAnswer | null): void;
   stop(): void;
   /** A new conversation, in the computer's work folder or `cwd`, with an agent (else the default). */
   newConversation(cwd?: string, agent?: string, about?: AboutProject): Promise<void>;
@@ -204,6 +221,8 @@ let connecting: Promise<void> | null = null;
 let generation = 0;
 /** Resolvers for permission requests waiting on the person. */
 const waiting = new Map<string, (optionId: string | null) => void>();
+/** Resolvers for form questions (e.g. opencode's question tool) waiting on the person. */
+const formWaiting = new Map<string, (answer: FormAnswer | null) => void>();
 /** The bubble being streamed (agent text, thinking, or a replayed user message). */
 let streaming: { kind: "agent" | "thought" | "user"; id: string } | null = null;
 /** Messages already sent over the current connection. */
@@ -323,7 +342,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
   };
 
   /** Forget unanswered questions without answering them (other devices still can). */
-  const dropWaiting = () => waiting.clear();
+  const dropWaiting = () => {
+    waiting.clear();
+    formWaiting.clear();
+  };
 
   const relays = () => homeNodeRelays(savedHomeNode()?.relays);
   const reachable = () => getTransportRuntime().reachable(relays());
@@ -425,7 +447,12 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }, SLOW_MS);
     try {
       const extra = [m.about?.intro, m.voice && VOICE_INTRO].filter(Boolean).join("\n\n");
-      const stop = await c.prompt(m.text, extra || undefined, c.messageIds ? m.id : undefined);
+      const stop = await c.prompt(
+        m.text,
+        extra || undefined,
+        c.messageIds ? m.id : undefined,
+        m.steer ? { steer: true } : undefined,
+      );
       arrived(m.id);
       if (!stillActive()) return;
       if (stop === "max_tokens" || stop === "max_turn_requests")
@@ -595,7 +622,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         void deliverNotification(missed[0], { viewing: false, hideSystemWhenVisible: true });
         return;
       }
-      const approvals = missed.filter((n) => n.kind === "permission");
+      const approvals = missed.filter((n) => n.kind === "permission" || n.kind === "question");
       if (approvals.length) {
         // Each approval keeps its own id, so answering it elsewhere takes it down.
         const others = missed.length - approvals.length;
@@ -872,6 +899,38 @@ export const useAgentStore = create<AgentState>((set, get) => {
                 }),
               );
             },
+            onFormRequest(req) {
+              streaming = null;
+              const id = req.id || uuid();
+              push({
+                kind: "question",
+                id,
+                ...(req.toolCallId ? { toolCallId: req.toolCallId } : {}),
+                message: req.message,
+                fields: req.fields,
+              });
+              return new Promise((resolve) => formWaiting.set(id, resolve));
+            },
+            onFormResolved({ formId, toolCallId, result, by }) {
+              const item = get().items.find(
+                (it) =>
+                  it.kind === "question" &&
+                  it.answer === undefined &&
+                  ((!!formId && it.id === formId) ||
+                    (!!toolCallId && it.toolCallId === toolCallId)),
+              );
+              if (!item) return;
+              const resolve = formWaiting.get(item.id);
+              formWaiting.delete(item.id);
+              // Our copy of the request is stale: answer it with cancel so it doesn't hang.
+              resolve?.(null);
+              const r = result as { action?: unknown; content?: unknown } | null | undefined;
+              const answer =
+                r?.action === "accept" && r.content && typeof r.content === "object"
+                  ? (r.content as FormAnswer)
+                  : null;
+              patch(item.id, { answer, by } as Partial<AgentItem>);
+            },
             onDrive: driveLogin,
           });
           await c.initialize();
@@ -973,6 +1032,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         text: t,
         about: get().about,
         ...(opts?.voice ? { voice: true } : {}),
+        ...(opts?.steer ? { steer: true } : {}),
         at: Date.now(),
       };
       addUnsent(message);
@@ -994,6 +1054,16 @@ export const useAgentStore = create<AgentState>((set, get) => {
       else if (!connecting) get().retryNow();
     },
 
+    async sendNow(id) {
+      const c = client;
+      if (!c) return;
+      try {
+        await c.steer(id);
+      } catch {
+        /* the connection handles it; the message stays queued */
+      }
+    },
+
     sendWaiting(id, yes) {
       if (yes) {
         changeUnsent(id, { ask: false, at: Date.now() });
@@ -1011,6 +1081,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
       waiting.delete(id);
       patch(id, { answer: optionId ?? "reject" } as Partial<AgentItem>);
       resolve(optionId);
+    },
+
+    answerQuestion(id, answer) {
+      const resolve = formWaiting.get(id);
+      if (!resolve) return;
+      formWaiting.delete(id);
+      patch(id, { answer } as Partial<AgentItem>);
+      resolve(answer);
     },
 
     stop() {
