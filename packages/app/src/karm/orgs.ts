@@ -649,6 +649,22 @@ export async function attachOrgProject(
 
 /** The connected computer's Karm, or the person's, can't have bots yet. */
 const TOO_OLD = "Your bot needs the latest Karm on your computer. Update it there.";
+const oldKarm = (e: unknown) => /know how to do that|project no longer exists/.test(message(e));
+const tooOld = (e: unknown): never => {
+  throw oldKarm(e) ? new Error(TOO_OLD) : e;
+};
+
+async function inviteComputerBot(
+  org: Org,
+  account: string,
+  bot: { pubkey: string; name: string },
+): Promise<void> {
+  await change(org, async () => {
+    await org.sync();
+    if (!org.members().some((m) => m.pubkey === bot.pubkey && m.computerOf === account))
+      await org.inviteBot(bot.pubkey, bot.name.slice(0, 40));
+  });
+}
 
 /**
  * Let this account's bot on the connected computer into an organization. From
@@ -659,16 +675,36 @@ export async function letBotIn(org: Org, projectId: string): Promise<void> {
   const account = await signer.getPublicKey();
   const bot = await karmRequest<{ pubkey: string; name: string }>("share/bot", {
     projectId,
-  }).catch((e: unknown) => {
-    throw /know how to do that/.test(message(e)) ? new Error(TOO_OLD) : e;
-  });
-  await change(org, async () => {
-    await org.sync();
-    if (!org.members().some((m) => m.pubkey === bot.pubkey && m.computerOf === account))
-      await org.inviteBot(bot.pubkey, bot.name.slice(0, 40));
-  });
+  }).catch(tooOld);
+  await inviteComputerBot(org, account, bot);
   await karmRequest("share/bot-start", { projectId });
   // It counts as here once we know it came in.
+  void syncOrg(org).catch(() => {});
+}
+
+/**
+ * Let this account's bot on the connected computer into an organization even
+ * if this computer has no project of it yet. Any local projects of the account
+ * in it switch to the bot as they can; ones with changes waiting for the
+ * person stay with the app until those are answered.
+ */
+export async function letComputerIn(org: Org): Promise<void> {
+  const account = await signer.getPublicKey();
+  let bot: { pubkey: string; name: string };
+  try {
+    bot = await karmRequest<{ pubkey: string; name: string }>("share/org-bot", {
+      org: org.id,
+      account,
+    });
+  } catch (e) {
+    const local = useAgentStore
+      .getState()
+      .projects?.find((p) => p.shared?.org === org.id && p.account?.pubkey === account);
+    if (local && oldKarm(e)) return letBotIn(org, local.id);
+    throw tooOld(e);
+  }
+  await inviteComputerBot(org, account, bot);
+  await karmRequest("share/org-bot-start", { org: org.id, account });
   void syncOrg(org).catch(() => {});
 }
 

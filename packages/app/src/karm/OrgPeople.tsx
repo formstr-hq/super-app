@@ -15,6 +15,7 @@ import { letPaint } from "../components/CreateAccount";
 import { formatNpub, npubToHex } from "../lib/npub";
 
 import { AccountName, AccountsShown } from "./accounts";
+import { AddComputer } from "./AddComputer";
 import {
   inviteTo,
   leaveOrg,
@@ -74,7 +75,8 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
     }))
     .sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role));
   const manages = mayManage(org);
-  const removedBots = manages ? org.removedBots() : [];
+  const allRemovedBots = org.removedBots();
+  const removedBots = manages ? allRemovedBots : [];
   const invitee = npubToHex(who);
   const already = !!invitee && members.some((m) => m.pubkey === invitee);
   const removed = !!invitee && org.roster.banned.has(invitee);
@@ -245,6 +247,7 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
             </BotRow>
           ))}
         </AccountsShown.Provider>
+        <AddComputer org={org} />
         <Box
           component="form"
           sx={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: 1, mt: 2 }}

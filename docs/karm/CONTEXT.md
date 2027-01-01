@@ -387,6 +387,11 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
     person's own, and then the agent can't move the asker's card.
   - A project with changes that still wait for the person's yes stays with the app until they're answered, or the bot
     would send them unasked.
+  - **Adding the computer** (`app/src/karm/AddComputer.tsx`, `letComputerIn`): Organization → People and the
+    organization's projects page have "Add your computer to this organization". It adds the home node in use at
+    that moment (`_karm/share/org-bot`, `_karm/share/org-bot-start`) even before the computer has a project there;
+    its local projects in the organization switch to the bot when no changes wait. Another computer is added by
+    switching to it first.
   - Cards only. Project chats come after PR #100.
 - **Fewer signer requests** (1 Jan 2027, branch `fix/karm-org-signer-requests`). What the signer decrypted is remembered in
   memory for as long as that signer is in use (`once` in `app/src/karm/sharing.ts`). Removing somebody from an

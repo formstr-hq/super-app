@@ -270,6 +270,9 @@ export class TeamBoards {
 
   /** `_karm/share/*`, from a device. */
   async request(method: string, params: Record<string, unknown>): Promise<unknown> {
+    // For an organization itself, with or without a local project of it.
+    if (method === "_karm/share/org-bot") return this.orgBot(params);
+    if (method === "_karm/share/org-bot-start") return this.startOrgBot(params);
     const project = this.deps.projects.find(params.projectId);
     switch (method) {
       case "_karm/share/ready":
@@ -426,6 +429,56 @@ export class TeamBoards {
       );
   }
 
+  /** An account on this computer, as the app says it is. */
+  private accountOnComputer(value: unknown): string {
+    const account = String(value ?? "");
+    if (!/^[0-9a-f]{64}$/.test(account) || !this.deps.projects.accounts().includes(account))
+      throw new Error("That account isn't on this computer. Add it under Devices first.");
+    return account;
+  }
+
+  /** The computer's bot key for an account, for the app to let it into an organization. */
+  private async orgBot(params: Record<string, unknown>): Promise<{ pubkey: string; name: string }> {
+    const org = String(params.org ?? "");
+    if (!/^[0-9a-f]{64}$/.test(org)) throw new Error("That isn't an organization.");
+    const account = this.accountOnComputer(params.account);
+    return { pubkey: await this.bots.signer(account).getPublicKey(), name: hostname() };
+  }
+
+  /** Switch a local project to its account's bot, keeping what both sides agreed on. */
+  private useBot(projectId: string): void {
+    const project = this.deps.projects.find(projectId);
+    if (!project.shared) throw new Error("This project isn't shared.");
+    const agreed = this.orgs.agreed(projectId);
+    this.close(projectId);
+    this.save(projectId, { ...this.state(projectId), agreed, lastChange: 0 });
+    this.orgs.forget(projectId);
+    this.deps.projects.setShared(projectId, { ...project.shared, bot: true });
+    this.onBot?.(projectId, true);
+    this.deps.changed(projectId);
+  }
+
+  /**
+   * The person's app let their bot into an organization, without needing a
+   * project here: it joins, and any local projects of that account in it
+   * switch to the bot, except where changes wait for the person.
+   */
+  private async startOrgBot(params: Record<string, unknown>): Promise<unknown> {
+    const org = String(params.org ?? "");
+    if (!/^[0-9a-f]{64}$/.test(org)) throw new Error("That isn't an organization.");
+    const account = this.accountOnComputer(params.account);
+    await this.bots.join(account, org);
+    const started: string[] = [];
+    for (const p of this.deps.projects.list()) {
+      if (p.shared?.org !== org || p.shared.bot || p.account?.pubkey !== account) continue;
+      if (this.orgs.waiting(p.id).length) continue;
+      this.useBot(p.id);
+      started.push(p.id);
+      this.soon(p.id);
+    }
+    return { projects: started };
+  }
+
   /**
    * The person's app let their bot in: from now on it does the talking for all
    * their projects in that organization, also while no app is open. Except where
@@ -443,13 +496,7 @@ export class TeamBoards {
     for (const p of projects.list()) {
       if (p.shared?.org !== shared.org || p.shared.bot || p.account?.pubkey !== me.pubkey) continue;
       if (this.orgs.waiting(p.id).length) continue;
-      const agreed = this.orgs.agreed(p.id);
-      this.close(p.id);
-      this.save(p.id, { ...this.state(p.id), agreed, lastChange: 0 });
-      this.orgs.forget(p.id);
-      projects.setShared(p.id, { ...p.shared, bot: true });
-      this.onBot?.(p.id, true);
-      this.deps.changed(p.id);
+      this.useBot(p.id);
       if (p.id !== projectId) this.soon(p.id);
     }
     await this.sync(projectId);
