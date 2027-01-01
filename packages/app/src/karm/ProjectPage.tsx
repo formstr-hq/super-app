@@ -3,10 +3,6 @@ import {
   Button,
   ButtonBase,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   IconButton,
   Tab,
   Tabs,
@@ -16,6 +12,8 @@ import { ArrowLeft, Pencil, Trash2, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { useAuthStore } from "../stores";
+
 import { AccountName, useComputerAccounts } from "./accounts";
 import { useAgentName, useNewConversation } from "./AgentMenu";
 import { karmRequest, useAgentStore } from "./agentStore";
@@ -23,9 +21,13 @@ import { AssignedToYou, assignedTo, CardRow } from "./assignees";
 import { saveColumns, useBoard, useCardActivity, type ProjectCard } from "./boards";
 import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
+import { DeleteProject } from "./DeleteProject";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
+import { MovedNote, MoveProject, useMoveTargets } from "./MoveProject";
+import { OrgPeople } from "./OrgPeople";
+import { chooseOrg, useOrgs, useOrgsStore } from "./orgs";
 import { PeopleDialog } from "./PeopleDialog";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
@@ -33,7 +35,6 @@ import { ProjectDialog } from "./ProjectDialog";
 import { DocRow, ProjectDoc, ProjectDocs, useDocs } from "./ProjectDocs";
 import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
 import {
-  deleteProject,
   projectIntro,
   readContext,
   saveContext,
@@ -311,6 +312,12 @@ function useMayChangeColumns(project: Project | undefined, showing: boolean): bo
   return !!project && (!shared || may);
 }
 
+/** Which there are, and what changes in them. */
+function KeepOrgsUpToDate() {
+  useOrgs();
+  return null;
+}
+
 /** One project: an overview, its board and its docs. */
 export function ProjectPage() {
   const { id } = useParams();
@@ -323,6 +330,8 @@ export function ProjectPage() {
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [people, setPeople] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const signedIn = useAuthStore((s) => !!s.pubkey);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -331,6 +340,7 @@ export function ProjectPage() {
 
   const project = projects?.find((p) => p.id === id);
   const [params, setParams] = useSearchParams();
+  const mayMove = useMoveTargets(project).length > 0;
   const board = useBoard(id ?? "");
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
@@ -341,15 +351,19 @@ export function ProjectPage() {
       ...(card ? { card } : {}),
       ...(doc ? { doc } : {}),
     });
+  const org = useOrgsStore((s) => s.orgs.find((o) => o.id === project?.shared?.org));
   const back = (
     <Button
       size="small"
       color="inherit"
       startIcon={<ArrowLeft size={15} />}
-      onClick={() => navigate("/projects")}
+      onClick={() => {
+        if (org) chooseOrg(org.id);
+        navigate("/projects");
+      }}
       sx={{ ml: -0.5, mb: 1 }}
     >
-      Projects
+      {org?.name ?? "Projects"}
     </Button>
   );
 
@@ -392,6 +406,7 @@ export function ProjectPage() {
 
   const page = (
     <KarmScreen wide={view === "board"}>
+      {signedIn && <KeepOrgsUpToDate />}
       {back}
       <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
         <Typography
@@ -401,9 +416,14 @@ export function ProjectPage() {
         >
           {project.name}
         </Typography>
-        {!older && (
+        {!older && (org || !project.shared?.org) && (
           <Button size="small" onClick={() => setPeople(true)} sx={{ flexShrink: 0, mt: 0.25 }}>
             {project.shared ? "People" : "Share"}
+          </Button>
+        )}
+        {!older && mayMove && (
+          <Button size="small" onClick={() => setMoving(true)} sx={{ flexShrink: 0, mt: 0.25 }}>
+            Move
           </Button>
         )}
         <IconButton onClick={() => setEditing(true)} aria-label="Edit project" title="Edit">
@@ -433,6 +453,9 @@ export function ProjectPage() {
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
+      {project.shared && !project.shared.org && !project.shared.removed && !moving && (
+        <MovedNote key={project.id} coordinate={project.shared.coordinate} project={project} />
+      )}
       {project.shared && (
         <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
       )}
@@ -557,7 +580,12 @@ export function ProjectPage() {
           project={project}
           card={card}
           onMove={(column) => board.move(card.id, column)}
-          board={project.shared && !project.shared.removed ? () => boardOf(project) : undefined}
+          // In an organization everyone's agents work only for them.
+          board={
+            project.shared && !project.shared.removed && !project.shared.org
+              ? () => boardOf(project)
+              : undefined
+          }
           me={project.shared && project.account?.pubkey}
           loadPeople={
             project.shared && !project.shared.removed ? () => peopleIn(project) : undefined
@@ -566,34 +594,26 @@ export function ProjectPage() {
           onClose={() => go({ tab: "board" })}
         />
       )}
-      {people && <PeopleDialog project={project} onClose={() => setPeople(false)} />}
+      {people &&
+        (org ? (
+          <OrgPeople org={org} onClose={() => setPeople(false)} />
+        ) : (
+          <PeopleDialog project={project} onClose={() => setPeople(false)} />
+        ))}
+      {moving && <MoveProject project={project} onClose={() => setMoving(false)} />}
       {editing && <ProjectDialog project={project} onClose={() => setEditing(false)} />}
-      <Dialog open={deleting} onClose={() => setDeleting(false)}>
-        <DialogTitle sx={{ fontSize: 17 }}>Delete “{project.name}”?</DialogTitle>
-        <DialogContent>
-          <Typography sx={{ fontSize: 14 }}>
-            The project is removed from every device. Its folder, files and conversations stay.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button color="inherit" onClick={() => setDeleting(false)}>
-            Keep it
-          </Button>
-          <Button
-            color="error"
-            variant="contained"
-            onClick={() => {
-              setDeleting(false);
-              deleteProject(project.id).then(
-                () => navigate("/projects"),
-                (e) => setProblem(message(e)),
-              );
-            }}
-          >
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {deleting && (
+        <DeleteProject
+          name={project.name}
+          project={project}
+          shared={project.shared?.removed ? undefined : project.shared}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => {
+            if (org) chooseOrg(org.id);
+            navigate("/projects");
+          }}
+        />
+      )}
     </KarmScreen>
   );
   return (
@@ -634,13 +654,15 @@ function SharedNote({
       setChecking(false);
     }
   };
-  const text = shared.removed
-    ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
-    : shared.problem
-      ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
-      : shared.waiting
-        ? sendingText(shared)
-        : upToDate("The shared board is up to date", checkedAt);
+  const text = shared.deleted
+    ? "This project was deleted for everyone. This is the board as it was, and changes stay on this computer."
+    : shared.removed
+      ? "You’re no longer on this shared project. This is the board as it was, and changes stay on this computer."
+      : shared.problem
+        ? `${shared.problem}${shared.waiting ? " Your changes are kept here and sent later." : ""}`
+        : shared.waiting
+          ? sendingText(shared)
+          : upToDate("The shared board is up to date", checkedAt);
   if (shared.removed)
     return (
       <Typography role="status" sx={{ my: 1, fontSize: 13, color: "text.secondary" }}>

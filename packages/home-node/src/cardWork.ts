@@ -11,13 +11,17 @@
  * card stays in Review meanwhile, and what reviewers write on it goes along
  * with the next message to the agent doing the work, until one gets through.
  *
+ * On a shared board an agent works for a person, who answers for it. Starting on
+ * a card that's nobody's assigns it to them first. It can work on somebody
+ * else's too, but where that card stands is up to them: it isn't moved.
+ *
  * The hub runs the conversations; this decides what they mean for the cards.
  */
 import { accountName, authorName, isOther, quote, type Account } from "./authors.js";
 import { type BoardStore, type Card, type CardComment, type DriveFileRef } from "./boards.js";
 import type { AgentBoard } from "./boardTools.js";
 import { readLocalMedia, withBoardMedia, withCardMedia } from "./cardMedia.js";
-import { byOf, cardText, othersNote, titleOf } from "./cardText.js";
+import { assignedTo, byOf, cardText, othersNote, titleOf } from "./cardText.js";
 import { columnLabel, findColumn, isFinished, type Column, type FixedColumn } from "./columns.js";
 import {
   createDoc,
@@ -64,6 +68,8 @@ export interface Conversations {
   agentName(agentId: string | undefined): string;
   /** Cards of a shared project that aren't on a relay yet; undefined if it isn't shared. */
   unpublished?(projectId: string): Record<string, Unpublished> | undefined;
+  /** Throws unless a shared project's card is with everyone as it is here, and the other way round. */
+  upToDate?(projectId: string, cardId: string): Promise<void> | undefined;
   /** Something changed on a project's board. */
   boardChanged(projectId: string): void;
   /** A project itself changed. */
@@ -111,7 +117,89 @@ export class CardWork {
     private readonly boards: BoardStore,
     private readonly talk: Conversations,
     private readonly startLimitMs = 60_000,
-  ) {}
+    /** Long enough for somebody else's claim to a card, made at the same moment, to arrive. */
+    private readonly claimMs = 1500,
+  ) {
+    this.sayWhoWorks();
+    setInterval(() => this.sayWhoWorks(), WORKING_MS / 3).unref();
+  }
+
+  // ── Whose card it is ──
+
+  /** Why an agent working for someone may not move a card; undefined if it may. */
+  private notTheirs(projectId: string, card: Card, person?: Account): string | undefined {
+    if (!this.projects.find(projectId).shared || !person) return undefined;
+    const { assignees = [] } = card;
+    if (assignees.includes(person.pubkey)) return undefined;
+    if (!assignees.length) return "This card isn't assigned to anyone yet.";
+    const who = assignedTo(card, this.boards.get(projectId).cards, person);
+    return `This card is assigned to ${who}, so only they move it. You can still work on it: comment on it when you're done.`;
+  }
+
+  /**
+   * Two agents on one card would lose track of each other's conversation. Not
+   * said by a computer that went off halfway for long: it has to say it again.
+   */
+  private async checkNotBusyElsewhere(projectId: string, cardId: string): Promise<void> {
+    if (!this.projects.find(projectId).shared) return;
+    // Without the relays, what's known here has to do.
+    await this.talk.upToDate?.(projectId, cardId)?.catch(() => {});
+    const { workingUntil, sessionId, runFor } = this.boards.card(projectId, cardId);
+    if (sessionId || !(Date.parse(workingUntil ?? "") > Date.now())) return;
+    const me = this.projects.accountOf(projectId);
+    throw new Error(
+      `An agent of ${runFor ? accountName(runFor, me) : "somebody else"} is working on this card.`,
+    );
+  }
+
+  private readonly workingUntil = () => new Date(Date.now() + WORKING_MS).toISOString();
+
+  /** Say again that agents here are working, or that they aren't since Karm was closed. */
+  private sayWhoWorks(): void {
+    for (const p of this.projects.list())
+      try {
+        if (!p.shared) continue;
+        for (const c of this.boards.get(p.id).cards)
+          if (c.sessionId) {
+            // Also when it began before the project was shared.
+            const busy = this.talk.busy(c.sessionId);
+            if (busy || c.workingUntil)
+              this.boards.setWorking(p.id, c.id, busy ? this.workingUntil() : undefined);
+          }
+      } catch {
+        /* a damaged board says so when it's opened */
+      }
+  }
+
+  /**
+   * Make a card that's nobody's this person's before their agent works on it.
+   * Throws if somebody else takes it at the same moment.
+   */
+  private async claim(projectId: string, cardId: string, person?: Account): Promise<void> {
+    const now = () => this.boards.card(projectId, cardId);
+    if (!person || !this.projects.find(projectId).shared || now().assignees?.length) return;
+    // Somebody may have changed it just now.
+    await this.talk.upToDate?.(projectId, cardId);
+    if (now().assignees?.length) return;
+    this.boards.setAssigned(projectId, cardId, person.pubkey, true);
+    this.talk.boardChanged(projectId);
+    try {
+      await this.talk.upToDate?.(projectId, cardId);
+      await new Promise((r) => setTimeout(r, this.claimMs));
+      await this.talk.upToDate?.(projectId, cardId);
+    } catch (e) {
+      // It must not go out later as theirs, with nobody working on it.
+      this.boards.setAssigned(projectId, cardId, person.pubkey, false);
+      this.talk.boardChanged(projectId);
+      throw e;
+    }
+    // Both computers see the same people by now, so only one of them goes on.
+    const { assignees = [] } = now();
+    if (assignees[0] === person.pubkey) return;
+    this.boards.setAssigned(projectId, cardId, person.pubkey, false);
+    this.talk.boardChanged(projectId);
+    throw new Error("Somebody else took this card at the same moment.");
+  }
 
   withCounts(p: Project): Project & { cards: Record<FixedColumn, number> } {
     return { ...p, cards: this.boards.counts(p.id) };
@@ -256,12 +344,25 @@ export class CardWork {
     const name = this.talk.agentName(agentId);
     const account = () => this.accountIn(projectId, sessionId);
     const author = () => ({ agent: name, account: account() });
-    const open = (id: unknown) => {
+    // Whose words it reads as its task, rather than whose board changes it makes.
+    const person = () => (sessionId && this.asked.get(sessionId)?.by) || account();
+    const theirs = (id: unknown) => {
       const card = this.boards.card(projectId, id);
+      const wrong = this.notTheirs(projectId, card, person());
+      if (wrong)
+        throw new Error(
+          card.assignees?.length
+            ? wrong
+            : `${wrong} If the person asked you to work on it, take it with take_card first.`,
+        );
+      return card;
+    };
+    const unfinished = (card: Card) => {
       if (this.finished(projectId, card))
         throw new Error("This card is done. The person can move it back if there's more to do.");
       return card;
     };
+    const open = (id: unknown) => unfinished(this.boards.card(projectId, id));
     const changed = (card: Card) => {
       this.talk.boardChanged(projectId);
       return card;
@@ -269,11 +370,21 @@ export class CardWork {
     const reviewing = (id: unknown) =>
       !!sessionId && !!this.boards.card(projectId, id).reviewedIn?.includes(sessionId);
     return {
-      // Whose words it reads as its task, rather than whose board changes it makes.
-      account: () => (sessionId && this.asked.get(sessionId)?.by) || account(),
+      account: person,
       cards: () => this.boards.get(projectId).cards,
       columns: () => this.boards.columns(projectId),
       card: (id) => this.boards.card(projectId, id),
+      take: async (id) => {
+        const { id: cardId } = unfinished(this.boards.card(projectId, id));
+        if (reviewing(cardId)) throw new Error("You're reviewing this card, not working on it.");
+        if (!this.projects.find(projectId).shared)
+          throw new Error("This board isn't shared, so there's no need to take cards.");
+        await this.claim(projectId, cardId, person());
+        const card = this.boards.card(projectId, cardId);
+        const wrong = this.notTheirs(projectId, card, person());
+        if (wrong) throw new Error(wrong);
+        return card;
+      },
       add: (title, description) =>
         changed(this.boards.add(projectId, { title, description }, author())),
       update: (id, change) => {
@@ -311,7 +422,7 @@ export class CardWork {
           );
         if (reviewing(id))
           throw new Error("You're reviewing this card. Comment on it; the person moves it.");
-        return changed(this.boards.move(projectId, open(id).id, to.id));
+        return changed(this.boards.move(projectId, unfinished(theirs(id)).id, to.id));
       },
       link: (id, target, title) =>
         changed(this.link(project, open(id).id, target, title, account())),
@@ -372,13 +483,25 @@ export class CardWork {
     const taken = !end.error && end.stopReason !== "cancelled" && end.stopReason !== "refusal";
     if (passing && taken && this.boards.get(projectId).cards.some((c) => c.id === passing.cardId))
       this.boards.markSent(projectId, passing.cardId, passing.comments);
+    for (const c of this.boards.get(projectId).cards)
+      if (c.sessionId === sessionId && c.workingUntil) this.boards.setWorking(projectId, c.id);
     const all = this.boards.get(projectId).cards;
     // Only the review itself: the person may go on talking to the reviewer after it.
     const reviewed = this.before.has(sessionId)
       ? all.find((c) => c.review?.sessionId === sessionId)
       : undefined;
     if (reviewed) this.reviewEnded(projectId, reviewed, sessionId, end);
-    const cards = all.filter((c) => c.sessionId === sessionId && c.column === "doing");
+    const person = asked?.by ?? this.accountIn(projectId, sessionId);
+    // Somebody else's stays where they have it, so it can be in any column. Only
+    // the work itself: the person may go on talking to the agent after it.
+    const cards = all.filter(
+      (c) =>
+        c.sessionId === sessionId &&
+        (c.column === "doing" ||
+          (this.before.has(sessionId) &&
+            this.notTheirs(projectId, c, person) &&
+            !this.finished(projectId, c))),
+    );
     for (const card of cards) {
       const me = this.accountIn(projectId, sessionId);
       const note = (text: string) => this.note(projectId, card.id, text, me);
@@ -391,7 +514,7 @@ export class CardWork {
         if (end.stopReason && end.stopReason !== "end_turn")
           note(`${agent} stopped early. Open the conversation to see how far it got.`);
         else if (!reported) note(`${agent} is done for now. Its answer is in the conversation.`);
-        this.boards.move(projectId, card.id, "review");
+        this.moveIfTheirs(projectId, card.id, "review", person);
       }
     }
     this.before.delete(sessionId);
@@ -562,6 +685,9 @@ export class CardWork {
     if (this.working(card)) throw new Error("An agent is already working on this card.");
     this.starting.add(card.id);
     try {
+      const person = asked?.by ?? this.projects.accountOf(project.id);
+      await this.claim(project.id, card.id, person);
+      await this.checkNotBusyElsewhere(project.id, card.id);
       const {
         sessionId,
         agent,
@@ -572,12 +698,13 @@ export class CardWork {
       const me = this.accountIn(project.id, sessionId);
       const agentName = this.talk.agentName(agent);
       this.boards.assign(project.id, card.id, agent, sessionId, me, { agentName, model: working });
+      if (project.shared) this.boards.setWorking(project.id, card.id, this.workingUntil());
       if (asked) {
         const whose = me ? `${accountName(me, me)}'s ` : "";
         const what = `${whose}${agentName}${working ? ` (${working})` : ""}`;
         this.note(project.id, card.id, `${accountName(asked.by, me)} gave this to ${what}.`, me);
       }
-      const next = this.boards.move(project.id, card.id, "doing");
+      const next = this.moveIfTheirs(project.id, card.id, "doing", person);
       this.pass(next, sessionId);
       if (asked) {
         asked.began(next);
@@ -586,13 +713,22 @@ export class CardWork {
       const reader = asked?.by ?? me;
       this.send(next, sessionId, [
         { type: "text", text: cardMessage(next, reader) },
-        { type: "text", text: cardBriefing(project, next, reader) },
+        { type: "text", text: this.cardBriefing(project, next, reader) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
     } finally {
       this.starting.delete(card.id);
     }
+  }
+
+  private moveIfTheirs(projectId: string, cardId: string, to: string, person?: Account): Card {
+    const card = this.boards.card(projectId, cardId);
+    return this.notTheirs(projectId, card, person) ? card : this.boards.move(projectId, cardId, to);
+  }
+
+  private cardBriefing(project: Project, card: Card, person?: Account): string {
+    return cardBriefing(project, card, person, this.notTheirs(project.id, card, person));
   }
 
   private async reply(project: Project, cardId: unknown, text: unknown): Promise<Card> {
@@ -606,13 +742,15 @@ export class CardWork {
       throw new Error("This card is being reviewed. Wait for the review, or stop it first.");
     this.starting.add(card.id);
     try {
+      await this.claim(project.id, card.id, this.projects.accountOf(project.id));
       await this.inTime(this.talk.open(card.sessionId, card.agent, project.folder));
       this.comment(project.id, card.id, said);
       // From here on it works for whoever asked.
       const me = this.projects.accountOf(project.id);
       this.boards.grant(project.id, card.sessionId, me);
       this.boards.setRunFor(project.id, card.id, me);
-      const next = this.boards.move(project.id, card.id, "doing");
+      if (project.shared) this.boards.setWorking(project.id, card.id, this.workingUntil());
+      const next = this.moveIfTheirs(project.id, card.id, "doing", me);
       const findings = this.pass(next, card.sessionId);
       this.send(next, card.sessionId, [
         { type: "text", text: said },
@@ -620,7 +758,7 @@ export class CardWork {
           const text = isOther(c.account, me) ? quote(c.text) : c.text;
           return { type: "text", text: `From ${authorName(byOf(c), me)}:\n\n${text}` };
         }),
-        { type: "text", text: cardBriefing(project, next, me) },
+        { type: "text", text: this.cardBriefing(project, next, me) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
@@ -660,7 +798,8 @@ export class CardWork {
       this.boards.setReview(project.id, card.id, { agent, sessionId, account: me });
       const note = `Asked ${this.talk.agentName(agent)} for a review.`;
       this.note(project.id, card.id, asked ? `${note}\n\n${asked}` : note, me);
-      const next = this.boards.move(project.id, card.id, "review");
+      // Looking at somebody else's work doesn't change where it stands.
+      const next = this.moveIfTheirs(project.id, card.id, "review", me);
       this.send(next, sessionId, [
         { type: "text", text: message },
         { type: "text", text: reviewBriefing(project, next, me) },
@@ -678,6 +817,8 @@ export class CardWork {
   }
 }
 
+/** For how long others take a computer's word that its agent is working. Said again well before. */
+const WORKING_MS = 30 * 60_000;
 const MAX_INSTRUCTIONS = 4000;
 /** A little under what a comment may hold. */
 const MAX_ANSWER = 7900;
@@ -760,13 +901,17 @@ function briefing(p: Project, card: Card, me: Account | undefined, part: string)
     .join("\n");
 }
 
-function cardBriefing(p: Project, card: Card, me?: Account): string {
+function cardBriefing(p: Project, card: Card, me?: Account, notTheirs?: string): string {
   return briefing(
     p,
     card,
     me,
-    "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
-      "comment on the card in a line or two and move it to review. If you have notify_user, notify " +
+    (notTheirs
+      ? `${notTheirs} Don't move it, and leave its title and description as they are. If you have the karm board tools: when you finish or need an ` +
+        "answer, comment on the card in a line or two. If you"
+      : "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
+        "comment on the card in a line or two and move it to review. If you") +
+      " have notify_user, notify " +
       "the person when you finish or need an answer. Put longer findings in a " +
       `markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)}`,
   );

@@ -1,4 +1,5 @@
 import { signerManager } from "@formstr/core";
+import type { KanbanBoard } from "@formstr/kanban-team";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuthStore } from "../stores";
@@ -24,6 +25,39 @@ import {
   teamSdk,
 } from "./sharing";
 
+/** Where a board comes from: shared by itself, or in an organization. */
+export type BoardSource = (id: string) => {
+  open(): Promise<KanbanBoard>;
+  /** What this device already has, at once. */
+  cached?(): Promise<SharedBoard>;
+  watch(board: KanbanBoard, onChange: () => void): { unsub(): void };
+  /** Changes when there's someone or something else to listen to. */
+  watchedBy(board: KanbanBoard): unknown;
+  changeColumns(known: KanbanBoard, wanted: Column[], before: Column[]): Promise<KanbanBoard>;
+};
+
+const sharedBoards: BoardSource = (id) => {
+  let saved: ReturnType<typeof findSharedProject> | undefined;
+  return {
+    async open() {
+      try {
+        saved ??= findSharedProject(id);
+        return await openSharedProject(await saved);
+      } catch (e) {
+        saved = undefined;
+        throw e;
+      }
+    },
+    async cached() {
+      const board = await openSharedProject(await findSharedProject(id, cachedSdk), cachedSdk);
+      return fetchShared(board, cachedSdk);
+    },
+    watch: (board, onChange) => teamSdk.watchTeam(board, onChange),
+    watchedBy: (board) => board.team!.lastChange,
+    changeColumns,
+  };
+};
+
 const SOON_MS = 400;
 const RETRY_MS = 15_000;
 
@@ -31,7 +65,8 @@ const RETRY_MS = 15_000;
  * A shared project's board without a computer: at once as this device last saw
  * it, then as it is on the relays, read again whenever something on it changes.
  */
-export function useSharedProject(id: string) {
+export function useSharedProject(id: string, boards: BoardSource = sharedBoards) {
+  const source = useMemo(() => boards(id), [boards, id]);
   const pubkey = useAuthStore((s) => s.pubkey);
   const locked = useAuthStore((s) => s.locked);
   const [opened, setOpened] = useState<SharedBoard | null>(null);
@@ -76,7 +111,7 @@ export function useSharedProject(id: string) {
     setProblem(null);
     setFailedMove(null);
     setCheckedAt(null);
-  }, [id, pubkey]);
+  }, [source, pubkey]);
 
   useEffect(() => {
     if (!pubkey) return;
@@ -89,23 +124,21 @@ export function useSharedProject(id: string) {
       clearTimeout(timer);
       timer = setTimeout(() => void load(), ms);
     };
-    let saved: ReturnType<typeof findSharedProject> | undefined;
-    let watched = 0;
+    let watched: unknown;
     let latest = 0;
     const read = async () => {
       const mine = ++latest;
       const stale = () => over || mine !== latest;
       try {
-        saved ??= findSharedProject(id);
-        const board = await openSharedProject(await saved);
+        const board = await source.open();
         if (stale()) return;
         // Who to listen to, and under which keys, comes from the board.
         // Only when that changes: a new watch repeats the last minute, which would load again.
-        if (!watch || rewatch.current || board.team!.lastChange !== watched) {
+        if (!watch || rewatch.current || source.watchedBy(board) !== watched) {
           rewatch.current = false;
           watch?.unsub();
-          watch = teamSdk.watchTeam(board, () => soon());
-          watched = board.team!.lastChange;
+          watch = source.watch(board, () => soon());
+          watched = source.watchedBy(board);
         }
         const next = await fetchShared(board);
         if (stale()) return;
@@ -115,7 +148,6 @@ export function useSharedProject(id: string) {
         setCheckedAt(new Date());
         setProblem(null);
       } catch (e) {
-        saved = undefined;
         if (stale()) return;
         setProblem(message(e));
         setCurrent(false);
@@ -136,10 +168,9 @@ export function useSharedProject(id: string) {
 
     // What this device already has, until the relays have answered.
     void (async () => {
-      const board = await openSharedProject(await findSharedProject(id, cachedSdk), cachedSdk);
-      const copy = await fetchShared(board, cachedSdk);
+      const copy = await source.cached?.();
       // An empty copy may only mean its cards never got here.
-      if (!over && copy.cards.length > 0) setOpened((shown) => shown ?? copy);
+      if (!over && copy && copy.cards.length > 0) setOpened((shown) => shown ?? copy);
     })().catch(() => {
       /* never opened here before */
     });
@@ -159,7 +190,7 @@ export function useSharedProject(id: string) {
       document.removeEventListener("visibilitychange", back);
       window.removeEventListener("online", back);
     };
-  }, [id, pubkey, locked, tries]);
+  }, [source, pubkey, locked, tries]);
 
   const writes = useMemo(() => {
     if (!pubkey) return null;
@@ -198,7 +229,7 @@ export function useSharedProject(id: string) {
       assignCard: counted(all.assignCard),
       move: counted(all.move),
       setColumns: counted(async (columns: Column[], before: Column[]) => {
-        const next = await changeColumns((await get()).board, columns, before);
+        const next = await source.changeColumns((await get()).board, columns, before);
         if (!live.current) return;
         const { raw, comments } = live.current;
         live.current = { board: next, raw, comments, cards: readCards(next, raw, comments) };
@@ -206,7 +237,7 @@ export function useSharedProject(id: string) {
         void reload.current();
       }),
     } satisfies CardWrites & { move: unknown; setColumns: unknown };
-  }, [pubkey]);
+  }, [pubkey, source]);
 
   /** Shown moved at once, and put back if it couldn't be saved. */
   const move = async (cardId: string, column: string, index?: number) => {

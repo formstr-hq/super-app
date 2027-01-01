@@ -11,5 +11,5 @@
     "types": ["@testing-library/jest-dom"]
   },
   "include": ["src"],
-  "references": [{ "path": "../core" }, { "path": "../transport" }]
+  "references": [{ "path": "../core" }, { "path": "../concord" }, { "path": "../transport" }]
 }

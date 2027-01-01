@@ -1,5 +1,5 @@
 import { Box, Button, CircularProgress, Typography } from "@mui/material";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -7,22 +7,51 @@ import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou } from "./assignees";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
+import { DeleteProject, useWaysToDelete } from "./DeleteProject";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
+import { MovedNote } from "./MoveProject";
+import { attachOrgProject, orgBoards, useOrgs, useOrgsStore } from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { Problem } from "./projectParts";
 import { PublishingContext, type Publishing } from "./PublishStatus";
 import { attachSharedProject, findSharedProject, peopleOn, mayChangeColumns } from "./sharing";
 import { SyncLine } from "./SyncLine";
-import { useSharedProject } from "./useSharedProject";
+import { useSharedProject, type BoardSource } from "./useSharedProject";
 
 /** A shared project on a device that isn't connected to a computer: its board. */
 export function SharedProjectPage() {
   const { id = "" } = useParams();
+  // It may have moved into one of them.
+  useOrgs();
+  return <BoardPage id={id} />;
+}
+
+/** The same for a project in an organization. */
+export function OrgProjectPage() {
+  const { org = "", id = "" } = useParams();
+  const boards = useMemo(() => orgBoards(org), [org]);
+  const name = useOrgsStore((s) => s.orgs.find((o) => o.id === org)?.name);
+  return <BoardPage id={id} boards={boards} org={org} from={name} />;
+}
+
+function BoardPage({
+  id,
+  boards,
+  org,
+  from = "Projects",
+}: {
+  id: string;
+  boards?: BoardSource;
+  /** The organization it's in, if it's in one. */
+  org?: string;
+  /** Where the way back leads. */
+  from?: string;
+}) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const shared = useSharedProject(id);
+  const shared = useSharedProject(id, boards);
   const {
     opened,
     writes,
@@ -40,6 +69,11 @@ export function SharedProjectPage() {
   const card = opened?.cards.find((c) => c.id === params.get("card"));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const hasAgents = useAgentStore((s) => s.agents.length > 0);
+  const connect = useAgentStore((s) => s.connect);
+  // Opened from a link, nothing has connected to the computer yet.
+  useEffect(() => {
+    void connect();
+  }, [connect]);
   const onComputer = connected && hasAgents;
   const [savedFolder, setSavedFolder] = useState<string | undefined>();
   const coordinate = opened?.board ? `32301:${opened.board.pubkey}:${opened.board.id}` : undefined;
@@ -61,9 +95,13 @@ export function SharedProjectPage() {
       over = true;
     };
   }, [connected, coordinate, pubkey, locked]);
+  const [deleting, setDeleting] = useState(false);
+  const ways = useWaysToDelete(coordinate ? { coordinate, org } : undefined, false);
   const localProject = async (folder?: string) => {
     if (!opened) throw new Error("The board isn't open yet. Try again.");
-    return attachSharedProject(opened.board, await findSharedProject(id), folder);
+    return org
+      ? attachOrgProject(org, opened.board, folder)
+      : attachSharedProject(opened.board, await findSharedProject(id), folder);
   };
   const runOnComputer = async (
     what: "give" | "review",
@@ -100,28 +138,59 @@ export function SharedProjectPage() {
           onClick={() => navigate("/projects")}
           sx={{ ml: -0.5 }}
         >
-          Projects
+          {from}
         </Button>
         {!pubkey && <KarmAccount />}
       </Box>
       {!pubkey && <Typography color="text.secondary">Sign in to see this project.</Typography>}
       {opened && writes && (
         <CardWritesContext.Provider value={writes}>
-          <Typography
-            component="h1"
-            variant="h5"
-            sx={{ fontWeight: 600, overflowWrap: "anywhere" }}
-          >
-            {opened.board.title}
-          </Typography>
+          <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.5 }}>
+            <Typography
+              component="h1"
+              variant="h5"
+              sx={{ fontWeight: 600, flex: 1, minWidth: 0, overflowWrap: "anywhere" }}
+            >
+              {opened.board.title}
+            </Typography>
+            {ways.length > 0 && (
+              <Button
+                size="small"
+                color="inherit"
+                startIcon={<Trash2 size={15} />}
+                onClick={() => setDeleting(true)}
+                sx={{ flexShrink: 0, mt: 0.25 }}
+              >
+                {ways[0] === "leave" ? "Leave" : "Delete"}
+              </Button>
+            )}
+          </Box>
+          {deleting && (
+            <DeleteProject
+              name={opened.board.title}
+              shared={{ coordinate: coordinate!, org }}
+              board={opened.board}
+              onClose={() => setDeleting(false)}
+              onDeleted={() => navigate("/projects")}
+            />
+          )}
           {opened.board.description && (
             <Typography sx={{ mt: 0.5, whiteSpace: "pre-wrap" }}>
               {opened.board.description}
             </Typography>
           )}
           <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
-            Agents, docs and conversations are on your computer. Connect to it to use them.
+            {org
+              ? `Everyone in the organization sees this board. ${
+                  onComputer
+                    ? "Give your agent a card nobody has, and it’s assigned to you."
+                    : "Connect to your computer to have your agents work on your cards."
+                }`
+              : "Agents, docs and conversations are on your computer. Connect to it to use them."}
           </Typography>
+          {!org && opened.board.team && (
+            <MovedNote coordinate={coordinate!} firstKey={opened.board.team.firstKey} />
+          )}
           <SyncLine
             current={current}
             saving={saving}
@@ -152,10 +221,18 @@ export function SharedProjectPage() {
               onMove={(column) => move(card.id, column)}
               onOpenDoc={() => {}}
               onClose={() => setParams({})}
-              board={() => Promise.resolve(opened.board)}
+              // In an organization everyone's agents work only for them.
+              board={org ? undefined : () => Promise.resolve(opened.board)}
               projectFolder={savedFolder}
               me={pubkey ?? undefined}
-              loadPeople={() => Promise.resolve(peopleOn(opened.board).map((p) => p.pubkey))}
+              loadPeople={() =>
+                Promise.resolve(
+                  peopleOn(opened.board)
+                    // An organization's own key is nobody to give a card to.
+                    .filter((p) => !org || p.role !== "owner")
+                    .map((p) => p.pubkey),
+                )
+              }
               onGive={
                 onComputer
                   ? (agent, model, folder) => runOnComputer("give", agent, { model, folder })

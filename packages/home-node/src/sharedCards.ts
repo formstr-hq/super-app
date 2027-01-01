@@ -45,7 +45,7 @@ export interface SharedFields {
   links: CardLink[];
   assignees: string[];
   media: SharedRecording[];
-  agent: { id: string; for?: Account; name?: string; model?: string } | null;
+  agent: { id: string; for?: Account; name?: string; model?: string; until?: string } | null;
   review: { agent: string; account?: Account } | null;
 }
 export type Field = keyof SharedFields;
@@ -149,6 +149,7 @@ export function fieldsOf(card: Card): SharedFields {
           ...(card.runFor ? { for: plain(card.runFor) } : {}),
           ...(card.agentName ? { name: card.agentName } : {}),
           ...(card.model ? { model: card.model } : {}),
+          ...(card.workingUntil ? { until: card.workingUntil } : {}),
         }
       : null,
     review: card.review
@@ -224,6 +225,7 @@ export function draftOf(fields: SharedFields, only: Field[], card: Card, me: Acc
               ...accountTags(fields.agent.for),
               fields.agent.name ?? "",
               fields.agent.model ?? "",
+              fields.agent.until ?? "",
             ]
           : ["karm-agent"],
       );
@@ -376,6 +378,7 @@ export function readRemote(
               ...(runFor ? { for: runFor } : {}),
               ...(called ? { name: called } : {}),
               ...(model ? { model } : {}),
+              ...(Date.parse(agent[6] ?? "") > 0 ? { until: cut(agent[6], 30) } : {}),
             }
           : null,
         review: review?.[1]
@@ -471,7 +474,8 @@ function merge(card: Card, started: Card, r: RemoteCard, me: Account): Card {
     next.runFor = r.fields.agent?.for;
     next.agentName = r.fields.agent?.name;
     next.model = r.fields.agent?.model;
-    for (const key of ["agent", "runFor", "agentName", "model"] as const)
+    next.workingUntil = r.fields.agent?.until;
+    for (const key of ["agent", "runFor", "agentName", "model", "workingUntil"] as const)
       if (!next[key]) delete next[key];
   }
   if (take("review") && mark()) {

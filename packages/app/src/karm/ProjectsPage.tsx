@@ -9,10 +9,12 @@ import { useAgentStore } from "./agentStore";
 import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
+import { OrgProjects, OrgSwitcher } from "./Organizations";
+import { PERSONAL, useOrgsStore } from "./orgs";
 import { ProjectDialog } from "./ProjectDialog";
 import { SearchField } from "./projectParts";
 import { matches, type Project } from "./projects";
-import { SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
+import { OldBoards, SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
 import { coordinateOf } from "./sharing";
 
 /** Why projects can't be shown yet, or null when they can. */
@@ -53,7 +55,14 @@ export function ProjectsUnavailable() {
   );
 }
 
-/** The projects you made. Nothing gets here by itself. */
+function useChosenOrg() {
+  const pubkey = useAuthStore((s) => s.pubkey);
+  const chosen = useOrgsStore((s) => s.chosen);
+  const orgs = useOrgsStore((s) => s.orgs);
+  return { pubkey, chosen, orgs };
+}
+
+/** The projects of the organization being looked at. Personal, the default, has the ones you made. */
 export function ProjectsPage() {
   const projects = useAgentStore((s) => s.projects);
   const connect = useAgentStore((s) => s.connect);
@@ -62,13 +71,23 @@ export function ProjectsPage() {
     void connect();
   }, [connect]);
 
-  if (!projects)
-    return (
-      <KarmScreen>
+  const { chosen, orgs, pubkey } = useChosenOrg();
+  // Those in an organization are shown there, for as long as they're in it.
+  const elsewhere = (p: Project) =>
+    !!p.shared?.org && !p.shared.removed && !!pubkey && p.account?.pubkey === pubkey;
+  // One switcher for all of them: it has dialogs, which stay open when what's below it changes.
+  return (
+    <KarmScreen>
+      {(pubkey || projects) && <OrgSwitcher />}
+      {pubkey && chosen !== PERSONAL ? (
+        <OrgProjects key={chosen} org={orgs.find((o) => o.id === chosen)} />
+      ) : projects ? (
+        <ProjectsView projects={projects.filter((p) => !elsewhere(p))} />
+      ) : (
         <ProjectsUnavailable />
-      </KarmScreen>
-    );
-  return <ProjectsView projects={projects} />;
+      )}
+    </KarmScreen>
+  );
 }
 
 /** Projects on this computer, plus the account's shared ones it doesn't have. */
@@ -104,7 +123,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
   );
 
   return (
-    <KarmScreen>
+    <>
       <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2.5 }}>
         <Typography component="h1" variant="h5" sx={{ fontWeight: 600, flex: 1 }}>
           Projects
@@ -179,12 +198,13 @@ function ProjectsView({ projects }: { projects: Project[] }) {
           <SharedProjectsList state={shared} exclude={localShared} query={query} />
         </Box>
       )}
+      {!q && <OldBoards boards={shared.old} />}
       {creating && (
         <ProjectDialog
           onClose={() => setCreating(false)}
           onSaved={(p) => navigate(`/projects/${p.id}`)}
         />
       )}
-    </KarmScreen>
+    </>
   );
 }

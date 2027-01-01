@@ -2,11 +2,12 @@ import { signerManager } from "@formstr/core";
 import type { KanbanBoard } from "@formstr/kanban-team";
 import { Box, Button, ButtonBase, CircularProgress, Typography } from "@mui/material";
 import { ChevronRight } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { movedTo, useOrgsStore } from "./orgs";
 import { isDesktopApp } from "./platform";
 import { message, Problem, SearchField } from "./projectParts";
 import { matches } from "./projects";
@@ -20,7 +21,7 @@ import { cachedSdk, coordinateOf, mySharedProjects, teamRelays } from "./sharing
 export function useSharedProjects() {
   const pubkey = useAuthStore((s) => s.pubkey);
   const locked = useAuthStore((s) => s.locked);
-  const [boards, setBoards] = useState<KanbanBoard[] | null>(null);
+  const [all, setBoards] = useState<KanbanBoard[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [missed, setMissed] = useState(false);
@@ -58,11 +59,47 @@ export function useSharedProjects() {
     return () => void latest.current++;
   }, [pubkey, locked, look]);
 
+  const orgs = useOrgsStore((s) => s.orgs);
+  const version = useOrgsStore((s) => s.version);
+  // One that moved into an organization is shown there.
+  const { boards, old } = useMemo(() => {
+    const moved = (b: KanbanBoard) => !!b.team && !!movedTo(orgs, coordinateOf(b), b.team.firstKey);
+    return {
+      boards: all && all.filter((b) => !moved(b)),
+      // Only its owner can still do something about what's left of it.
+      old: (all ?? []).filter((b) => b.pubkey === pubkey && moved(b)),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- organizations change in place
+  }, [all, orgs, version, pubkey]);
+
   const canLook = !!(pubkey && !locked && signerManager.getSignerIfAvailable());
   const pending = canLook && boards === null && !problem;
   /** There may be more than `boards`. */
   const incomplete = busy || pending || !!problem || missed || locked;
-  return { boards, busy, problem, missed, locked, look, pending, incomplete };
+  return { boards, old, busy, problem, missed, locked, look, pending, incomplete };
+}
+
+/** What's left on the relays of shared projects that moved: whoever wasn't invited along still has it. */
+export function OldBoards({ boards }: { boards: KanbanBoard[] }) {
+  const navigate = useNavigate();
+  if (!boards.length) return null;
+  return (
+    <Box sx={{ mt: 4 }}>
+      <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+        Old boards of projects you moved. People you didn’t invite along still have them:
+      </Typography>
+      {boards.map((b) => (
+        <Button
+          key={b.id}
+          size="small"
+          color="inherit"
+          onClick={() => navigate(`/projects/shared/${b.id}`)}
+        >
+          {b.title}
+        </Button>
+      ))}
+    </Box>
+  );
 }
 
 /** The list of shared projects, for a page that also shows other things. */

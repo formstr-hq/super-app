@@ -118,6 +118,11 @@ export interface Card {
   model?: string;
   /** Whose agent it is: the project's account on the computer it runs on. */
   runFor?: Account;
+  /**
+   * Its agent is working on it right now, as far as anyone knows until then.
+   * Only on shared boards, for people whose computers don't run it.
+   */
+  workingUntil?: string;
   review?: CardReview;
   /** Every conversation that has reviewed it: what they write on it are findings. */
   reviewedIn?: string[];
@@ -508,6 +513,11 @@ export class BoardStore {
     { agentName, model }: Pick<Card, "agentName" | "model"> = {},
   ): Card {
     return this.patch(projectId, cardId, { agent, sessionId, runFor, agentName, model });
+  }
+
+  /** Tell others its agent is working on it, or no longer is. */
+  setWorking(projectId: string, cardId: unknown, workingUntil?: string): Card {
+    return this.patch(projectId, cardId, { workingUntil });
   }
 
   /** The agent on a card now works for someone else. */

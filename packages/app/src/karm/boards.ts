@@ -148,6 +148,8 @@ export interface ProjectCard {
   model?: string;
   /** Whose agent it is. */
   runFor?: Account;
+  /** Its agent is working on it, on whichever computer, as far as anyone knows until then. */
+  workingUntil?: string;
   /** The latest review of it, by an agent in a conversation of its own. */
   review?: { agent: string; sessionId: string; account?: Account };
   links: CardLink[];
@@ -273,7 +275,8 @@ export function useCardActivity(): (card: ProjectCard) => CardActivity {
     const work = at(card.sessionId);
     const review = at(card.review?.sessionId);
     if (work?.waiting || review?.waiting) return "asking";
-    return work?.busy ? "working" : review?.busy ? "reviewing" : null;
+    const elsewhere = !card.sessionId && Date.parse(card.workingUntil ?? "") > Date.now();
+    return work?.busy || elsewhere ? "working" : review?.busy ? "reviewing" : null;
   };
 }
 
