@@ -5,6 +5,7 @@ import { useAuthStore } from "../stores";
 import { useAgentStore } from "./agentStore";
 import { AskPanel } from "./AskPanel";
 import { useOrgAsks } from "./askStore";
+import { BotAskPanel } from "./BotAskPanel";
 import { orgBoards, useOrgs } from "./orgs";
 import { syncOrgProject } from "./orgSync";
 
@@ -46,7 +47,7 @@ function Keeper({ account }: { account: string }) {
   const { version } = useOrgs();
   const projects = useAgentStore((s) => s.projects);
   return (projects ?? []).map(({ id, shared, account: own }) =>
-    shared?.org && own?.pubkey === account ? (
+    shared?.org && !shared.bot && own?.pubkey === account ? (
       // Also one we were taken off: we may be let back in.
       // Who to listen to changes with the organization.
       <KeepInStep
@@ -65,11 +66,16 @@ export function OrgAsks() {
   // An open card asks about itself. The others wait, rather than cover it.
   const cardOpen = useOrgAsks((s) => s.openCard !== null);
   const asks = cardOpen ? [] : all;
+  const forBot = useOrgAsks((s) => s.botAsks);
   const account = useAuthStore((s) => (s.locked ? null : s.pubkey));
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
-  const inOrgs = useAgentStore((s) => !!s.projects?.some((p) => p.shared?.org));
+  const inOrgs = useAgentStore((s) => !!s.projects?.some((p) => p.shared?.org && !p.shared.bot));
+  const bots = cardOpen || !connected ? [] : forBot.filter((a) => a.account === account);
   return (
     <>
+      {bots.length > 0 && !asks.length && (
+        <BotAskPanel key={bots[0].id} ask={bots[0]} more={bots.length - 1} />
+      )}
       {account && connected && inOrgs && <Keeper account={account} />}
       {asks.length > 0 && (
         <AskPanel key={asks[0].request.id} ask={asks[0]} more={asks.length - 1} />

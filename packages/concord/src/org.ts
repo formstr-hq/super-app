@@ -109,6 +109,8 @@ export interface Member {
   /** This is a computer, and whose. Both of them said so. */
   computerOf?: string;
   computerName?: string;
+  /** It's in here as that person's bot: a member that works for them, and never more than a member. */
+  bot?: boolean;
 }
 /** Was in it. What they signed up to then still counts, and nothing later. */
 export interface Former extends Member {
@@ -117,12 +119,24 @@ export interface Former extends Member {
 }
 
 const COMPUTER = "karm-computer:";
+/**
+ * A bot says so with words of its own: admins' apps from before there were bots
+ * take out everything that came in as a "computer". To those it's a plain member.
+ */
+const BOT = "karm-bot:";
+const labelled = (label?: string) =>
+  label?.startsWith(BOT)
+    ? { name: label.slice(BOT.length), bot: true }
+    : label?.startsWith(COMPUTER)
+      ? { name: label.slice(COMPUTER.length) }
+      : undefined;
 const BLOBS_PER_EVENT = 60;
 /** With whose computers they are, more don't fit in one event. */
 const MEMBERS_PER_EVENT = 100;
 /** In the guestbook, a person's word that a computer is theirs. Ours: other Concord apps skip it. */
 const MY_COMPUTER = 78;
 const COMPUTERS_TAG = "karm-computers";
+const BOTS_TAG = "karm-bots";
 /** On each project, next to the earlier keys: who was in it under those, and until when. */
 const FORMER = "karm/former";
 /** As many as there are earlier keys: it all has to fit in one event. */
@@ -156,6 +170,11 @@ export class Org {
   private gone = new Map<string, Member>();
   /** Removed, and the keys aren't renewed yet. */
   private out = new Map<string, Member>();
+  /** Under these keys, which bots are named as such, and who said "it's mine" or "I'm theirs". */
+  private botsNamed = new Set<string>();
+  private botsSaid = new Set<string>();
+  /** We said so ourselves, under these keys. */
+  private hasLeft = false;
   /** False for a newcomer while whoever renewed the keys hasn't sent the list of members yet. */
   private everyoneKnown = true;
   private onControl = new Set<string>();
@@ -340,7 +359,27 @@ export class Org {
     if (removing && removing.root !== this.keys.root) await this.finishRemoving();
     else await this.finishRenewal();
     await this.inviteAgain();
+    await this.sayBotsAgain();
   }
+
+  /**
+   * An admin's app from before there were bots renewed the keys: it passed them
+   * on as plain members, so people who come later couldn't tell, and they'd
+   * stay when their person goes. Both of them say it again, once.
+   */
+  private async sayBotsAgain(): Promise<void> {
+    // Its person is gone and it was still sent these keys. Said aloud, any admin's app renews them, also an older one.
+    if (this.gone.get(this.me)?.bot && !this.hasLeft) return await this.say("leave");
+    for (const { pubkey, computerOf: person, computerName = "" } of this.bots()) {
+      if (this.botsNamed.has(pubkey) || this.botsSaid.has(`${this.me} ${pubkey}`)) continue;
+      if (this.me === person) await this.vouch(pubkey);
+      else if (this.me === pubkey) await this.say("join", [["invite", person, BOT + computerName]]);
+      else continue;
+      this.botsSaid.add(`${this.me} ${pubkey}`);
+    }
+  }
+  private bots = () =>
+    this.members().filter((m): m is Member & { computerOf: string } => !!m.bot && !!m.computerOf);
 
   private async catchUp(): Promise<void> {
     if (this.removed) throw new RemovedError();
@@ -436,6 +475,36 @@ export class Org {
   }
   private vouch = (computer: string) => this.write(MY_COMPUTER, "", [["p", computer]]);
 
+  /**
+   * Let this person's own bot in. Needs nobody's permission, except after an
+   * admin took one of theirs out: then an admin has to let it back in, also if
+   * it comes with another key.
+   */
+  async inviteBot(pubkey: string, name: string): Promise<void> {
+    await this.sync();
+    if (this.guests.get(this.me)?.computerOf) throw new Error("A bot can't bring in other bots.");
+    if (this.removedBots().some((b) => b.computerOf === this.me))
+      throw new Error("An admin took your bot out. Ask them to let it back in.");
+    await this.vouch(pubkey);
+    await this.invite(pubkey, BOT + utf8(name, 40));
+  }
+  /** Taken out by an admin, and not let back in. */
+  removedBots(): Member[] {
+    const all = new Map<string, Member>();
+    for (const m of [...this.out.values(), ...this.projects().flatMap((p) => this.former(p.id))])
+      if (m.bot && this.roster.banned.has(m.pubkey)) all.set(m.pubkey, m);
+    // Those who went with their person come back with them, or not at all.
+    return [...all.values()].filter((m) => !this.roster.banned.has(m.computerOf!));
+  }
+  /** It's no longer this person's. Out at once for everybody; an admin's app then renews the keys. */
+  async withdrawBot(pubkey: string): Promise<void> {
+    await this.sync();
+    if (this.guests.get(pubkey)?.computerOf !== this.me) throw new Error("That isn't your bot.");
+    await this.keep({ invited: (this.keys.invited ?? []).filter((i) => i.pubkey !== pubkey) });
+    await this.write(MY_COMPUTER, "gone", [["p", pubkey]]);
+    await this.sync();
+  }
+
   /** The keys changed before some of the people we invited came in: theirs let them into nothing now. */
   private async inviteAgain(): Promise<void> {
     const { invited = [], given, root } = this.keys;
@@ -446,7 +515,7 @@ export class Org {
     );
     const late = still.filter((i) => i.root !== root && !this.guests.has(i.pubkey));
     for (const { pubkey, label } of late) {
-      if (label?.startsWith(COMPUTER)) await this.vouch(pubkey);
+      if (labelled(label)) await this.vouch(pubkey);
       await this.sendInvitation(pubkey, label);
     }
     if (late.length || still.length !== invited.length)
@@ -474,6 +543,7 @@ export class Org {
   /** Whoever gets a management permission is also sent the key to write with. */
   async giveRoles(member: string, roles: string[]): Promise<void> {
     await this.sync();
+    if (this.guests.get(member)?.computerOf) throw new Error("A bot can only be a member.");
     const had = this.roster.grants.get(member) ?? [];
     if (had.some((id) => !roles.includes(id)))
       throw new Error("Taking a role away isn't built yet: it has to keep what they decided.");
@@ -765,6 +835,8 @@ export class Org {
         latest.set(who, s);
     };
     const computers = new Map<string, Member>();
+    this.botsNamed = new Set();
+    this.botsSaid = new Set();
     const known = (m: Member) => {
       if (m.computerOf) computers.set(m.pubkey, m);
     };
@@ -795,26 +867,53 @@ export class Org {
       for (const row of listOf(tag(r, COMPUTERS_TAG)?.[1] ?? "[]"))
         if (Array.isArray(row) && row.every((x) => typeof x === "string"))
           known({ pubkey: row[0], computerOf: row[1], computerName: row[2] });
+      for (const row of listOf(tag(r, BOTS_TAG)?.[1] ?? "[]"))
+        if (Array.isArray(row) && row.every((x) => typeof x === "string")) {
+          known({ pubkey: row[0], computerOf: row[1], computerName: row[2], bot: true });
+          this.botsNamed.add(row[0]);
+        }
     }
 
     // A computer is somebody's when both say so, or anyone could claim to be anyone's.
-    const vouched = new Set(
-      rumors.filter((r) => r.kind === MY_COMPUTER).map((r) => `${tag(r, "p")?.[1]}:${r.pubkey}`),
-    );
+    const vouched = new Set<string>();
+    /** When whoever it belongs to said it's no longer theirs. */
+    const withdrawn = new Map<string, number>();
+    for (const r of rumors
+      .filter((x) => x.kind === MY_COMPUTER)
+      .sort((a, b) => timeOf(a)! - timeOf(b)! || (a.id < b.id ? -1 : 1))) {
+      const which = `${tag(r, "p")?.[1]}:${r.pubkey}`;
+      if (r.content === "gone") withdrawn.set(which, timeOf(r)!);
+      else {
+        vouched.add(which);
+        this.botsSaid.add(`${r.pubkey} ${tag(r, "p")?.[1]}`);
+        withdrawn.delete(which);
+      }
+    }
     const claims = new Set<string>();
     for (const r of rumors) {
       if (r.kind !== 3306 || !["join", "leave"].includes(r.content)) continue;
       note(r.pubkey, { at: timeOf(r)!, own: true, id: r.id, here: r.content === "join" });
       const [, person, label] = tag(r, "invite") ?? [];
-      if (!person || !label?.startsWith(COMPUTER)) continue;
+      const as = labelled(label);
+      if (!person || !as) continue;
+      if (as.bot) this.botsSaid.add(`${r.pubkey} ${r.pubkey}`);
       if (vouched.has(`${r.pubkey}:${person}`))
         known({
           pubkey: r.pubkey,
           computerOf: person,
-          computerName: label.slice(COMPUTER.length),
+          computerName: as.name,
+          ...(as.bot ? { bot: true } : {}),
         });
       else claims.add(r.pubkey);
     }
+    for (const m of computers.values()) {
+      const at = withdrawn.get(`${m.pubkey}:${m.computerOf}`);
+      if (at !== undefined) note(m.pubkey, { at, own: true, id: "", here: false });
+    }
+
+    this.hasLeft = rumors.some(
+      (r) => r.kind === 3306 && r.pubkey === this.me && r.content === "leave",
+    );
 
     const { banned, grants } = this.roster;
     // Whoever has a role is in it, whatever the guestbook says.
@@ -831,10 +930,13 @@ export class Org {
         this.out.set(pubkey, member);
         continue;
       }
-      if (present(pubkey) && (!member.computerOf || present(member.computerOf)))
+      // Nor can a bot have bots.
+      const theirs = member.computerOf;
+      if (present(pubkey) && (!theirs || (present(theirs) && !computers.has(theirs))))
         this.guests.set(pubkey, member);
       // Somebody removed takes their computers along; somebody who left leaves work behind.
-      else if (!member.computerOf || !banned.has(member.computerOf)) this.gone.set(pubkey, member);
+      // A bot that still was sent these keys has to be shut out too.
+      else if (!theirs || !banned.has(theirs) || member.bot) this.gone.set(pubkey, member);
     }
   }
 
@@ -982,10 +1084,13 @@ export class Org {
       const some = given.members.slice(i * MEMBERS_PER_EVENT, (i + 1) * MEMBERS_PER_EVENT);
       const computers = some
         .filter((m) => m.computerOf)
-        .map((m) => [m.pubkey, m.computerOf, m.computerName ?? ""]);
+        .map((m) => ({ bot: !!m.bot, row: [m.pubkey, m.computerOf, m.computerName ?? ""] }));
+      const rows = (bot: boolean) =>
+        JSON.stringify(computers.filter((c) => c.bot === bot).map((c) => c.row));
       const tags = [
         ["snap", snap, String(i + 1), String(chunks)],
-        [COMPUTERS_TAG, JSON.stringify(computers)],
+        [COMPUTERS_TAG, rows(false)],
+        [BOTS_TAG, rows(true)],
       ];
       const content = JSON.stringify(some.map((m) => m.pubkey));
       const s = await seal(this.signer, { kind: 3312, content, tags, created_at }, guestbook);
@@ -1016,7 +1121,7 @@ export class Org {
         .map((f) => [
           f.pubkey,
           f.until,
-          ...(f.computerOf ? [f.computerOf, f.computerName ?? ""] : []),
+          ...(f.computerOf ? [f.computerOf, f.computerName ?? "", ...(f.bot ? ["bot"] : [])] : []),
         ]);
       await this.edit(VSK.CHANNEL, c.id, {
         ...old,
@@ -1185,14 +1290,18 @@ const formerOn = (c: Channel): Former[] => {
   const rows = c.custom?.[FORMER];
   return (Array.isArray(rows) ? rows : []).flatMap((row: unknown) => {
     if (!Array.isArray(row)) return [];
-    const [pubkey, until, computerOf, computerName] = row as unknown[];
+    const [pubkey, until, computerOf, computerName, bot] = row as unknown[];
     if (typeof pubkey !== "string" || !Number.isSafeInteger(until)) return [];
     return [
       {
         pubkey,
         until: until as number,
         ...(typeof computerOf === "string"
-          ? { computerOf, computerName: String(computerName ?? "") }
+          ? {
+              computerOf,
+              computerName: String(computerName ?? ""),
+              ...(bot === "bot" ? { bot: true } : {}),
+            }
           : {}),
       },
     ];

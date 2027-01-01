@@ -48,7 +48,8 @@ function NotificationListener() {
     };
 
     const stopToasts = subscribeNotificationToasts((n) => {
-      if (n.kind === "organization" && useOrgAsks.getState().asks.length) return;
+      const { asks, botAsks } = useOrgAsks.getState();
+      if (n.kind === "organization" && (asks.length || botAsks.length)) return;
       const key = `karm-${n.id}-${Date.now()}`;
       const close = () => {
         const timer = pendingTimers.get(key);

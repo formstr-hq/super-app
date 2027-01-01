@@ -95,6 +95,14 @@ export interface AskedRun {
   ended: (how: string) => void;
 }
 
+/** Something asked of the person's bot in an organization, and allowed (botRequests.ts). */
+export interface BotAsked {
+  text: string;
+  /** Who asked, and what to call them, if it wasn't the person themselves. */
+  from?: Account;
+  called?: string;
+}
+
 /** How an agent's turn ended, and what it said last. */
 export interface TurnEnd {
   error?: { message: string };
@@ -670,6 +678,43 @@ export class CardWork {
     }
   }
 
+  // ── Asked of the person's bot ──
+
+  /** Can a bot start on this card now? */
+  botState(projectId: string, cardId: string): "free" | "busy" | "done" | "gone" {
+    const card = this.hasProject(projectId)
+      ? this.boards.get(projectId).cards.find((c) => c.id === cardId)
+      : undefined;
+    if (!card) return "gone";
+    if (this.finished(projectId, card)) return "done";
+    return this.working(card) ? "busy" : "free";
+  }
+
+  /**
+   * Start on what was asked. The person's own goes on in the card's
+   * conversation. Somebody else's gets one of its own, without the person's
+   * connections, and never one where the agent has those already.
+   */
+  async botAsked(projectId: string, cardId: string, asked: BotAsked): Promise<void> {
+    const project = this.projects.find(projectId);
+    if (!project.shared?.bot) throw new Error("The bot isn't in the organization any more.");
+    if (!asked.from && this.boards.card(projectId, cardId).sessionId)
+      await this.reply(project, cardId, asked.text);
+    else await this.give(project, cardId, undefined, undefined, undefined, asked);
+  }
+
+  botNote(projectId: string, cardId: string, text: string): void {
+    this.note(projectId, cardId, text, this.projects.accountOf(projectId));
+    this.talk.boardChanged(projectId);
+  }
+
+  /** The bot was taken out: nothing it was doing there goes on. */
+  stopAll(projectId: string): void {
+    for (const c of this.boards.get(projectId).cards)
+      for (const sessionId of [c.sessionId, c.review?.sessionId])
+        if (sessionId && this.talk.busy(sessionId)) this.talk.stop(sessionId);
+  }
+
   /** Someone may no longer run agents here: stop theirs. */
   stopRunsOf(pubkey: string): void {
     for (const [sessionId, run] of [...this.asked])
@@ -695,6 +740,7 @@ export class CardWork {
     agentId?: string,
     model?: string,
     asked?: AskedRun,
+    bot?: BotAsked,
   ): Promise<Card> {
     const card = this.boards.card(project.id, cardId);
     if (this.working(card)) throw new Error("An agent is already working on this card.");
@@ -707,9 +753,13 @@ export class CardWork {
         sessionId,
         agent,
         model: working,
-      } = await this.inTime(this.talk.start(agentId, project.folder, project.id, model, !!asked));
+      } = await this.inTime(
+        this.talk.start(agentId, project.folder, project.id, model, !!asked || !!bot?.from),
+      );
       // Starting takes a while, and access can be withdrawn meanwhile.
       if (asked && !asked.allowed()) throw new Error("They can no longer run agents here.");
+      if (bot && !this.projects.find(project.id).shared?.bot)
+        throw new Error("The bot isn't in the organization any more.");
       const me = this.accountIn(project.id, sessionId);
       const agentName = this.talk.agentName(agent);
       this.boards.assign(project.id, card.id, agent, sessionId, me, { agentName, model: working });
@@ -728,6 +778,7 @@ export class CardWork {
       const reader = asked?.by ?? me;
       this.send(next, sessionId, [
         { type: "text", text: cardMessage(next, reader) },
+        ...(bot ? [{ type: "text" as const, text: botMessage(bot, me) }] : []),
         { type: "text", text: this.cardBriefing(project, next, reader) },
       ]);
       this.talk.boardChanged(project.id);
@@ -864,6 +915,16 @@ function cardMessage(card: Card, me?: Account): string {
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+/** What was asked by tagging the bot. Somebody else's words stay marked as theirs. */
+function botMessage({ text, from, called }: BotAsked, me?: Account): string {
+  const person = me ? accountName(me, me) : "The person you work for";
+  if (!from) return `${person} tagged you on this card and asked:\n\n${text}`;
+  return (
+    `${called ?? accountName(from, me)} tagged you on this card and asked what's quoted here. ${person} allowed ` +
+    `exactly this, so do it, and nothing beyond it:\n\n${quote(text)}`
+  );
 }
 
 /** A recognisable Drive folder segment for a project or card, kept unique by a short id. */

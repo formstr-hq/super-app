@@ -73,7 +73,16 @@ export async function withLeavers(sdk: KanbanSDK, board: KanbanBoard): Promise<K
   if (team && former.length) {
     const people = former.filter((f) => !f.computerOf).map((f) => f.pubkey);
     const computers = former.flatMap((f) =>
-      f.computerOf ? [{ pubkey: f.pubkey, person: f.computerOf, name: f.computerName ?? "" }] : [],
+      f.computerOf
+        ? [
+            {
+              pubkey: f.pubkey,
+              person: f.computerOf,
+              name: f.computerName ?? "",
+              ...(f.bot ? { bot: true } : {}),
+            },
+          ]
+        : [],
     );
     return {
       ...board,

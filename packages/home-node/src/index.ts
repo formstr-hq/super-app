@@ -215,6 +215,7 @@ function main(): void {
     projects,
     boards,
     scheduledFile: join(dirname(cfg.path), "scheduled.json"),
+    botRequestsFile: join(dirname(cfg.path), "bot-requests.json"),
     ...(projects && {
       team: (
         changed: (projectId: string) => void,

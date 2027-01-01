@@ -313,6 +313,12 @@ export class OrgCards {
     ];
   }
 
+  /** What everyone had, for when the bot takes over from the app, or the other way round. */
+  agreed = (projectId: string): Record<string, Synced> => this.state(projectId).agreed;
+  resume(projectId: string, agreed: Record<string, Synced>): void {
+    this.save(projectId, { agreed, people: [], admins: [] });
+  }
+
   forget(projectId: string): void {
     rmSync(this.file(projectId), { force: true });
   }
