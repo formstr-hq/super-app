@@ -151,6 +151,13 @@ export interface ProjectCard {
   runFor?: Account;
   /** Its agent is working on it, on whichever computer, as far as anyone knows until then. */
   workingUntil?: string;
+  /** Its own copy of the code on the computer, with what was done there on a branch. */
+  copy?: {
+    folder: string;
+    branch: string;
+    /** Its folder was deleted; the branch is still there. */
+    removed?: true;
+  };
   /** The latest review of it, by an agent in a conversation of its own. */
   review?: { agent: string; sessionId: string; account?: Account };
   links: CardLink[];
@@ -197,6 +204,9 @@ export const unlinkFromCard = (projectId: string, cardId: string, linkId: string
   board("unlink")(projectId, { cardId, linkId });
 export const deleteCard = (projectId: string, cardId: string) =>
   board("delete")(projectId, { cardId });
+/** Delete the folder of a card's own copy of the code. Its branch stays. */
+export const removeCopy = (projectId: string, cardId: string) =>
+  board("remove_copy")(projectId, { cardId });
 /** Assign a card to someone on the project, or take them off it. */
 export const assignCard = (projectId: string, cardId: string, person: string, assigned: boolean) =>
   board("assign")(projectId, { cardId, person, assigned });

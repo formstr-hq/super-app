@@ -57,6 +57,7 @@ function setup() {
     },
     stop: () => {},
     open: async () => {},
+    close: async () => {},
     say: () => {},
     busy: () => false,
     agentName: () => "Claude",

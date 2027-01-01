@@ -350,6 +350,19 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   while the agent works and goes to Review when its turn ends, finished or with a question. "Ask for
   changes" goes to the same conversation, reopened if needed. **Only the person moves a card to
   Done.** Permission questions wait ("needs your OK" on the card) for whoever opens the conversation.
+- **A copy of the code for each card** (`worktrees.ts`, 1 Jan 2027), so agents on several cards don't overwrite
+  each other: a git worktree in `~/Karm/worktrees/<title>-<card id>`, on the branch `karm/<the same>`, from the last
+  commit in the project's folder. A setting of the project ("Where agents work on cards"): on for new projects, off for
+  the ones there were. Without a git repository with a commit, agents work in the project's folder as before.
+  - All of a card's conversations use its copy: changes, reviews, another agent. The hub opens them there whatever
+    folder a device asks for. Conversations from before the copy stay in the project's folder (`copy.sessions`).
+  - Changes that aren't committed, and what git ignores (packages, `.env`), aren't in it; the agent is told so. It's
+    asked to commit to the branch. **Karm never merges, pushes or deletes the work**; that's up to the person.
+  - "Remove copy" on the card deletes the folder and keeps the branch. It's refused while there are uncommitted changes,
+    commits on no branch or notes in its `.karm/`, or while its conversation is open. Going on with the card makes it
+    again. Nothing is removed by itself, not even with the card.
+  - Docs and recordings are still only shown from the project's folder, so agents keep notes in that one's `.karm/`.
+  - Only on this computer: shared boards never get the branch or the path.
 - **Reviews by another agent**: "Ask for a review" on a card in Doing or Review starts a new conversation
   (any agent on the computer) with the card, its comments and your instructions, such as "test it
   yourself" or "record a video". The card stays in Review ("being reviewed"); nothing else can start on

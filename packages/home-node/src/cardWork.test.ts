@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,12 +10,14 @@ import { CardWork, type Conversations } from "./cardWork";
 import type { Drive } from "./driveFiles";
 import { AgentHub, type AgentLink, type RpcMessage } from "./hub";
 import { ProjectStore } from "./projects";
+import { fieldsOf } from "./sharedCards";
 import type { TeamBoards } from "./teamBoards";
+import { git, repository } from "./testRepository";
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
 /** An agent that starts conversations and waits for the test to finish its turns. */
-function setup(http = true, drive?: Drive) {
+function setup(http = true, drive?: Drive, code?: { folder: string; copies: string }) {
   const dir = mkdtempSync(join(tmpdir(), "karm-work-"));
   const received: RpcMessage[] = [];
   let toHub: (m: RpcMessage) => void = () => {};
@@ -49,6 +51,7 @@ function setup(http = true, drive?: Drive) {
     workFolder: () => "/work",
     projects,
     boards: new BoardStore(join(dir, "boards")),
+    copies: code?.copies,
     ...(drive ? { drive } : {}),
     mcpUrl: "http://127.0.0.1:1/mcp",
     pages: () => ({ name: "karm-pages", command: "karm", args: [], env: [] }),
@@ -72,11 +75,25 @@ function setup(http = true, drive?: Drive) {
     await tick();
     return inbox.find((m) => m.id === mine && !m.method);
   };
-  const project = projects.save({ name: "Launch", goal: "Ship it", folder: dir });
+  /** The same, for what takes git a moment. */
+  const answered = async (method: string, params: object = {}) => {
+    const mine = `r${++id}`;
+    conn.receive({ jsonrpc: "2.0", id: mine, method, params });
+    const answer = () => inbox.find((m) => m.id === mine && !m.method);
+    await vi.waitFor(() => expect(answer()).toBeTruthy(), { timeout: 20_000, interval: 5 });
+    return answer()!;
+  };
+  const project = projects.save({
+    name: "Launch",
+    goal: "Ship it",
+    folder: code?.folder ?? dir,
+    copies: !!code,
+  });
   const p = { projectId: project.id };
   const sent = (method: string) => received.filter((m) => m.method === method);
   return {
     accounts,
+    answered,
     members,
     dir,
     hub,
@@ -960,5 +977,179 @@ describe("recordings on a card", () => {
         })
       )?.error?.message,
     ).toMatch(/wasn't saved to Formstr Drive/);
+  });
+});
+
+describe("cards with their own copy of the code", () => {
+  const withCode = () => {
+    const code = repository();
+    const t = setup(true, undefined, code);
+    const give = async (card: Card, more: object = {}) =>
+      t.answered("_karm/board/give", { ...t.p, cardId: card.id, ...more });
+    /** The agent finishes what it's doing in a conversation. */
+    const finish = async (sessionId: string) => {
+      const asked = t.sent("session/prompt").filter((m) => m.params.sessionId === sessionId);
+      t.say({ jsonrpc: "2.0", id: asked.at(-1)!.id, result: { stopReason: "end_turn" } });
+      await tick();
+    };
+    return { ...t, code, give, finish };
+  };
+
+  it("has two agents work at once without touching each other's files", async () => {
+    const t = withCode();
+    const cards = [await t.addCard(), await t.addCard()];
+    const given = await Promise.all(cards.map((c) => t.give(c)));
+    const [one, two] = given.map((g) => g.result.card as Card);
+    const folders = t.sent("session/new").map((m) => m.params.cwd as string);
+    expect(new Set([...folders, t.code.folder]).size).toBe(3);
+    expect(new Set([one.copy?.cwd, two.copy?.cwd])).toEqual(new Set(folders));
+    writeFileSync(join(one.copy!.cwd, "app/index.js"), "changed\n");
+    expect(git(two.copy!.cwd, "status", "--porcelain")).toBe("");
+    expect(git(t.code.folder, "status", "--porcelain")).toBe("");
+
+    const told = t.sent("session/prompt").find((m) => m.params.sessionId === one.sessionId)!;
+    const briefing = told.params.prompt[1].text as string;
+    expect(briefing).toContain(one.copy!.branch);
+    expect(briefing).toContain(join(t.code.folder, ".karm"));
+    expect(briefing).not.toMatch(/changes that aren't committed/);
+  });
+
+  it("tells the agent about changes that aren't in its copy", async () => {
+    const t = withCode();
+    writeFileSync(join(t.code.folder, "app/index.js"), "draft\n");
+    await t.give(await t.addCard());
+    expect(t.sent("session/prompt")[0].params.prompt[1].text).toMatch(
+      /changes that aren't committed/,
+    );
+  });
+
+  it("goes back to the same copy for changes, a review, and another agent", async () => {
+    const t = withCode();
+    const card = await t.addCard();
+    const { copy, sessionId } = (await t.give(card)).result.card as Card;
+    await t.finish(sessionId!);
+
+    const review = await t.answered("_karm/board/review", { ...t.p, cardId: card.id });
+    expect(t.sent("session/new").at(-1)!.params.cwd).toBe(copy!.cwd);
+    expect(t.sent("session/prompt").at(-1)!.params.prompt[1].text).toContain(copy!.base);
+    await t.finish(review.result.card.review.sessionId);
+
+    await t.request("session/close", { sessionId });
+    await t.answered("_karm/board/reply", { ...t.p, cardId: card.id, text: "Shorter" });
+    expect(t.sent("session/load").at(-1)!.params.cwd).toBe(copy!.cwd);
+    await t.finish(sessionId!);
+
+    const again = (await t.give(card)).result.card as Card;
+    expect(again.copy?.folder).toBe(copy!.folder);
+    expect(t.sent("session/new").at(-1)!.params.cwd).toBe(copy!.cwd);
+  });
+
+  it("opens the conversation in the copy, whatever folder a device asks for", async () => {
+    const t = withCode();
+    const { copy, sessionId } = (await t.give(await t.addCard())).result.card as Card;
+    await t.finish(sessionId!);
+    await t.answered("session/load", { sessionId, cwd: t.code.folder, mcpServers: [] });
+    expect(t.sent("session/load").at(-1)!.params.cwd).toBe(copy!.cwd);
+  });
+
+  it("works in the project's folder if that's chosen, or it isn't a repository", async () => {
+    const t = withCode();
+    t.projects.save({ id: t.p.projectId, copies: false });
+    const card = (await t.give(await t.addCard())).result.card as Card;
+    expect(card.copy).toBeUndefined();
+    expect(t.sent("session/new").at(-1)!.params.cwd).toBe(t.code.folder);
+
+    const plain = mkdtempSync(join(tmpdir(), "karm-plain-"));
+    const other = setup(true, undefined, { folder: plain, copies: join(plain, "copies") });
+    const there = await other.addCard();
+    await other.answered("_karm/board/give", { ...other.p, cardId: there.id });
+    expect(other.sent("session/new")[0].params.cwd).toBe(other.projects.list()[0].folder);
+  });
+
+  it("keeps an earlier conversation where it was when copies are turned on", async () => {
+    const t = withCode();
+    t.projects.save({ id: t.p.projectId, copies: false });
+    const card = await t.addCard();
+    const { sessionId } = (await t.give(card)).result.card as Card;
+    await t.finish(sessionId!);
+    t.projects.save({ id: t.p.projectId, copies: true });
+    await t.request("session/close", { sessionId });
+    await t.answered("_karm/board/reply", { ...t.p, cardId: card.id, text: "More" });
+    expect(t.sent("session/load").at(-1)!.params.cwd).toBe(t.code.folder);
+  });
+
+  it("leaves no copy or branch when the agent doesn't start", async () => {
+    const t = withCode();
+    const res = await t.give(await t.addCard(), { model: "none-such" });
+    expect(res.error?.message).toMatch(/doesn't offer that model/);
+    expect((await t.card()).copy).toBeUndefined();
+    expect(git(t.code.folder, "branch", "--list", "karm/*")).toBe("");
+    expect(git(t.code.folder, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  it("can have its copy removed, which comes back when the work goes on", async () => {
+    const t = withCode();
+    const card = await t.addCard();
+    const { copy, sessionId } = (await t.give(card)).result.card as Card;
+    const remove = () => t.answered("_karm/board/remove_copy", { ...t.p, cardId: card.id });
+    expect((await remove()).error?.message).toMatch(/working/);
+    await t.finish(sessionId!);
+
+    await t.answered("session/load", { sessionId, cwd: copy!.cwd, mcpServers: [] });
+    expect((await remove()).error?.message).toMatch(/open on one of your devices/);
+    await t.request("session/new", { cwd: ".", mcpServers: [] });
+
+    writeFileSync(join(copy!.cwd, "draft.txt"), "x");
+    expect((await remove()).error?.message).toMatch(/aren't committed/);
+    git(copy!.cwd, "add", ".");
+    git(copy!.cwd, "commit", "-qm", "Done");
+    const removed = await remove();
+    expect(removed.result.card.copy).toMatchObject({ branch: copy!.branch, removed: true });
+    expect(existsSync(copy!.folder)).toBe(false);
+    expect(t.sent("session/close").at(-1)!.params.sessionId).toBe(sessionId);
+
+    await t.answered("session/load", { sessionId, cwd: t.code.folder, mcpServers: [] });
+    expect(existsSync(join(copy!.cwd, "draft.txt"))).toBe(true);
+    expect((await t.card()).copy?.removed).toBeUndefined();
+  });
+
+  it("has its copy back for another agent or a review too", async () => {
+    const t = withCode();
+    const card = await t.addCard();
+    const { sessionId } = (await t.give(card)).result.card as Card;
+    await t.finish(sessionId!);
+    for (const what of ["give", "review"]) {
+      const gone = await t.answered("_karm/board/remove_copy", { ...t.p, cardId: card.id });
+      expect(gone.result.card.copy.removed).toBe(true);
+      const { copy, ...now } = (
+        await t.answered(`_karm/board/${what}`, { ...t.p, cardId: card.id })
+      ).result.card as Card;
+      expect(copy).toBeTruthy();
+      expect(copy!.removed).toBeUndefined();
+      expect(existsSync(copy!.cwd)).toBe(true);
+      await t.finish(what === "give" ? now.sessionId! : now.review!.sessionId);
+    }
+    expect((await t.card()).copy!.sessions).toHaveLength(3);
+  });
+
+  it("doesn't tell the others on a shared board where it is", async () => {
+    const t = withCode();
+    const { copy } = (await t.give(await t.addCard())).result.card as Card;
+    const shared = JSON.stringify(fieldsOf(await t.card()));
+    for (const secret of [copy!.branch, copy!.folder, t.code.folder])
+      expect(shared).not.toContain(secret);
+  });
+
+  it("says when its copy can't be opened any more", async () => {
+    const t = withCode();
+    const card = await t.addCard();
+    const { copy, sessionId } = (await t.give(card)).result.card as Card;
+    await t.finish(sessionId!);
+    await t.answered("_karm/board/remove_copy", { ...t.p, cardId: card.id });
+    git(t.code.folder, "checkout", "-q", copy!.branch);
+    const opened = await t.answered("session/load", { sessionId, cwd: ".", mcpServers: [] });
+    expect(opened.error?.message).toMatch(/Couldn't open this card's copy/);
+    const replied = await t.answered("_karm/board/reply", { ...t.p, cardId: card.id, text: "Go" });
+    expect(replied.error?.message).toMatch(/Couldn't open this card's copy/);
   });
 });

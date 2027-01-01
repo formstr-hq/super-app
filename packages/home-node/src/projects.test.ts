@@ -169,6 +169,15 @@ describe("ProjectStore", () => {
     expect(readFileSync(file, "utf8")).toBe("{ not json");
   });
 
+  it("only gives cards their own copy of the code if that's chosen", () => {
+    const store = new ProjectStore(join(mkdtempSync(join(tmpdir(), "karm-copies-")), "p.json"));
+    const { id, copies } = store.save({ name: "Launch" });
+    expect(copies).toBeUndefined();
+    expect(store.save({ id, copies: true }).copies).toBe(true);
+    expect(store.save({ id, goal: "Ship" }).copies).toBe(true);
+    expect("copies" in store.save({ id, copies: false })).toBe(false);
+  });
+
   it("keeps docs on this computer until someone chooses Pages", () => {
     const store = new ProjectStore(join(mkdtempSync(join(tmpdir(), "karm-docs-")), "p.json"));
     const { id, docs } = store.save({ name: "Launch" });
