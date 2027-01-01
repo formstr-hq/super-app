@@ -91,6 +91,7 @@ import {
   inviteTo,
   joinOrg,
   leaveOrg,
+  letComputerIn,
   loadOrgs,
   makeAdmin,
   movedTo,
@@ -280,6 +281,32 @@ describe("organizations in the app", () => {
     await removeBot(org, bots()[0]);
     expect(bots()).toEqual([]);
     expect(org.removedBots()).toHaveLength(1);
+  }, 30_000);
+
+  it("lets the account's computer into an organization without a project", async () => {
+    const computer = person();
+    const calls: [string, unknown][] = [];
+    vi.mocked(karmRequest).mockImplementation(async (what: string, params) => {
+      calls.push([what, params]);
+      if (what === "share/org-bot") return { pubkey: computer.pubkey, name: "laptop" };
+      if (what !== "share/org-bot-start") return {};
+      await as(computer);
+      await joinOrg(state().invitations[0]);
+      await as(ben);
+      return { projects: [] };
+    });
+    await join(ben);
+    const org = state().orgs[0];
+    await letComputerIn(org);
+    expect(calls.map(([what]) => what)).toEqual(["share/org-bot", "share/org-bot-start"]);
+    expect(calls[0][1]).toEqual({ org: org.id, account: ben.pubkey });
+    const ashaOrg = await as(asha);
+    await ashaOrg.sync();
+    expect(ashaOrg.members().find((m) => m.pubkey === computer.pubkey)).toMatchObject({
+      bot: true,
+      computerOf: ben.pubkey,
+      computerName: "laptop",
+    });
   }, 30_000);
 
   it("takes out computers that came in as members before, and keeps their cards", async () => {

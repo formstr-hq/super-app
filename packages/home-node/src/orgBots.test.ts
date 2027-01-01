@@ -246,6 +246,54 @@ it("needs no new invitation for the next project", async () => {
   expect(pc.team.status(id)).toMatchObject({ bot: true, waiting: false });
 }, 30_000);
 
+it("joins the organization without a project, and uses it when one is added later", async () => {
+  const [owner, ben] = [await person("Owner"), await person("Ben")];
+  owner.org = await Org.create("Beta", owner.signer, owner.net, [relay.url]);
+  await owner.org.invite(ben.pubkey);
+  await join_(ben);
+  const dir = mkdtempSync(join(tmpdir(), "karm-bots-org-"));
+  const projects = new ProjectStore(join(dir, "projects.json"), () => [ben.pubkey]);
+  const boards = new BoardStore(join(dir, "boards"));
+  const team = new TeamBoards({
+    dir: join(dir, "shared"),
+    projects,
+    boards,
+    relays: [relay.url],
+    changed: () => {},
+  });
+  open.push(team);
+  await expect(
+    team.request("_karm/share/org-bot", { org: owner.org.id, account: "c".repeat(64) }),
+  ).rejects.toThrow("isn't on this computer");
+  const bot = (await team.request("_karm/share/org-bot", {
+    org: owner.org.id,
+    account: ben.pubkey,
+  })) as { pubkey: string; name: string };
+  expect(bot.name).toEqual(expect.any(String));
+  await ben.org.inviteBot(bot.pubkey, bot.name);
+  expect(
+    await team.request("_karm/share/org-bot-start", { org: owner.org.id, account: ben.pubkey }),
+  ).toEqual({ projects: [] });
+  await until(async () => {
+    await owner.org.sync();
+    return owner.org
+      .members()
+      .some((m) => m.pubkey === bot.pubkey && m.computerOf === ben.pubkey && m.bot);
+  });
+  // A project added to the computer later uses the same bot, with no new invitation.
+  const next = await owner.org.addProject("Later", { columns });
+  await ben.org.sync();
+  const { id } = projects.linkShared(
+    { name: "Later", account: { pubkey: ben.pubkey, name: ben.name } },
+    { coordinate: `32301:${ben.org.membership().owner}:${next.id}`, key: "", org: owner.org.id },
+  ).project;
+  await team.request("_karm/share/bot-start", { projectId: id });
+  expect(team.status(id)).toMatchObject({ bot: true });
+  await until(async () =>
+    botsOn(await board(owner)).some((b) => b.pubkey === bot.pubkey && b.person === ben.pubkey),
+  );
+}, 40_000);
+
 it("starts for its own person, once, and goes on in the same conversation", async () => {
   const { ben, pc, add, tag } = await acme();
   const id = await add("Plan");
