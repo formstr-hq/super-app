@@ -129,6 +129,136 @@ describe("AgentHub", () => {
     expect(phone.response(5)).toBeUndefined();
   });
 
+  it("says what a question is about when the agent leaves it out", async () => {
+    const { agent, phone, p } = await setup();
+    await open(agent, p, 1);
+    const call = { toolCallId: "c1", title: "web: search", kind: "execute", rawInput: { q: "x" } };
+    agent.say({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "s1", update: { sessionUpdate: "tool_call", ...call } },
+    });
+    agent.say({
+      jsonrpc: "2.0",
+      id: 90,
+      method: "session/request_permission",
+      params: { sessionId: "s1", toolCall: { toolCallId: "c1", status: "pending" }, options: [] },
+    });
+    const asked = phone.inbox.find((m) => m.method === "session/request_permission")!;
+    expect(asked.params.toolCall).toEqual({ ...call, status: "pending" });
+  });
+
+  it("shows a conversation Codex is working on without opening it again, which would stop it", async () => {
+    const agent = fakeAgent();
+    const hub = new AgentHub({
+      agents: () => [{ id: "codex", name: "Codex", start: agent.link }],
+      workFolder: () => "/work",
+    });
+    const phone = device("Phone");
+    const laptop = device("Laptop");
+    const p = hub.attach(phone.d);
+    const l = hub.attach(laptop.d);
+    await tick();
+    const loads = () => agent.received.filter((m) => m.method === "session/load").length;
+    const update = (update: object) =>
+      agent.say({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update } });
+    const text = (sessionUpdate: string, text: string) =>
+      update({ sessionUpdate, content: { type: "text", text } });
+
+    p.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/load",
+      params: { sessionId: "s1", cwd: "." },
+    });
+    text("user_message_chunk", "Earlier question");
+    text("agent_message_chunk", "Earlier answer");
+    const configOptions = [{ id: "model", currentValue: "big" }];
+    agent.say({ jsonrpc: "2.0", id: agent.last("session/load").id, result: { configOptions } });
+    await tick();
+    const prompt = [{ type: "text", text: "Go" }];
+    p.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session/prompt",
+      params: { sessionId: "s1", prompt },
+    });
+    text("agent_message_chunk", "On ");
+    text("agent_message_chunk", "it");
+    const call = { toolCallId: "c1", title: "ls", kind: "execute" };
+    update({ sessionUpdate: "tool_call", ...call });
+    agent.say({
+      jsonrpc: "2.0",
+      id: 90,
+      method: "session/request_permission",
+      params: { sessionId: "s1", toolCall: { toolCallId: "c1" }, options: [] },
+    });
+
+    l.receive({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "session/load",
+      params: { sessionId: "s1", cwd: "." },
+    });
+    await tick();
+    expect(loads()).toBe(1);
+    expect(
+      laptop.updates().map((m) => m.params.update.content?.text ?? m.params.update.title),
+    ).toEqual(["Earlier question", "Earlier answer", "Go", "On it", "ls"]);
+    expect(laptop.response(7)!.result).toEqual({ configOptions });
+    const asked = laptop.inbox.find((m) => m.method === "session/request_permission")!;
+    expect(asked.params.toolCall).toEqual(call);
+    // And it's live there from now on.
+    text("agent_message_chunk", "More");
+    expect(laptop.updates().at(-1)!.params.update.content.text).toBe("More");
+
+    // Once it's done, the agent is asked again.
+    agent.say({
+      jsonrpc: "2.0",
+      id: agent.last("session/prompt").id,
+      result: { stopReason: "end_turn" },
+    });
+    await tick();
+    l.receive({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "session/load",
+      params: { sessionId: "s1", cwd: "." },
+    });
+    expect(loads()).toBe(2);
+  });
+
+  it("says how to sign in to an agent that isn't", async () => {
+    const agent = fakeAgent();
+    const hub = new AgentHub({
+      agents: () => [{ id: "codex", name: "Codex", start: agent.link }],
+      workFolder: () => "/work",
+    });
+    const phone = device("Phone");
+    const p = hub.attach(phone.d);
+    await tick();
+    p.receive({ jsonrpc: "2.0", id: 5, method: "session/new", params: { cwd: "." } });
+    agent.say({
+      jsonrpc: "2.0",
+      id: agent.last("session/new").id,
+      error: { code: -32000, message: "Authentication required" },
+    });
+    await tick();
+    expect(phone.response(5)!.error!.message).toBe(
+      'Codex isn\'t signed in on this computer. Run "codex login" in a terminal there, then try again.',
+    );
+    // Codex only reads its sign-in when it starts, so every try gets a new one, however many.
+    for (let tries = 1; tries < 5; tries++) {
+      await new Promise((r) => setTimeout(r, 1));
+      const id = 5 + tries;
+      p.receive({ jsonrpc: "2.0", id, method: "session/new", params: { cwd: "." } });
+      await tick();
+      expect(agent.starts).toBe(1 + tries);
+      const error = { code: -32000, message: "Authentication required" };
+      agent.say({ jsonrpc: "2.0", id: agent.last("session/new").id, error });
+    }
+  });
+
   it("means the computer's work folder by '.'", async () => {
     const { agent, p } = await setup();
     p.receive({
@@ -421,6 +551,25 @@ describe("AgentHub", () => {
     expect(sessions[1]._meta.karm).toEqual({ agent: "claude" });
     const live = laptop.inbox.filter((m) => m.method === "_karm/live").at(-1)!;
     expect(live.params.sessions[0]).toMatchObject({ sessionId: "s1", devices: ["Phone"] });
+  });
+
+  it("leaves what Karm told the agent out of a title made from the first message", async () => {
+    const { agent, laptop, l } = await setup();
+    l.receive({ jsonrpc: "2.0", id: 3, method: "session/list", params: {} });
+    await tick();
+    const titles = ["Fix it<karm-project> This is", "Fix <b> tags", "<karm-project>", undefined];
+    agent.say({
+      jsonrpc: "2.0",
+      id: agent.last("session/list").id,
+      result: { sessions: titles.map((title, i) => ({ sessionId: `s${i}`, title })) },
+    });
+    const { sessions } = laptop.response(3)!.result;
+    expect(sessions.map((s: { title?: string }) => s.title)).toEqual([
+      "Fix it",
+      "Fix <b> tags",
+      "",
+      undefined,
+    ]);
   });
 
   it("queues a message sent while the agent is working, and stays busy until both are answered", async () => {

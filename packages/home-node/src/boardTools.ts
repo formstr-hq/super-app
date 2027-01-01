@@ -13,6 +13,7 @@ import type { Card } from "./boards.js";
 import { assignedTo, cardText, othersNote, titleOf } from "./cardText.js";
 import { columnLabel, COLUMNS, type Column } from "./columns.js";
 import { DRIVE_INSTRUCTIONS, DRIVE_TOOLS } from "./driveTools.js";
+import type { AskedCall } from "./taskAccess.js";
 
 export const MCP_NAME = "karm";
 export const MCP_PATH = "/mcp";
@@ -230,6 +231,18 @@ export function isKarmTool(toolCall: { title?: string; kind?: string } | undefin
   return (
     !!toolCall && CLAUDE_NAMES.has(toolCall.title ?? "") && (toolCall.kind ?? "other") === "other"
   );
+}
+
+/**
+ * The tool a permission question is about, named the way Claude Code does.
+ * Codex marks a question about an MCP server's tool as one, so a shell command
+ * can't pass for it, and has the server and the tool in the call's input.
+ */
+export function askedTool(call: AskedCall, meta: Record<string, unknown> | undefined): AskedCall {
+  const { server, tool } = call.rawInput ?? {};
+  if (meta?.is_mcp_tool_approval !== true) return call;
+  if (typeof server !== "string" || typeof tool !== "string") return call;
+  return { ...call, title: `mcp__${server}__${tool}`, kind: "other" };
 }
 
 export const TOOL_NAMES = [...TOOLS.map((t) => t.name), NOTIFY_TOOL.name];

@@ -854,7 +854,7 @@ export function DevicesPage() {
                   .map((h) => h.name)
                   .join(", ")}. Pick one when you start a conversation.`
               : "Works in the folders you allow and asks before running commands."
-            : "Install Claude Code or opencode, then restart Karm."
+            : "Install Claude Code, Codex or opencode, then restart Karm."
         }
         action={
           (status?.node.exposed.length ?? 0) > 0 && (
@@ -864,6 +864,14 @@ export function DevicesPage() {
           )
         }
       />
+      {status?.node.outdated?.map((a) => (
+        <Row
+          key={a.name}
+          ok={false}
+          title={`${a.name} is too old`}
+          text={`Karm needs ${a.needs} or newer, and this computer has ${a.version}. Update ${a.name}, then restart Karm.`}
+        />
+      ))}
       {showAgents && status && (
         <Box sx={{ py: 1, pl: 7, borderBottom: 1, borderColor: "divider" }}>
           {status.node.exposed.map((h) => (

@@ -46,19 +46,28 @@ import type { RunAgent } from "@formstr/nostr-transport";
 import { AcceptedMessages } from "./acceptedMessages.js";
 import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import type { BoardStore } from "./boards.js";
-import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
+import {
+  answerMcp,
+  askedTool,
+  isKarmTool,
+  MCP_NAME,
+  newToken,
+  type AgentTools,
+} from "./boardTools.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import type { ConnectionStore } from "./connections.js";
 import type { Drive, DriveLogin } from "./driveFiles.js";
 import { DriveTools, NotAllowedHere, type Answer, type Question } from "./driveTools.js";
+import { signInProblem, stopsWhenOpened } from "./harnesses.js";
 import type { HomeFiles } from "./homeFiles.js";
 import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
 import { listFolders, type Project, type ProjectStore } from "./projects.js";
 import { ScheduledTasks, type TaskNews } from "./scheduled.js";
 import { searchCards, wordsOf, type ClaudeMessages } from "./search.js";
-import { allowedUnasked } from "./taskAccess.js";
+import { allowedUnasked, type AskedCall } from "./taskAccess.js";
 import type { TeamBoards } from "./teamBoards.js";
+import { Transcript, type SessionUpdate } from "./transcript.js";
 
 export type RpcId = string | number;
 export interface RpcMessage {
@@ -185,6 +194,10 @@ interface Live {
   queued: Array<{ id: string; pending: Pending }>;
   /** What the agent has said since its last tool call: at the end of its turn, its answer. */
   answer: string;
+  /** What happened in it: only since this turn began, unless `stopsWhenOpened`. */
+  transcript: Transcript;
+  /** Its choices (model, mode…), as a device gets them on opening it. */
+  setup?: SessionSetup;
   cwd?: string;
   /** While a device is loading this conversation, its replay goes only to it. */
   replayTo: Client | null;
@@ -290,6 +303,8 @@ export class AgentHub {
   private readonly clients = new Map<string, Client>();
   private readonly pending = new Map<string, Pending>();
   private readonly sessions = new Map<string, Live>();
+  /** Conversations being replayed by an agent that `stopsWhenOpened`, to have them later. */
+  private readonly opening = new Map<string, Transcript>();
   private readonly permissions = new Map<string, Permission>();
   /** Board tools tokens, and the one each conversation has. */
   private readonly grants = new Map<string, Grant>();
@@ -550,7 +565,14 @@ export class AgentHub {
     return run;
   }
 
-  private agentGone(agentId: string, run: Running): void {
+  /** Close an agent, unless it's working, so that it's started again when needed. */
+  private startAfresh(agentId: string, run: Running): void {
+    for (const s of this.sessions.values()) if (s.agent === agentId && s.busy) return;
+    this.agentGone(agentId, run, true);
+    run.link.stop();
+  }
+
+  private agentGone(agentId: string, run: Running, closed = false): void {
     if (this.running.get(agentId) !== run) return;
     this.running.delete(agentId);
     const name = run.spec.name;
@@ -558,7 +580,8 @@ export class AgentHub {
 
     // Keeps stopping right after it starts? Leave it alone for a while.
     const rest = this.resting.get(agentId) ?? { until: 0, quickExits: 0 };
-    rest.quickExits = Date.now() - run.startedAt < QUICK_EXIT_MS ? rest.quickExits + 1 : 0;
+    const quick = !closed && Date.now() - run.startedAt < QUICK_EXIT_MS;
+    rest.quickExits = quick ? rest.quickExits + 1 : 0;
     if (rest.quickExits >= 3) rest.until = Date.now() + REST_MS;
     this.resting.set(agentId, rest);
 
@@ -566,6 +589,7 @@ export class AgentHub {
     for (const [id, p] of this.pending) {
       if (p.agent !== agentId) continue;
       this.pending.delete(id);
+      this.opening.delete(p.params?.sessionId);
       const error = { code: -32000, message: `${name} stopped` };
       if (p.method === "initialize") (p.params.resolve as (m: RpcMessage) => void)({ error });
       else if (p.list) this.listAnswered(p.list, agentId, []);
@@ -812,6 +836,11 @@ export class AgentHub {
         return;
       }
     }
+    if (stopsWhenOpened(agentId) && (method === "session/load" || method === "session/resume")) {
+      const s = this.sessions.get(params?.sessionId);
+      if (s?.busy) return this.showWorking(client, msg.id!, s, method === "session/load");
+      if (method === "session/load") this.opening.set(params.sessionId, new Transcript());
+    }
     if (method === "session/load" && params?.sessionId) {
       this.view(client, null);
       this.session(params.sessionId, agentId).replayTo = client;
@@ -972,7 +1001,9 @@ export class AgentHub {
       if (tools.token) this.grants.delete(tools.token);
       throw e;
     }
-    this.session(sessionId, id).cwd = cwd;
+    const s = this.session(sessionId, id);
+    s.cwd = cwd;
+    this.opened(s, setup);
     this.belongsTo(projectId, sessionId, tools);
     return { sessionId, agent: id, model: working, cwd };
   }
@@ -1003,6 +1034,7 @@ export class AgentHub {
       : await this.ask(agentId, "session/set_model", { sessionId, modelId: model });
     if (answer.error)
       throw new Error(`${name} couldn't use ${found.name}: ${answer.error.message}`);
+    if (answer.result?.configOptions) setup.configOptions = answer.result.configOptions;
     return found.name;
   }
 
@@ -1125,9 +1157,43 @@ export class AgentHub {
     const cwd = folder ?? this.opts.workFolder();
     const projectId = this.cards?.projectOf(sessionId);
     const { servers } = this.projectTools(init, projectId, id, sessionId);
+    if (stopsWhenOpened(id)) this.opening.set(sessionId, new Transcript());
     const answer = await this.ask(id, "session/load", { sessionId, cwd, mcpServers: servers });
-    if (answer.error) throw new Error(`Couldn't open its conversation: ${answer.error.message}`);
-    this.session(sessionId, id).cwd ??= cwd;
+    if (answer.error) {
+      this.opening.delete(sessionId);
+      throw new Error(`Couldn't open its conversation: ${answer.error.message}`);
+    }
+    const s = this.session(sessionId, id);
+    s.cwd ??= cwd;
+    this.opened(s, answer.result);
+  }
+
+  /** The agent has opened a conversation, and replayed it if it was an old one. */
+  private opened(s: Live, setup: SessionSetup | undefined): void {
+    s.setup = setup;
+    s.transcript = this.opening.get(s.id) ?? s.transcript;
+    this.opening.delete(s.id);
+  }
+
+  /** Open a conversation from what the hub knows, for an agent that mustn't be asked now. */
+  private showWorking(client: Client, id: RpcId, s: Live, replay: boolean): void {
+    this.view(client, null);
+    if (replay)
+      for (const update of s.transcript.updates)
+        client.device.send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { sessionId: s.id, update },
+        });
+    client.device.send({ jsonrpc: "2.0", id, result: s.setup ?? {} });
+    this.showOn(client, s.id);
+  }
+
+  /** From now on a device has this conversation, with the questions waiting in it. */
+  private showOn(client: Client, sessionId: string): void {
+    this.view(client, sessionId);
+    for (const perm of this.permissions.values())
+      if (perm.sessionId === sessionId) this.showPermission(perm, client);
   }
 
   /** A message of the hub's own, on the person's behalf. */
@@ -1177,7 +1243,9 @@ export class AgentHub {
     }
     s.prompts++;
     s.busy = true;
-    for (const block of prompt)
+    for (const block of prompt) {
+      const update = { sessionUpdate: "user_message_chunk", content: block };
+      (this.opening.get(sessionId) ?? s.transcript).add(update);
       this.broadcast(
         sessionId,
         {
@@ -1185,12 +1253,13 @@ export class AgentHub {
           method: "session/update",
           params: {
             sessionId,
-            update: { sessionUpdate: "user_message_chunk", content: block },
+            update,
             _meta: { karm: { from: from?.device.name ?? source, messageId } },
           },
         },
         from,
       );
+    }
     this.announce();
   }
 
@@ -1208,6 +1277,7 @@ export class AgentHub {
     s.prompts = Math.max(0, s.prompts - 1);
     s.busy = s.prompts > 0;
     if (!s.busy) {
+      if (!stopsWhenOpened(s.agent)) s.transcript.clear();
       this.turnEnded(sessionId, {
         error: answer.error,
         stopReason: answer.result?.stopReason,
@@ -1625,6 +1695,8 @@ export class AgentHub {
       if (!known) this.knownOwner.set(sid, String(_agent));
       return {
         ...s,
+        // Codex starts with the whole first message as the title, and what Karm added to it.
+        ...(typeof s.title === "string" && { title: s.title.replace(/\s*<karm-.*$/s, "") }),
         _meta: { ...(s._meta as object), karm: { agent: _agent, ...live.get(sid) } },
       };
     });
@@ -1725,6 +1797,9 @@ export class AgentHub {
       const sid = msg.params?.sessionId as string | undefined;
       if (!sid) return;
       const s = this.sessions.get(sid);
+      const opening = this.opening.get(sid);
+      if (opening) opening.add(msg.params.update);
+      else if (s && !s.replayTo) s.transcript.add(msg.params.update);
       if (s?.replayTo) {
         if (this.clients.has(s.replayTo.device.id)) s.replayTo.device.send(msg);
         return;
@@ -1739,6 +1814,14 @@ export class AgentHub {
     const p = this.pending.get(id);
     if (!p || p.agent !== agentId) return;
     this.pending.delete(id);
+    const spec = this.spec(agentId);
+    const signIn = spec && signInProblem(spec, msg.error?.message);
+    if (signIn) {
+      msg = { ...msg, error: { ...msg.error!, message: signIn } };
+      // After everyone has heard: it only looks for a sign-in when it starts.
+      const run = this.running.get(agentId);
+      if (run) setTimeout(() => this.startAfresh(agentId, run), 0);
+    }
 
     if (p.method === "initialize") {
       const run = this.running.get(agentId);
@@ -1819,7 +1902,9 @@ export class AgentHub {
     switch (p.method) {
       case "session/new":
         if (ok && p.client && msg.result?.sessionId) {
-          this.session(msg.result.sessionId, agentId).cwd = p.params?.cwd;
+          const s = this.session(msg.result.sessionId, agentId);
+          s.cwd = p.params?.cwd;
+          this.opened(s, msg.result);
           this.view(p.client, msg.result.sessionId);
         }
         if (ok && msg.result?.sessionId) {
@@ -1831,12 +1916,11 @@ export class AgentHub {
       case "session/resume": {
         const s = this.sessions.get(p.params.sessionId);
         if (s && s.replayTo === p.client) s.replayTo = null;
+        if (s && ok) this.opened(s, msg.result);
+        this.opening.delete(p.params.sessionId);
         if (ok && p.client) {
           this.session(p.params.sessionId, agentId).cwd ??= p.params?.cwd;
-          this.view(p.client, p.params.sessionId);
-          // Questions waiting for an answer are shown to whoever opens it.
-          for (const perm of this.permissions.values())
-            if (perm.sessionId === p.params.sessionId) this.showPermission(perm, p.client);
+          this.showOn(p.client, p.params.sessionId);
         } else if (!ok && s && !this.isViewed(s.id) && !s.busy) {
           this.sessions.delete(s.id);
         }
@@ -1847,6 +1931,10 @@ export class AgentHub {
       case "session/set_config_option":
         if (ok && p.params?.configId !== "mode" && typeof p.params?.value === "string")
           this.opts.remember?.(agentId, p.params.configId, p.params.value);
+        if (ok && msg.result?.configOptions) {
+          const s = this.sessions.get(p.params.sessionId);
+          if (s) s.setup = { ...s.setup, configOptions: msg.result.configOptions };
+        }
         // Tell the other devices viewing it (the agent only tells whoever asked).
         if (ok && msg.result?.configOptions)
           this.broadcast(
@@ -1879,7 +1967,9 @@ export class AgentHub {
     const sessionId = String(msg.params?.sessionId ?? "");
     // The tools we gave it ourselves don't need a question each time: the board,
     // and publishing and reading pages. Nor does what a scheduled task may do.
-    const call = msg.params?.toolCall;
+    const asked = msg.params?.toolCall;
+    const shown = { ...this.sessions.get(sessionId)?.transcript.call(asked?.toolCallId), ...asked };
+    const call = askedTool(shown, msg.params?._meta);
     if (
       (this.tokens.has(sessionId) && isKarmTool(call)) ||
       (this.withPages.has(sessionId) && isAllowedPagesTool(call)) ||
@@ -1902,10 +1992,10 @@ export class AgentHub {
       agent: agentId,
       sessionId,
       agentId: msg.id!,
-      params: msg.params,
+      params: { ...msg.params, toolCall: shown },
       sentTo: new Map(),
     };
-    const what = typeof call?.title === "string" ? call.title.trim() : "";
+    const what = typeof shown.title === "string" ? shown.title.trim() : "";
     this.show(perm, what ? `Wants to run: ${what}` : "Open Karm to answer its question.");
   }
 
@@ -2061,7 +2151,7 @@ export class AgentHub {
     });
   }
 
-  private taskMay(sessionId: string, call: Parameters<typeof allowedUnasked>[2]): boolean {
+  private taskMay(sessionId: string, call: AskedCall): boolean {
     const may = this.scheduled?.mayIn(sessionId);
     const folder = this.sessions.get(sessionId)?.cwd;
     return !!may && !!folder && allowedUnasked(may, folder, call);
@@ -2093,7 +2183,16 @@ export class AgentHub {
   private session(id: string, agent: string): Live {
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, agent, busy: false, prompts: 0, queued: [], answer: "", replayTo: null };
+      s = {
+        id,
+        agent,
+        busy: false,
+        prompts: 0,
+        queued: [],
+        answer: "",
+        transcript: new Transcript(),
+        replayTo: null,
+      };
       this.sessions.set(id, s);
     }
     clearTimeout(s.idleTimer);
@@ -2249,12 +2348,11 @@ function preview(text: string): string {
   return oneLine.length > 240 ? `${oneLine.slice(0, 239)}…` : oneLine;
 }
 
-/** Keep what the agent said last (see Live.answer). */
-function noteAnswer(
-  s: Live,
-  update: { sessionUpdate?: string; content?: { type?: string; text?: string } } | undefined,
-): void {
+/** Keep what the agent said last, and its choices (see Live). */
+function noteAnswer(s: Live, update: SessionUpdate | undefined): void {
   if (update?.sessionUpdate === "tool_call") s.answer = "";
+  else if (update?.sessionUpdate === "config_option_update")
+    s.setup = { ...s.setup, configOptions: update.configOptions as SessionSetup["configOptions"] };
   else if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text")
     s.answer += update.content.text ?? "";
 }

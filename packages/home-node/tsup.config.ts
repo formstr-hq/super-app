@@ -10,8 +10,10 @@ export default defineConfig({
   // directory imports that plain Node ESM can't resolve).
   // Except the system keychain library of @formstr/mcp: it's native, and only
   // loaded for a stored account, which the Pages tools never use.
-  noExternal: [/^(?!@napi-rs\/keyring)/],
-  external: ["@napi-rs/keyring"],
+  // And Codex's adapter: it's one file already, loaded only to be it (the
+  // desktop app's build puts it inside the program).
+  noExternal: [/^(?!@napi-rs\/keyring|@agentclientprotocol\/codex-acp$)/],
+  external: ["@napi-rs/keyring", /^@agentclientprotocol\/codex-acp$/],
   banner: { js: "#!/usr/bin/env node" },
   dts: false,
   clean: true,

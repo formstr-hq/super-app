@@ -39,6 +39,15 @@
   "pnpm": {
     "patchedDependencies": {
       "nostr-signer-capacitor-plugin@0.0.5": "patches/nostr-signer-capacitor-plugin@0.0.5.patch"
+    },
+    "overrides": {
+      "@agentclientprotocol/codex-acp>@agentclientprotocol/sdk": "-",
+      "@agentclientprotocol/codex-acp>@openai/codex": "-",
+      "@agentclientprotocol/codex-acp>cross-spawn": "-",
+      "@agentclientprotocol/codex-acp>diff": "-",
+      "@agentclientprotocol/codex-acp>open": "-",
+      "@agentclientprotocol/codex-acp>vscode-jsonrpc": "-",
+      "@agentclientprotocol/codex-acp>zod": "-"
     }
   }
 }

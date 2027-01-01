@@ -248,11 +248,22 @@ Claude Code session, not less, without the user feeling bogged down."** Also: ma
   "New conversation" asks which agent when there's more than one; the list merges every agent's
   conversations (labelled); each agent's own choices show as pickers (opencode: 100+ models with
   search, effort, build/plan); agents that send older ACP `models`/`modes` are handled too. Known
-  agents (`harnesses.ts`): Claude Code, Codex (`codex-acp`), opencode, Gemini CLI, Goose, Qwen Code,
+  agents (`harnesses.ts`): Claude Code, Codex (see below), opencode, Gemini CLI, Goose, Qwen Code,
   Kimi, Auggie; those with a `probe` must mention ACP in `--help` (the founder's Goose 1.1.3
   predates it and is skipped). An agent that stops only ends its own conversations
   (`_karm/session_ended`; the app reopens once, restarting it); one that keeps dying right after
   starting is left alone for 5 min.
+- **Codex needs only Codex**: it doesn't speak ACP itself, and its adapter
+  (`@agentclientprotocol/codex-acp`, pinned) is inside the home node's program, which runs itself as
+  `karm-home-node codex-acp` with `CODEX_PATH` set to the installed Codex. So its sign-in, settings and updates are the
+  person's own. Codex itself isn't included (about 390 MB); `pnpm.overrides` keeps it, and packages already inside the
+  adapter's one file, out of the install. Too old a version (`minimumCodexVersion`) isn't offered, and Devices says so.
+  Its permission questions about MCP tools have no title: the hub takes what a question leaves out from the tool call
+  it's about, and knows Karm's own tools by the server and tool in its input. It asks as its mode says: by default
+  "Auto review", where Codex judges by itself and rarely asks.
+  Opening a conversation it's working on would stop that work (`stopsWhenOpened`), so the hub keeps a record of its
+  conversations (`transcript.ts`) and shows that one instead until the turn ends. It reads its sign-in only when it
+  starts, so after "isn't signed in" the hub closes it and the next try starts a new one.
 - **Your own agents and defaults**: `agents` in the home node config adds any ACP program (or
   replaces how a found one starts; same `id`), `defaultAgent` picks the default (also Devices →
   Agents → Make default, `POST /api/default-agent`), and `agentDefaults` holds per-agent choices

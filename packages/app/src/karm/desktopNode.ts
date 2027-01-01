@@ -40,6 +40,8 @@ export interface NodeStatus {
       default: boolean;
       defaults?: Record<string, string>;
     }>;
+    /** Installed agents that are too old for Karm. Not sent by older home nodes. */
+    outdated?: Array<{ name: string; version: string; needs: string }>;
     configPath?: string;
   };
   /** Accounts on this computer, as npubs. Not sent by older home nodes. */
