@@ -20,6 +20,7 @@ import { useNavigate } from "react-router-dom";
 import { AccountName, AccountsShown, AuthorName, type Account } from "./accounts";
 import { useAgentPlace } from "./AgentMenu";
 import { useAgentStore } from "./agentStore";
+import { CardAsks } from "./AskPanel";
 import { AssignDialog } from "./AssignDialog";
 import { Assignees } from "./assignees";
 import {
@@ -27,7 +28,7 @@ import {
   giveCard,
   hasFindings,
   listDocs,
-  replyToCard,
+  replyToCard as tellAgent,
   useCardActivity,
   useReviewerAsking,
   type CardLink,
@@ -164,8 +165,16 @@ export function ProjectCardDialog({
   onAskReview?: (agent: string, instructions: string, folder?: string) => Promise<void>;
 }) {
   const phone = useMediaQuery(useTheme().breakpoints.down("sm"));
-  const { updateCard, commentOnCard, linkToCard, unlinkFromCard, deleteCard, assignCard, away } =
-    useContext(CardWritesContext);
+  const {
+    updateCard,
+    commentOnCard,
+    linkToCard,
+    unlinkFromCard,
+    deleteCard,
+    assignCard,
+    replyToCard = tellAgent,
+    away,
+  } = useContext(CardWritesContext);
   const navigate = useNavigate();
   const agents = useAgentStore((s) => s.agents);
   const openConversation = useAgentStore((s) => s.openConversation);
@@ -325,6 +334,7 @@ export function ProjectCardDialog({
               void attempt(() => assignCard(project.id, card.id, person, on))
             }
           />
+          <CardAsks projectId={project.id} cardId={card.id} />
           {(card.author || !!card.editors?.length) && (
             <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
               {card.author && (

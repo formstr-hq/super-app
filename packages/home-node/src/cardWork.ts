@@ -70,6 +70,8 @@ export interface Conversations {
   unpublished?(projectId: string): Record<string, Unpublished> | undefined;
   /** Throws unless a shared project's card is with everyone as it is here, and the other way round. */
   upToDate?(projectId: string, cardId: string): Promise<void> | undefined;
+  /** What the person said no to on an organization's project, in order; undefined if it isn't in one. */
+  denied?(projectId: string): string[] | undefined;
   /** Something changed on a project's board. */
   boardChanged(projectId: string): void;
   /** A project itself changed. */
@@ -109,6 +111,8 @@ export class CardWork {
   private readonly before = new Map<string, string | undefined>();
   /** Review comments on their way to an agent; sent once its turn succeeds. */
   private readonly passing = new Map<string, { cardId: string; comments: string[] }>();
+  /** How many refusals each conversation has been told of. */
+  private readonly toldNo = new Map<string, number>();
   /** Conversations working for a teammate right now. */
   private readonly asked = new Map<string, AskedRun & { cardId: string; waited?: boolean }>();
 
@@ -180,7 +184,10 @@ export class CardWork {
     if (!person || !this.projects.find(projectId).shared || now().assignees?.length) return;
     // Somebody may have changed it just now.
     await this.talk.upToDate?.(projectId, cardId);
-    if (now().assignees?.length) return;
+    const taken = now().assignees ?? [];
+    if (taken.includes(person.pubkey)) return;
+    // It was nobody's when this began, so working on theirs isn't what was asked for.
+    if (taken.length) throw new Error("Somebody else took this card at the same moment.");
     this.boards.setAssigned(projectId, cardId, person.pubkey, true);
     this.talk.boardChanged(projectId);
     try {
@@ -370,6 +377,14 @@ export class CardWork {
     const reviewing = (id: unknown) =>
       !!sessionId && !!this.boards.card(projectId, id).reviewedIn?.includes(sessionId);
     return {
+      news: () => {
+        const all = this.talk.denied?.(projectId);
+        if (!all) return undefined;
+        const heard = `${projectId} ${sessionId}`;
+        const said = all.slice(this.toldNo.get(heard) ?? 0);
+        this.toldNo.set(heard, all.length);
+        return said;
+      },
       account: person,
       cards: () => this.boards.get(projectId).cards,
       columns: () => this.boards.columns(projectId),
@@ -744,7 +759,8 @@ export class CardWork {
     try {
       await this.claim(project.id, card.id, this.projects.accountOf(project.id));
       await this.inTime(this.talk.open(card.sessionId, card.agent, project.folder));
-      this.comment(project.id, card.id, said);
+      // In an organization the person's app has signed it for everyone by now.
+      if (!project.shared?.org) this.comment(project.id, card.id, said);
       // From here on it works for whoever asked.
       const me = this.projects.accountOf(project.id);
       this.boards.grant(project.id, card.sessionId, me);

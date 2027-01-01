@@ -11,8 +11,8 @@
  * in the app; their own key never comes here. It can only write cards and
  * comments, and counts only while they're on the project.
  *
- * A project in an organization works the same way. Only who's on it, and the
- * keys its cards are under, come from there (orgsHere.ts).
+ * A project in an organization is different: this computer isn't in it, and has
+ * no key for it. The person's app does the talking and signs (orgCards.ts).
  *
  * Being on a project gives nobody access to this computer: cards are the only
  * thing read from it, and nothing on them starts an agent. Requests to run one
@@ -39,7 +39,7 @@ import { nip19, type Event } from "nostr-tools";
 import WebSocket from "ws";
 
 import type { BoardStore } from "./boards.js";
-import { DeletedError, OrgsHere } from "./orgsHere.js";
+import { OrgCards } from "./orgCards.js";
 import type { Project, ProjectStore } from "./projects.js";
 import {
   applyRemote,
@@ -51,7 +51,6 @@ import {
   fieldsOf,
   readRemote,
   withRanks,
-  type RemoteCard,
   type Synced,
 } from "./sharedCards.js";
 
@@ -83,7 +82,6 @@ export interface Unpublished {
 }
 
 interface State {
-  /** Unused in an organization: there it's one key for all its projects. */
   secret: string;
   /** What both sides last agreed on, by card. */
   agreed: Record<string, Synced>;
@@ -128,10 +126,17 @@ const TELL_MS = 1000;
 /** A relay that couldn't be given what's on a board is tried again after this. */
 const FILL_AGAIN_MS = 30 * 60_000;
 
+/** Somebody who may deleted the project for everyone. */
+class DeletedError extends Error {
+  constructor() {
+    super("This project was deleted.");
+  }
+}
+
 export class TeamBoards {
   private readonly running = new Map<string, Running>();
   private readonly poll: NodeJS.Timeout;
-  private readonly orgs: OrgsHere;
+  private readonly orgs: OrgCards;
   private stopped = false;
   /** Somebody asks this computer to run an agent. Not checked at all yet. */
   onRunEvent?: (projectId: string, event: Event) => void;
@@ -144,18 +149,22 @@ export class TeamBoards {
       relays: string[];
       /** A board, or how sharing is going, changed. */
       changed: (projectId: string) => void;
+      /** Have the person's Karm app bring an organization's project up to date, now. */
+      askApp?: (projectId: string, enough: () => boolean) => Promise<void>;
       log?: (line: string) => void;
     },
   ) {
-    this.orgs = new OrgsHere({
-      dir: join(deps.dir, "organizations"),
-      relays: deps.relays,
-      changed: (person, org) => {
-        for (const p of deps.projects.list())
-          if (p.shared?.org === org && p.account?.pubkey === person) this.soon(p.id);
-      },
+    this.orgs = new OrgCards({
+      dir: join(deps.dir, "organization-projects"),
+      projects: deps.projects,
+      boards: deps.boards,
+      changed: deps.changed,
     });
+    // The organizations' keys this computer had while it was a member of its own.
+    rmSync(join(deps.dir, "organizations"), { recursive: true, force: true });
     deps.boards.onChange = (projectId) => {
+      // The app hears of it, and asks for what changed.
+      if (this.inOrg(projectId)) return deps.changed(projectId);
       this.soon(projectId);
       const run = this.running.get(projectId);
       if (!run || run.status.removed) return;
@@ -164,35 +173,28 @@ export class TeamBoards {
     };
     this.poll = setInterval(() => {
       for (const p of deps.projects.list()) {
-        if (!p.shared) continue;
+        if (!p.shared || p.shared.org) continue;
         this.wake(p.id);
         void this.sync(p.id, true);
       }
     }, POLL_MS);
     this.poll.unref();
-    for (const p of deps.projects.list()) if (p.shared) this.soon(p.id);
+    for (const p of deps.projects.list()) if (p.shared && !p.shared.org) this.soon(p.id);
   }
 
   stop(): void {
     this.stopped = true;
     clearInterval(this.poll);
     for (const id of [...this.running.keys()]) this.close(id);
-    this.orgs.stop();
   }
 
   private wake(projectId: string): void {
     this.run(projectId).relays.wake();
-    const inOrg = this.orgOf(projectId);
-    if (inOrg) this.orgs.wake(...inOrg);
   }
 
-  /** Whose place in which organization a project uses. Undefined if it isn't in one. */
-  private orgOf(projectId: string): [person: string, org: string] | undefined {
-    const { shared, account } = this.deps.projects.find(projectId);
-    if (!shared?.org) return undefined;
-    // Also once the account was taken off this computer: it can still be told so.
-    if (!account) throw new Error("Choose your account in this project first.");
-    return [account.pubkey, shared.org];
+  /** In an organization: this computer isn't, so the person's app does the talking. */
+  private inOrg(projectId: string): boolean {
+    return this.deps.projects.list().some((p) => p.id === projectId && !!p.shared?.org);
   }
 
   /** The board as it is now, or null if the relays don't have it. DeletedError if it's gone for good. */
@@ -200,9 +202,7 @@ export class TeamBoards {
     projectId: string,
     { coordinate, key }: NonNullable<Project["shared"]>,
   ): Promise<KanbanBoard | null> {
-    const inOrg = this.orgOf(projectId);
-    const [, owner, id] = coordinate.split(":");
-    if (inOrg) return this.orgs.board(...inOrg, id);
+    const [, owner] = coordinate.split(":");
     const { sdk, relays } = this.run(projectId);
     const board = await sdk.openTeam(coordinate, key);
     if (board) return board;
@@ -218,29 +218,25 @@ export class TeamBoards {
   status(projectId: string): SharedStatus | undefined {
     const shared = this.deps.projects.find(projectId).shared;
     if (!shared) return undefined;
+    if (shared.org)
+      return { coordinate: shared.coordinate, org: shared.org, ...this.orgs.status(projectId) };
     const status = this.running.get(projectId)?.status ?? { waiting: true };
-    const { coordinate, org } = shared;
-    return { coordinate, ...(org ? { org } : {}), ...status };
+    return { coordinate: shared.coordinate, ...status };
   }
 
   /** `_karm/share/*`, from a device. */
   async request(method: string, params: Record<string, unknown>): Promise<unknown> {
     const project = this.deps.projects.find(params.projectId);
     switch (method) {
+      case "_karm/share/ready":
+        // For organizations the way they work now; older ones don't know this.
+        return {};
+      case "_karm/share/bring":
+        return this.orgs.bring(project.id, params);
       case "_karm/share/computer": {
-        // One it's about to be moved into, or the one it's in.
-        const inOrg = params.org
-          ? this.placeIn(project, String(params.org))
-          : this.orgOf(project.id);
-        if (inOrg) {
-          const before = await this.orgs.signer(...inOrg).getPublicKey();
-          const pubkey = await this.orgs.toInvite(...inOrg).getPublicKey();
-          // All its projects here sign with it.
-          if (pubkey !== before)
-            for (const p of this.deps.projects.list())
-              if (p.shared?.org === inOrg[1] && p.account?.pubkey === inOrg[0]) this.close(p.id);
-          return { pubkey, name: hostname(), org: inOrg[1] };
-        }
+        // An app from before computers stopped being members of organizations.
+        if (params.org || project.shared?.org)
+          throw new Error("This Karm app is too old for organizations. Update it.");
         return { pubkey: await this.signer(project.id).getPublicKey(), name: hostname() };
       }
       case "_karm/share/start":
@@ -251,11 +247,15 @@ export class TeamBoards {
         if (!project.shared) throw new Error("This project isn't shared.");
         return {
           ...this.status(project.id),
-          key: project.shared.key,
+          ...(project.shared.org ? {} : { key: project.shared.key }),
           people: this.people(project.id),
           admins: this.admins(project.id),
         };
       case "_karm/share/refresh":
+        if (project.shared?.org) {
+          await this.askApp(project.id);
+          return { ...this.status(project.id) };
+        }
         this.wake(project.id);
         // One that was already going may have read the cards before the latest change.
         await this.running.get(project.id)?.syncing;
@@ -274,16 +274,16 @@ export class TeamBoards {
 
   /** Who may change the board itself, its owner included. Not known until it's been opened. */
   private admins(projectId: string): string[] | undefined {
+    if (this.inOrg(projectId)) return this.orgs.admins(projectId);
     const board = this.running.get(projectId)?.board;
     return board && [board.pubkey, ...board.admins];
   }
 
   /** Who is on it, as last seen on the relays; undefined before they first answered. */
   private people(projectId: string): string[] | undefined {
+    if (this.inOrg(projectId)) return this.orgs.people(projectId);
     const board = this.running.get(projectId)?.board;
-    // An organization's own key is nobody to give a card to.
-    const owner = this.orgOf(projectId) ? [] : board && [board.pubkey];
-    return board && [...owner!, ...board.admins, ...board.participants];
+    return board && [board.pubkey, ...board.admins, ...board.participants];
   }
 
   /**
@@ -291,6 +291,7 @@ export class TeamBoards {
    * someone new to us. Not for access to this computer: that's `isOnProject`.
    */
   async isMember(projectId: string, pubkey: string): Promise<boolean> {
+    if (this.inOrg(projectId)) return !!this.people(projectId)?.includes(pubkey);
     if (this.running.get(projectId)?.status.removed)
       throw new Error("You're no longer on this shared project.");
     return !!this.people(projectId)?.includes(pubkey) || this.isOnProject(projectId, pubkey);
@@ -302,7 +303,8 @@ export class TeamBoards {
    */
   async isOnProject(projectId: string, pubkey: string): Promise<boolean> {
     const { shared } = this.deps.projects.find(projectId);
-    if (!shared) return false;
+    // In an organization everyone's agents work only for them.
+    if (!shared || shared.org) return false;
     const board = await this.openBoard(projectId, shared).catch((e: unknown) => {
       if (e instanceof RemovedError || e instanceof DeletedError) return null;
       throw e;
@@ -322,6 +324,15 @@ export class TeamBoards {
    * it is here. Throws if that can't be said right now.
    */
   async upToDate(projectId: string, cardId: string): Promise<void> {
+    if (this.inOrg(projectId)) {
+      // What one device was allowed to send, another has to ask about.
+      await this.askApp(projectId, () => !this.orgs.waiting(projectId).includes(cardId));
+      if (this.orgs.status(projectId).removed)
+        throw new Error("You're no longer on this organization's project.");
+      if (this.orgs.waiting(projectId).includes(cardId))
+        throw new Error("This card has changes that wait for your OK in the Karm app.");
+      return;
+    }
     const run = this.run(projectId);
     // One that was already going may have read the cards before the latest change.
     await run.syncing;
@@ -329,6 +340,14 @@ export class TeamBoards {
     if (run.status.removed) throw new Error("You're no longer on this shared project.");
     if (run.behind || this.unsentCards(projectId).includes(cardId))
       throw new Error("The shared board can't be reached right now. Try again in a moment.");
+  }
+
+  /** What the person said no to, on an organization's project, since this was started. */
+  denied = (projectId: string): string[] => this.orgs.denials(projectId);
+
+  private async askApp(projectId: string, enough = () => true): Promise<void> {
+    if (!this.deps.askApp) throw new Error("This needs the Karm app.");
+    await this.deps.askApp(projectId, enough);
   }
 
   async answerRun(projectId: string, person: string, answer: RunAnswer): Promise<void> {
@@ -339,6 +358,7 @@ export class TeamBoards {
   /** The project was deleted here. Others keep the shared board. */
   forget(projectId: string): void {
     this.close(projectId);
+    this.orgs.forget(projectId);
     rmSync(this.file(projectId), { force: true });
   }
 
@@ -348,17 +368,15 @@ export class TeamBoards {
     if (!/^32301:[0-9a-f]{64}:[\w-]+$/.test(coordinate))
       throw new Error("That isn't a shared project.");
     const project = this.deps.projects.find(projectId);
-    const inOrg = this.orgOf(projectId);
-    if (!inOrg) viewKeyFromNsec(key); // throws if it isn't one
+    if (project.shared?.org) throw new Error("This project is in an organization.");
+    viewKeyFromNsec(key); // throws if it isn't one
     if (project.shared && project.shared.coordinate !== coordinate)
       throw new Error("This project is already shared.");
     if (!this.deps.projects.accountOf(projectId))
       throw new Error("Choose your account in this project first.");
     try {
       this.wake(projectId);
-      if (inOrg) await this.orgs.join(...inOrg);
-      const shared = { coordinate, key, ...(inOrg ? { org: inOrg[1] } : {}) };
-      const board = await this.openBoard(projectId, shared);
+      const board = await this.openBoard(projectId, { coordinate, key });
       if (!board) throw new Error("The shared project can't be reached right now. Try again.");
       const me = await this.signer(projectId).getPublicKey();
       const mine = board.team!.computers.find((c) => c.pubkey === me);
@@ -369,96 +387,45 @@ export class TeamBoards {
       if (!project.shared) this.close(projectId);
       throw e;
     }
-    if (!inOrg) this.deps.projects.setShared(projectId, { coordinate, key });
+    this.deps.projects.setShared(projectId, { coordinate, key });
     await this.sync(projectId);
     return { ...this.status(projectId) };
   }
 
-  /** Whose place in an organization a project would use there. */
-  private placeIn({ account }: Project, org: string): [person: string, org: string] {
-    if (!account) throw new Error("Choose your account in this project first.");
-    return [account.pubkey, org];
-  }
-
   /**
-   * From now on the project's board is one in an organization. Cards that
-   * aren't there go along; of a shared one, its owner's app copied them before,
-   * and the same happens on the computers of everyone else who was on it.
+   * From now on the project's board is one in an organization, as the person's
+   * app reads it. Cards that aren't there are asked for like other changes; of a
+   * shared one, its owner's app copied them before.
    */
   private async move(projectId: string, params: Record<string, unknown>): Promise<unknown> {
-    const { projects, boards } = this.deps;
+    const { projects } = this.deps;
     const coordinate = String(params.coordinate ?? "");
     const org = String(params.org ?? "");
-    if (!/^32301:[0-9a-f]{64}:[\w-]+$/.test(coordinate))
-      throw new Error("That isn't a shared project.");
-    const project = projects.find(projectId);
-    if (project.shared?.coordinate === coordinate) return { ...this.status(projectId) };
-    if (project.shared?.org) throw new Error("This project is already in an organization.");
+    if (!/^32301:[0-9a-f]{64}:[\w-]+$/.test(coordinate) || !org)
+      throw new Error("That isn't an organization's project.");
+    const { shared } = projects.find(projectId);
+    if (shared?.coordinate === coordinate) return this.orgs.bring(projectId, params);
+    if (shared?.org) throw new Error("This project is already in an organization.");
     if (projects.list().some((p) => p.shared?.coordinate === coordinate))
       throw new Error(
         "This computer already has that project from the organization. Use that one.",
       );
-    const place = this.placeIn(project, org);
-    const me = projects.accountOf(projectId);
-    if (!me) throw new Error("Your account in this project was removed from this computer.");
-    await this.orgs.join(...place);
-    const board = await this.orgs.board(...place, coordinate.split(":")[2]);
-    const signer = this.orgs.signer(...place);
-    const computer = await signer.getPublicKey();
-    if (!board.team!.computers.some((c) => c.pubkey === computer && c.person === me.pubkey))
-      throw new Error("This computer hasn't been added to the organization yet. Try again.");
-
-    const { relays: urls } = this.deps;
-    const relays = new SharedRelays({ relays: urls, main: mainRelays(urls) });
-    let there: Map<string, RemoteCard>;
-    try {
-      const sdk = new KanbanSDK({ signer, runtime: relays, relays: urls });
-      const [cards, comments] = await Promise.all([
-        sdk.fetchCards(board),
-        sdk.fetchComments(board),
-      ]);
-      there = new Map(readRemote(board, cards, comments).map((r) => [r.id, r]));
-    } finally {
-      relays.dispose();
-    }
     await this.running.get(projectId)?.syncing;
     // Another device moved it meanwhile.
     if (projects.find(projectId).shared?.org)
       throw new Error("This project is already in an organization.");
-    const state = this.state(projectId);
-    const here = new Map(boards.get(projectId).cards.map((c) => [c.id, c]));
-    // What isn't there goes out as new. What's on both stays as it is there, as
-    // people went on with it. Only who moves it may have changed it since the copy.
-    const agreed = Object.fromEntries(
-      Object.entries(state.agreed).flatMap(([id, a]): [string, Synced][] => {
-        const r = there.get(id);
-        if (!r) return [];
-        const newer = params.moving === true && (here.get(id)?.updatedAt ?? "") > r.updatedAt;
-        const said = new Set(r.comments.map((c) => c.id));
-        return [
-          [
-            id,
-            {
-              fields: newer ? r.fields : a.fields,
-              comments: a.comments.filter((c) => said.has(c)),
-            },
-          ],
-        ];
-      }),
-    );
+    const agreed = shared ? this.state(projectId).agreed : {};
+    const result = this.orgs.adopt(projectId, { coordinate, org }, agreed, params);
     this.close(projectId);
-    // In this order: with the old board, this only makes it look again.
-    this.save(projectId, { secret: state.secret, agreed, lastChange: 0 });
-    projects.setShared(projectId, { coordinate, key: "", org });
+    // With the key this computer had on the old board.
+    rmSync(this.file(projectId), { force: true });
     this.deps.changed(projectId);
-    // It can be a lot, and goes on by itself. The app shows how far it is.
-    void this.sync(projectId);
-    return { ...this.status(projectId) };
+    return result;
   }
 
   private soon(projectId: string): void {
-    if (this.stopped || !this.deps.projects.list().some((p) => p.id === projectId && p.shared))
-      return;
+    if (this.stopped || this.inOrg(projectId)) return;
+    if (!this.deps.projects.list().some((p) => p.id === projectId && p.shared)) return;
     const run = this.run(projectId);
     clearTimeout(run.timer);
     run.timer = setTimeout(() => void this.sync(projectId), SOON_MS);
@@ -503,7 +470,7 @@ export class TeamBoards {
   private async syncOnce(projectId: string, run: Running, rewatch: boolean): Promise<void> {
     const { projects, boards } = this.deps;
     const project = projects.find(projectId);
-    if (!project.shared) return;
+    if (!project.shared || project.shared.org) return;
     const me = projects.accountOf(projectId);
     if (!me) throw new Error("Your account in this project was removed from this computer.");
 
@@ -546,8 +513,7 @@ export class TeamBoards {
       run.watch?.unsub();
       run.watch = sdk.watchTeam(board, () => this.soon(projectId));
     }
-    // In an organization everyone's agents work only for them.
-    if (!project.shared.org && (!run.requests || rewatch)) {
+    if (!run.requests || rewatch) {
       run.requests?.unsub();
       run.requests = run.relays.subscribe(
         this.deps.relays,
@@ -698,8 +664,6 @@ export class TeamBoards {
    * later what was on the board before, so it doesn't depend on the old ones.
    */
   private async fill(projectId: string, run: Running, board: KanbanBoard): Promise<void> {
-    // Cards are no use to a relay without the organization they're in.
-    if (this.orgOf(projectId)) return;
     const filled = this.state(projectId).filled ?? [];
     if (this.deps.relays.every((url) => filled.includes(url))) return;
     if (run.filledAt && Date.now() - run.filledAt < FILL_AGAIN_MS) return;
@@ -758,6 +722,14 @@ export class TeamBoards {
    * Undefined if it isn't shared: then there's nothing to say about any card.
    */
   unpublished(projectId: string): Record<string, Unpublished> | undefined {
+    if (this.inOrg(projectId))
+      return this.orgs.status(projectId).removed
+        ? undefined
+        : Object.fromEntries(
+            this.orgs
+              .waiting(projectId)
+              .map((id): [string, Unpublished] => [id, { state: "waiting" }]),
+          );
     const run = this.running.get(projectId);
     if (!this.deps.projects.find(projectId).shared || run?.status.removed) return undefined;
     return Object.fromEntries(
@@ -796,8 +768,7 @@ export class TeamBoards {
 
   /** This computer's key for a project: a new one each, so relays can't link them. */
   signer(projectId: string): LocalSigner {
-    const inOrg = this.orgOf(projectId);
-    if (inOrg) return this.orgs.signer(...inOrg);
+    if (this.inOrg(projectId)) throw new Error("This computer has no key in an organization.");
     const decoded = nip19.decode(this.state(projectId).secret);
     if (decoded.type !== "nsec") throw new Error("This project's key is damaged.");
     return new LocalSigner(decoded.data);

@@ -216,13 +216,17 @@ function main(): void {
     boards,
     scheduledFile: join(dirname(cfg.path), "scheduled.json"),
     ...(projects && {
-      team: (changed: (projectId: string) => void) =>
+      team: (
+        changed: (projectId: string) => void,
+        askApp: (projectId: string, enough: () => boolean) => Promise<void>,
+      ) =>
         new TeamBoards({
           dir: join(dirname(cfg.path), "shared"),
           projects,
           boards,
           relays: SHARED_BOARD_RELAYS,
           changed,
+          askApp,
           log: (line) => console.log(line),
         }),
     }),
