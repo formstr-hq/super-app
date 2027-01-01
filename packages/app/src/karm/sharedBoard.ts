@@ -7,7 +7,7 @@
  * Nothing on the board is trusted to say who wrote it: accounts come from the
  * signature, never from the text.
  */
-import { withLeavers } from "@formstr/concord/board";
+import { readBoard } from "@formstr/concord/board";
 import {
   computeRank,
   personOf,
@@ -178,8 +178,7 @@ export function withChange({ board, ...before }: SharedBoard, change: Change): S
 }
 
 export async function fetchShared(board: KanbanBoard, sdk = teamSdk): Promise<SharedBoard> {
-  const all = await withLeavers(sdk, board);
-  const [raw, comments] = await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)]);
+  const { all, cards: raw, comments } = await readBoard(sdk, board);
   return { board, raw, comments, cards: readCards(all, raw, comments) };
 }
 

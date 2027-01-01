@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Org, RemovedError, type Relays } from "@formstr/concord";
-import { boardOf, copyBoard, removeFromOrg, withLeavers } from "@formstr/concord/board";
+import { boardOf, copyBoard, readBoard } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { SimplePool, type Filter } from "nostr-tools";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -87,8 +87,7 @@ async function person(name: string) {
       const project = org.projects().find((p) => p.id === id);
       if (!project) return { account: pubkey, deleted: true };
       const board = boardOf(org, project);
-      const all = await withLeavers(sdk, board);
-      const [cards, comments] = await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)]);
+      const { cards, comments } = await readBoard(sdk, board);
       return { account: pubkey, board, cards, comments };
     },
     async syncNow() {
@@ -357,7 +356,7 @@ describe("agents on an organization's project", () => {
   it("stop for somebody who's removed, and can come back with them", async () => {
     const { asha, ben, ashaOrg } = await acme();
     await both(asha, ben, "Plan");
-    await removeFromOrg(ashaOrg, asha.sdk, [ben.pubkey]);
+    await ashaOrg.remove([ben.pubkey]);
     await until(() => ben.team.status(ben.id)!.removed);
     asha.boards.add(asha.id, { title: "After Ben" });
     // The rest goes on by itself, under the new keys.

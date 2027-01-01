@@ -15,6 +15,9 @@ const world = vi.hoisted(() => ({
   down: false,
   /** Nothing can be sent from this event on. */
   sends: Infinity,
+  /** Kinds the signer was asked to sign. */
+  asked: [] as number[],
+  refuses: false,
 }));
 
 /** One relay for everyone, and whoever is signed in signs. */
@@ -23,7 +26,11 @@ vi.mock("./sharing", async () => {
   const key = (p: string) => nip44.v2.utils.getConversationKey(world.sk, p);
   const signer = {
     getPublicKey: async () => getPublicKey(world.sk),
-    signEvent: async (e: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(e, world.sk),
+    signEvent: async (e: Parameters<typeof finalizeEvent>[0]) => {
+      world.asked.push(e.kind);
+      if (world.refuses) throw new Error("Refused");
+      return finalizeEvent(e, world.sk);
+    },
     nip44Encrypt: async (p: string, t: string) => nip44.v2.encrypt(t, key(p)),
     nip44Decrypt: async (p: string, t: string) => nip44.v2.decrypt(t, key(p)),
   };
@@ -96,6 +103,7 @@ import {
   useOrgsStore,
 } from "./orgs";
 import type { Project } from "./projects";
+import { fetchShared } from "./sharedBoard";
 import { teamSdk } from "./sharing";
 
 const person = () => {
@@ -123,6 +131,7 @@ beforeEach(async () => {
   world.events = [];
   world.down = false;
   world.sends = Infinity;
+  world.refuses = false;
   localStorage.clear();
   chooseOrg(PERSONAL);
   asha = person();
@@ -253,12 +262,50 @@ describe("organizations in the app", () => {
     expect(org.members().some((m) => m.computerOf)).toBe(true);
     await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 15_000);
     random.mockRestore();
-    const cards = await teamSdk.fetchCards(await orgBoards(org.id)(id).open());
-    expect(cards.map((c) => [c.title, c.authorPubkey])).toEqual([[card.title, ben.pubkey]]);
+    const { raw } = await fetchShared(await orgBoards(org.id)(id).open(), teamSdk);
+    expect(raw.map((c) => [c.title, c.authorPubkey])).toEqual([[card.title, ben.pubkey]]);
     await as(computer);
     expect(state().orgs).toEqual([]);
     expect((await as(ben)).projects()).toHaveLength(1);
   }, 30_000);
+
+  it("asks an admin who refuses to take out a computer once, not every minute, and signs no comments", async () => {
+    const computer = person();
+    const { id } = await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    await state().orgs[0].inviteComputer(computer.pubkey, "laptop");
+    await as(computer);
+    await joinOrg(state().invitations[0]);
+    const board = await orgBoards(state().orgs[0].id)(id).open();
+    const card = await teamSdk.createCard(board, { title: "T", description: "", status: "todo" });
+    for (const content of ["One", "Two"]) await teamSdk.createComment(board, card.id, { content });
+
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const wait = () => new Promise((r) => setTimeout(r, 2500));
+    world.refuses = true;
+    world.asked = [];
+    await as(asha);
+    await wait();
+    expect(world.asked).toHaveLength(1);
+    await loadOrgs(asha.pubkey);
+    await wait();
+    expect(world.asked).toHaveLength(1);
+
+    // An hour later.
+    world.refuses = false;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 3_700_000);
+    const [org] = state().orgs;
+    await loadOrgs(asha.pubkey);
+    await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 10_000);
+    clock.mockRestore();
+    random.mockRestore();
+    expect(world.asked).not.toContain(32302);
+    expect(world.asked).not.toContain(32304);
+    const { cards, comments } = await fetchShared(await orgBoards(org.id)(id).open(), teamSdk);
+    expect(cards.map((c) => c.author?.account?.pubkey)).toEqual([ben.pubkey]);
+    expect(comments.map((c) => c.content).sort()).toEqual(["One", "Two"]);
+  }, 40_000);
 
   it("never leaves an organization nobody can manage when making it stops halfway", async () => {
     let made = false;

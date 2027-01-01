@@ -1,6 +1,6 @@
 /** Organizations end to end, over a real relay connection. */
 import { banlistAt, Org, RemovedError, VSK } from "@formstr/concord";
-import { boardOf, removeFromOrg, shutOutLeavers } from "@formstr/concord/board";
+import { boardOf, readBoard } from "@formstr/concord/board";
 import { describe, expect, it, vi } from "vitest";
 
 import { acme, add, another, joinLatest, relay, somebody, titles } from "./orgWorld.js";
@@ -18,7 +18,7 @@ describe("an organization", () => {
     // Before the removal, Ben's computer keeps a copy of all its keys.
     const stolen = boardOf(o.benPcOrg, o.benPcOrg.projects()[0]);
 
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     await add(o.ashaOrg, o.asha, "After Ben left");
 
     // Cara's computer goes on by itself: neither Cara nor the owner did anything.
@@ -37,7 +37,8 @@ describe("an organization", () => {
     const seen = (await o.benPc.sdk.fetchCards(stolen)).map((c) => c.title);
     expect(seen).not.toContain("After Ben left");
     expect(seen).not.toContain("Cara's agent, later");
-    // And what it writes counts for nobody.
+    // And what it writes counts for nobody. Dates are in whole seconds.
+    await new Promise((r) => setTimeout(r, 1100));
     await o.benPc.sdk.createCard(stolen, {
       title: "Sneaked in",
       description: "",
@@ -51,7 +52,7 @@ describe("an organization", () => {
   it("lets somebody who joins later read what was there before", async () => {
     const o = await acme();
     await add(o.ashaOrg, o.asha, "Old card");
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     const dev = await somebody();
     await o.ashaOrg.invite(dev.pubkey);
     const devOrg = await joinLatest(dev);
@@ -120,10 +121,7 @@ describe("an organization", () => {
       await add(o.benPcOrg, o.benPc, "From Ben's agent");
       await add(o.caraPcOrg, o.caraPc, "From Cara's agent");
       await o.ashaOrg.sync();
-      await Promise.all([
-        removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]),
-        removeFromOrg(danOrg, dan.sdk, [o.cara.pubkey]),
-      ]);
+      await Promise.all([o.ashaOrg.remove([o.ben.pubkey]), danOrg.remove([o.cara.pubkey])]);
       // Whoever lost finds out the next time they look.
       const staying = [o.ashaOrg, danOrg, o.byKey, eveOrg];
       for (let i = 0; i < 2; i++) for (const org of staying) await org.sync();
@@ -155,14 +153,54 @@ describe("an organization", () => {
     const [card] = await o.ben.sdk.fetchCards(board(o.benOrg));
     await o.ben.sdk.createComment(board(o.benOrg), card.id, { content: "By Ben" });
     await o.benPc.sdk.createComment(board(o.benPcOrg), card.id, { content: "By Ben's agent" });
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     await o.caraOrg.sync();
-    const now = await o.cara.sdk.fetchComments(board(o.caraOrg), card.id);
-    expect(now.map((c) => [c.content, c.authorPubkey]).sort()).toEqual([
+    const now = await readBoard(o.cara.sdk, board(o.caraOrg));
+    expect(now.comments.map((c) => [c.content, c.authorPubkey]).sort()).toEqual([
       ["By Ben's agent", o.ben.pubkey],
       ["By Ben", o.ben.pubkey],
     ]);
   });
+
+  it("signs nobody's cards or comments again, and newcomers see them too", async () => {
+    const o = await acme();
+    await add(o.benPcOrg, o.benPc, "By Ben's agent");
+    await add(o.caraOrg, o.cara, "By Cara");
+    const board = (org: Org) => boardOf(org, org.projects()[0]);
+    const [card] = await o.cara.sdk.fetchCards(board(o.caraOrg));
+    await o.ben.sdk.createComment(board(o.benOrg), card.id, { content: "By Ben" });
+    const signed = vi.spyOn(o.asha.signer, "signEvent");
+    // Only the computer, then its owner, then somebody else: each under newer keys.
+    await o.ashaOrg.remove([o.benPc.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
+    await o.ashaOrg.remove([o.cara.pubkey]);
+    const kinds = new Set(signed.mock.calls.map(([e]) => e.kind));
+    expect([...kinds].sort()).toEqual([20013, 20014]);
+
+    const { who: dan, org: danOrg } = await another(o, [o.admin]);
+    await o.ashaOrg.sync();
+    for (const [who, org] of [
+      [o.asha, o.ashaOrg],
+      [dan, danOrg],
+    ] as const) {
+      const { cards, comments } = await readBoard(who.sdk, board(org));
+      expect(cards.map((c) => [c.title, c.authorPubkey]).sort()).toEqual([
+        ["By Ben's agent", o.ben.pubkey],
+        ["By Cara", o.cara.pubkey],
+      ]);
+      expect(comments.map((c) => [c.content, c.authorPubkey])).toEqual([["By Ben", o.ben.pubkey]]);
+      // They're not on the project any more.
+      expect(board(org).participants).not.toContain(o.ben.pubkey);
+    }
+    // Their cards can still be worked on, and stay theirs.
+    const old = (await readBoard(dan.sdk, board(danOrg))).cards.find((c) => c.title === "By Cara")!;
+    await dan.sdk.updateCard(board(danOrg), old, { title: "Changed by Dan" });
+    const after = (await readBoard(o.asha.sdk, board(o.ashaOrg))).cards;
+    expect(after.find((c) => c.id === old.id)).toMatchObject({
+      title: "Changed by Dan",
+      authorPubkey: o.cara.pubkey,
+    });
+  }, 30_000);
 
   it("keeps the cards of somebody who leaves, and shuts out their computers", async () => {
     const o = await acme();
@@ -172,7 +210,7 @@ describe("an organization", () => {
     await o.caraOrg.sync();
     expect(o.caraOrg.members().map((m) => m.pubkey)).not.toContain(o.benPc.pubkey);
     expect(await titles(o.caraOrg, o.cara)).toEqual(["By Ben", "By Ben's agent"]);
-    await shutOutLeavers(o.ashaOrg, o.asha.sdk);
+    await o.ashaOrg.shutOutLeavers();
     await o.caraOrg.sync();
     expect(o.caraOrg.left()).toEqual([]);
     expect(await titles(o.caraOrg, o.cara)).toEqual(["By Ben", "By Ben's agent"]);
@@ -187,7 +225,7 @@ describe("an organization", () => {
     const dev = await somebody();
     await o.caraOrg.invite(dev.pubkey);
     const [old] = await Org.invitations(dev.signer, dev.net);
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     await expect(Org.join(old, dev.signer, dev.net)).rejects.toThrow("too old");
     await o.caraOrg.sync();
     expect((await joinLatest(dev)).epoch).toBe(1);
@@ -200,7 +238,7 @@ describe("an organization", () => {
     relay.refuses = (e) => e.created_at * 1000 < now + 3_600_000;
     vi.useFakeTimers({ toFake: ["Date"], now: now + 7_200_000 });
     try {
-      await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+      await o.ashaOrg.remove([o.ben.pubkey]);
       await o.caraOrg.sync();
       expect(o.caraOrg.epoch).toBe(1);
       expect(o.caraOrg.projects().map((p) => p.name)).toEqual(["Website"]);
@@ -214,7 +252,7 @@ describe("an organization", () => {
 
   it("can let somebody removed back in", async () => {
     const o = await acme();
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     await expect(o.ashaOrg.invite(o.ben.pubkey)).rejects.toThrow("Let them back in first");
     await o.ashaOrg.letBackIn([o.ben.pubkey]);
     await o.ashaOrg.invite(o.ben.pubkey);
@@ -269,7 +307,7 @@ describe("an organization", () => {
     await o.ashaOrg.deleteProject(id);
     const names = (org: Org) => org.projects().map((p) => p.name);
     // Also with new keys, and for somebody who comes later.
-    await removeFromOrg(o.ashaOrg, o.asha.sdk, [o.ben.pubkey]);
+    await o.ashaOrg.remove([o.ben.pubkey]);
     await o.caraPcOrg.sync();
     const { org: later } = await another(o);
     for (const org of [o.ashaOrg, o.caraPcOrg, later]) {
