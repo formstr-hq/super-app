@@ -17,7 +17,12 @@ vi.mock("./sharing", () => ({
   findSharedProject: find,
   mayChangeColumns: () => false,
 }));
-vi.mock("./orgs", () => ({ orgBoards: vi.fn(), useOrgs: vi.fn(), useOrgsStore: vi.fn() }));
+vi.mock("./orgs", () => ({
+  orgBoards: vi.fn(),
+  useBots: () => [],
+  useOrgs: vi.fn(),
+  useOrgsStore: vi.fn(),
+}));
 vi.mock("./useSharedProject", () => ({
   useSharedProject: () => ({
     opened: {

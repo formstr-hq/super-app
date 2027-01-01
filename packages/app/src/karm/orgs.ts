@@ -18,20 +18,28 @@ import {
   type Channel,
   type Invitation,
   type Left,
+  type Member,
   type Membership,
   type Relays,
 } from "@formstr/concord";
-import { boardOf, copyBoard, keepWork, movedFrom, movedMark } from "@formstr/concord/board";
+import {
+  boardOf,
+  copyBoard,
+  keepWork,
+  movedFrom,
+  movedMark,
+  type BoardBot,
+} from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 
 import { lockKey, unlockKey } from "../auth/recoveryKey";
 import { useAuthStore } from "../stores";
 
-import { karmRequest } from "./agentStore";
+import { karmRequest, useAgentStore } from "./agentStore";
 import {
   columnsOn,
   columnsProblem,
@@ -329,7 +337,7 @@ function unlisten(id: string): void {
 const computersIn = (org: Org) =>
   org
     .members()
-    .filter((m) => m.computerOf)
+    .filter((m) => m.computerOf && !m.bot)
     .map((m) => m.pubkey);
 
 /**
@@ -646,8 +654,8 @@ export const addProjectTo = (org: Org, name: string, goal: string): Promise<Chan
 
 /**
  * Give the connected computer a local project for one in an organization, so
- * this account's agents can work on it. The computer isn't let in: this app
- * hands it the cards, and signs what its agents do (orgSync.ts).
+ * this account's agents can work on it. This app hands it the cards (orgSync.ts),
+ * and lets the account's bot in, which does the rest.
  */
 export async function attachOrgProject(
   orgId: string,
@@ -660,11 +668,67 @@ export async function attachOrgProject(
   return attachProject(
     board,
     { coordinate, key: "", org: orgId },
-    async (projectId) =>
-      (await orgSync()).syncOrgProject(projectId, { at: { org: orgId, coordinate } }),
+    async (projectId) => {
+      const { projects } = useAgentStore.getState();
+      // Its bot is at work there already.
+      if (projects?.find((p) => p.id === projectId)?.shared?.bot) return;
+      await (await orgSync()).syncOrgProject(projectId, { at: { org: orgId, coordinate } });
+      // Without it the project works too: this app then asks about each change, and its page says so.
+      await letBotIn(org, projectId).catch(() => {});
+    },
     folder,
   );
 }
+
+// ── Bots ──
+
+/** The connected computer's Karm, or the person's, can't have bots yet. */
+const TOO_OLD = "Your bot needs the latest Karm on your computer. Update it there.";
+
+/**
+ * Let this account's bot on the connected computer into an organization. From
+ * then on it does what its agents want there under its own name, also while no
+ * app is open, and isn't asked about each change.
+ */
+export async function letBotIn(org: Org, projectId: string): Promise<void> {
+  const account = await signer.getPublicKey();
+  const bot = await karmRequest<{ pubkey: string; name: string }>("share/bot", {
+    projectId,
+  }).catch((e: unknown) => {
+    throw /know how to do that/.test(message(e)) ? new Error(TOO_OLD) : e;
+  });
+  await change(org, async () => {
+    await org.sync();
+    if (!org.members().some((m) => m.pubkey === bot.pubkey && m.computerOf === account))
+      await org.inviteBot(bot.pubkey, bot.name.slice(0, 40));
+  });
+  await karmRequest("share/bot-start", { projectId });
+  // It counts as here once we know it came in.
+  void syncOrg(org).catch(() => {});
+}
+
+/** Someone's own bot leaves at once; an admin can take anyone's out, for good until they let it back in. */
+export const removeBot = (org: Org, bot: Member): Promise<void> =>
+  change(org, async () => {
+    if (bot.computerOf === get().account) await org.withdrawBot(bot.pubkey);
+    else await org.remove([bot.pubkey]);
+  });
+export const letBotBack = (org: Org, bot: Member) => change(org, () => org.letBackIn([bot.pubkey]));
+
+/** The bots people can ask for something in an organization, their own first. */
+export function useBots(orgId: string | undefined): BoardBot[] {
+  const version = useOrgsStore((s) => s.version);
+  const account = useOrgsStore((s) => s.account);
+  return useMemo(() => {
+    const org = get().orgs.find((o) => o.id === orgId);
+    const bots = org?.ready ? org.members().filter((m) => m.bot && m.computerOf) : [];
+    return bots
+      .map((m) => ({ pubkey: m.pubkey, person: m.computerOf!, name: m.computerName ?? "" }))
+      .sort((a, b) => Number(b.person === account) - Number(a.person === account));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- it changes in place; the version says when
+  }, [orgId, version, account]);
+}
+
 /** Loaded when needed: it uses this. */
 const orgSync = () => import("./orgSync");
 
@@ -751,6 +815,7 @@ async function switchTo(projectId: string, org: Org, id: string, moving = false)
   await karmRequest("share/move", { projectId, ...at, moving, ...(await cardsFor(org.id, id)) });
   // Moving it is asking for its cards to be there. What's only switched over is asked about.
   await syncOrgProject(projectId, { at, all: moving });
+  await letBotIn(org, projectId).catch(() => {});
 }
 
 export interface Moved {

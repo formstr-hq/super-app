@@ -7,7 +7,7 @@
  * Nothing on the board is trusted to say who wrote it: accounts come from the
  * signature, never from the text.
  */
-import { readBoard, withoutLate } from "@formstr/concord/board";
+import { botsOn, readBoard, withoutLate } from "@formstr/concord/board";
 import {
   computeRank,
   personOf,
@@ -66,11 +66,14 @@ export function readCards(
     return { pubkey, name: names.get(pubkey) };
   };
 
+  const bots = new Set(botsOn(board).map((b) => b.pubkey));
   const said = new Map<string, CardComment[]>();
   for (const c of comments) {
     if (!c.content.trim()) continue;
     const [, kind, name, , at] = tagOf(c.rawTags, "karm-by") ?? [];
-    const by = kind === "agent" || kind === "karm" ? kind : "person";
+    // A bot has a name of its own, and can't pass for its person.
+    const isBot = !c.rotated && bots.has(c.pubkey);
+    const by = kind === "agent" || kind === "karm" ? kind : isBot ? "agent" : "person";
     const comment: CardComment = {
       id: c.id,
       by,
@@ -263,12 +266,13 @@ export function sharedWrites(
           ...(description === undefined ? [] : [["karm-text-by", ""]]),
         ],
       }),
-    async commentOnCard(_, id, said) {
+    async commentOnCard(_, id, said, mentions = []) {
       const content = text(said, "comment");
       const now = await current();
       const at = new Date().toISOString();
       const comment = await teamSdk.createComment(now.board, find(now, id).id, {
         content,
+        ...(mentions.length ? { mentions } : {}),
         extraTags: [["karm-by", "person", myName, myName, at]],
       });
       changed({ comment });

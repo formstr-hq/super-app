@@ -149,6 +149,7 @@ async function person(name: string) {
       open: async () => {},
       say: (_, blocks) => void said.push(blocks.map((b) => b.text).join("\n")),
       busy: (s) => busy.has(s),
+      forOther: () => false,
       isMember: (p, who) => me.team.isMember(p, who),
       agentName: () => "Claude",
       upToDate: (p, card) => me.team.upToDate(p, card),

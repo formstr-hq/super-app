@@ -1,7 +1,11 @@
 import { Box, Button, Paper, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 
+import { useAuthStore } from "../stores";
+
+import { useAgentStore } from "./agentStore";
 import { useOrgAsks, type Ask, type AskAnswer } from "./askStore";
+import { BotAskPanel } from "./BotAskPanel";
 import { message, Problem } from "./projectParts";
 
 /** What agents want to change on the card that's open. */
@@ -11,7 +15,21 @@ export function CardAsks({ projectId, cardId }: { projectId: string; cardId: str
     useOrgAsks.setState({ openCard: cardId });
     return () => useOrgAsks.setState({ openCard: null });
   }, [cardId]);
-  const asks = all.filter((a) => a.projectId === projectId && a.request.cardId === cardId);
+  // The organization's own page of a project knows it by another id than the computer does.
+  const projects = useAgentStore((s) => s.projects);
+  const here = (id: string) =>
+    id === projectId ||
+    !!projects?.some(
+      ({ id: local, shared }) =>
+        local === id && !!shared?.org && shared.coordinate.split(":")[2] === projectId,
+    );
+  const asks = all.filter((a) => here(a.projectId) && a.request.cardId === cardId);
+  const account = useAuthStore((s) => s.pubkey);
+  const bots = useOrgAsks((s) => s.botAsks).filter(
+    (a) => here(a.projectId) && a.cardId === cardId && a.account === account,
+  );
+  if (bots.length && !asks.length)
+    return <BotAskPanel key={bots[0].id} ask={bots[0]} more={bots.length - 1} inCard />;
   if (!asks.length) return null;
   return <AskPanel key={asks[0].request.id} ask={asks[0]} more={asks.length - 1} inCard />;
 }

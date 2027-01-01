@@ -33,6 +33,7 @@ import { ConnectionLost, JsonRpcError } from "../ai/acp/jsonrpc";
 import { uuid } from "../lib/uuid";
 import { useSettingsStore } from "../stores/settingsStore";
 
+import { useOrgAsks, type BotAsk } from "./askStore";
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
 import {
   activeConversationTab,
@@ -805,6 +806,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
               projectsTold = true;
               set({ projects: projects as Project[] });
             },
+            onBotAsks: (asks) => useOrgAsks.setState({ botAsks: asks as BotAsk[] }),
             onScheduled(news) {
               // Before the list there's nothing to change; the list will have it.
               set((s) => (s.scheduled ? { scheduled: applyNews(s.scheduled, news) } : {}));
@@ -944,6 +946,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
             // Not on a dropped connection: that would close what you're editing.
             (e) => e instanceof JsonRpcError && set({ projects: null }),
+          );
+          void c.karm<{ asks?: BotAsk[] }>("bot/list").then(
+            (res) => useOrgAsks.setState({ botAsks: res?.asks ?? [] }),
+            (e) => e instanceof JsonRpcError && useOrgAsks.setState({ botAsks: [] }),
           );
           void c.karm<{ tasks?: ScheduledTask[]; zone?: string }>("scheduled/list").then(
             (res) => set({ scheduled: res?.tasks ?? false, scheduledZone: res?.zone }),

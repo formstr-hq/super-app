@@ -1,4 +1,4 @@
-import type { Org } from "@formstr/concord";
+import type { Member, Org } from "@formstr/concord";
 import {
   Box,
   Button,
@@ -9,7 +9,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 
 import { letPaint } from "../components/CreateAccount";
 import { formatNpub, npubToHex } from "../lib/npub";
@@ -18,8 +18,10 @@ import { AccountName, AccountsShown } from "./accounts";
 import {
   inviteTo,
   leaveOrg,
+  letBotBack,
   makeAdmin,
   mayManage,
+  removeBot,
   removeMember,
   roleIn,
   useOrgsStore,
@@ -36,6 +38,7 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
   useOrgsStore((s) => s.version);
   const me = useOrgsStore((s) => s.account);
   const [doing, setDoing] = useState<{ what: "remove" | "admin"; pubkey: string } | null>(null);
+  const [removingBot, setRemovingBot] = useState<Member | null>(null);
   const [who, setWho] = useState("");
   const [invited, setInvited] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,18 +67,62 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
     .map((m) => ({
       pubkey: m.pubkey,
       ...roleIn(org, m.pubkey),
-      computers: members.filter((c) => c.computerOf === m.pubkey).map((c) => c.computerName),
+      computers: members
+        .filter((c) => c.computerOf === m.pubkey && !c.bot)
+        .map((c) => c.computerName),
+      bots: members.filter((c) => c.computerOf === m.pubkey && c.bot),
     }))
     .sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role));
   const manages = mayManage(org);
+  const removedBots = manages ? org.removedBots() : [];
   const invitee = npubToHex(who);
   const already = !!invitee && members.some((m) => m.pubkey === invitee);
   const removed = !!invitee && org.roster.banned.has(invitee);
   const refused = removed && !manages;
   const back = () => {
     setDoing(null);
+    setRemovingBot(null);
     setProblem(null);
   };
+
+  if (removingBot) {
+    const mine = removingBot.computerOf === me;
+    return (
+      <Dialog open onClose={busy ? undefined : back} fullWidth maxWidth="xs">
+        <DialogTitle sx={{ fontSize: 18 }}>
+          Remove{" "}
+          {mine ? (
+            "your bot"
+          ) : (
+            <>
+              the bot of <AccountName account={{ pubkey: removingBot.computerOf! }} />
+            </>
+          )}
+          ?
+        </DialogTitle>
+        <DialogContent>
+          <Typography>
+            {mine
+              ? "It stops what it’s doing here. What it wrote stays, and you can add it again. It can read new things until an admin opens Karm, which then changes the organization’s keys."
+              : "It stops, and can’t read or change anything new. What it wrote stays. They can’t add it again until an admin lets it back in."}
+          </Typography>
+          <Problem text={problem} />
+        </DialogContent>
+        <DialogActions>
+          <Button color="inherit" disabled={busy} onClick={back}>
+            Cancel
+          </Button>
+          <Button
+            color="error"
+            disabled={busy}
+            onClick={() => void run(() => removeBot(org, removingBot), back)}
+          >
+            {busy ? "Removing…" : "Remove"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    );
+  }
 
   if (doing?.what === "admin")
     return <MakeAdmin org={org} person={doing.pubkey} onClose={() => setDoing(null)} />;
@@ -127,48 +174,75 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
       <DialogContent>
         <AccountsShown.Provider value={people.map((p) => ({ pubkey: p.pubkey }))}>
           {people.map((p) => (
-            <Box
-              key={p.pubkey}
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 1,
-                py: 1,
-                borderBottom: 1,
-                borderColor: "divider",
-              }}
-            >
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography noWrap sx={{ fontWeight: 600 }}>
-                  <AccountName account={{ pubkey: p.pubkey }} />
-                  {p.pubkey === me && " (you)"}
-                </Typography>
-                <Typography noWrap sx={{ fontSize: 13, color: "text.secondary" }}>
-                  {[ROLE[p.role], ...p.others, ...p.computers].join(" · ")}
-                </Typography>
+            <Fragment key={p.pubkey}>
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 1,
+                  py: 1,
+                  borderBottom: 1,
+                  borderColor: "divider",
+                }}
+              >
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography noWrap sx={{ fontWeight: 600 }}>
+                    <AccountName account={{ pubkey: p.pubkey }} />
+                    {p.pubkey === me && " (you)"}
+                  </Typography>
+                  <Typography noWrap sx={{ fontSize: 13, color: "text.secondary" }}>
+                    {[ROLE[p.role], ...p.others, ...p.computers].join(" · ")}
+                  </Typography>
+                </Box>
+                {/* Changing admins needs the organization's key; taking the role away isn't built. */}
+                {manages && p.role === "member" && p.pubkey !== me && (
+                  <Button
+                    size="small"
+                    color="inherit"
+                    disabled={busy}
+                    onClick={() => setDoing({ what: "admin", pubkey: p.pubkey })}
+                  >
+                    Make admin
+                  </Button>
+                )}
+                {p.role === "member" && !p.others.length && (p.pubkey === me || manages) && (
+                  <Button
+                    size="small"
+                    color="inherit"
+                    disabled={busy}
+                    onClick={() => setDoing({ what: "remove", pubkey: p.pubkey })}
+                  >
+                    {p.pubkey === me ? "Leave" : "Remove"}
+                  </Button>
+                )}
               </Box>
-              {/* Changing admins needs the organization's key; taking the role away isn't built. */}
-              {manages && p.role === "member" && p.pubkey !== me && (
-                <Button
-                  size="small"
-                  color="inherit"
-                  disabled={busy}
-                  onClick={() => setDoing({ what: "admin", pubkey: p.pubkey })}
-                >
-                  Make admin
-                </Button>
-              )}
-              {p.role === "member" && !p.others.length && (p.pubkey === me || manages) && (
-                <Button
-                  size="small"
-                  color="inherit"
-                  disabled={busy}
-                  onClick={() => setDoing({ what: "remove", pubkey: p.pubkey })}
-                >
-                  {p.pubkey === me ? "Leave" : "Remove"}
-                </Button>
-              )}
-            </Box>
+              {p.bots.map((b) => (
+                <BotRow key={b.pubkey} bot={b} me={me}>
+                  {(p.pubkey === me || manages) && (
+                    <Button
+                      size="small"
+                      color="inherit"
+                      disabled={busy}
+                      onClick={() => setRemovingBot(b)}
+                    >
+                      Remove
+                    </Button>
+                  )}
+                </BotRow>
+              ))}
+            </Fragment>
+          ))}
+          {removedBots.map((b) => (
+            <BotRow key={b.pubkey} bot={b} me={me} removed>
+              <Button
+                size="small"
+                color="inherit"
+                disabled={busy}
+                onClick={() => void run(() => letBotBack(org, b))}
+              >
+                Let back in
+              </Button>
+            </BotRow>
           ))}
         </AccountsShown.Provider>
         <Box
@@ -228,7 +302,8 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
         <Typography sx={{ mt: 1.5, fontSize: 13, color: "text.secondary" }}>
           Everyone can see all projects, work on their cards and invite people. Admins can also add
           projects and remove members. Whoever has the organization key is an owner, and can make
-          others admins.
+          others admins. Bots can do what members can, except finish or delete cards, and only for
+          their own person unless that person allows a request.
         </Typography>
         <Problem text={problem} />
       </DialogContent>
@@ -238,6 +313,49 @@ export function OrgPeople({ org, onClose }: { org: Org; onClose: () => void }) {
         </Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+/** Somebody's bot, and on which computer. Only people in the organization can know this. */
+function BotRow({
+  bot,
+  me,
+  removed,
+  children,
+}: {
+  bot: Member;
+  me: string | null;
+  removed?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 1,
+        py: 0.75,
+        pl: 2.5,
+        borderBottom: 1,
+        borderColor: "divider",
+      }}
+    >
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography noWrap sx={{ fontSize: 14.5 }}>
+          {bot.computerOf === me ? (
+            "Your bot"
+          ) : (
+            <>
+              Bot of <AccountName account={{ pubkey: bot.computerOf! }} />
+            </>
+          )}
+        </Typography>
+        <Typography noWrap sx={{ fontSize: 13, color: "text.secondary" }}>
+          {["Bot", bot.computerName, removed && "removed by an admin"].filter(Boolean).join(" · ")}
+        </Typography>
+      </Box>
+      {children}
+    </Box>
   );
 }
 

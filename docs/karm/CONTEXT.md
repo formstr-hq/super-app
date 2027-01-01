@@ -370,6 +370,24 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   themselves is signed in the app, so whatever the computer asks for is an agent's. `_karm/org/sync` is the computer
   asking a connected app to do this now; an organization's card only starts when that works. Admins' apps take out
   computers that were members before. Ordinary shared projects still give each computer a key of its own.
+- **Bots in organizations** (1 Jan 2027, branch `feat/karm-org-bots`). A person can let their computer in as their bot,
+  with a key of its own (`home-node/src/botsHere.ts`), shown as "Abhay's bot · laptop" to members only. It reads and
+  writes cards itself, also with the app closed, and needs no yes per change. No Done, no deleting (the founder may
+  open that up later). The entry above is what happens without a bot.
+  - **Who it listens to** (`home-node/src/botRequests.ts`): only comments that mention it, signed by the writer's own key.
+    Its person's start at once. Anyone else's wait for the person: "Allow once", "Allow for this card" or no
+    (`BotAskPanel.tsx`). Nobody can be trusted for good. Assigning a card to a bot doesn't start it, because anyone's
+    later edit looks the same as the assignment.
+  - Each comment counts once. An edited one asks again, a deleted one is cancelled, unanswered ones end after 7 days,
+    and the person's own ask first when older than a day. If the saved requests can't be read, nothing starts.
+  - Work for somebody else runs without the person's Drive and MCP connections, in a conversation the person's own
+    requests never go on in (`home-node/src/forOthers.ts`; if that can't be read, every earlier conversation counts as one). It may move the card of whoever asked or of the bot's person, nobody else's; a card that's
+    nobody's becomes the asker's. The agent still works for the bot's person: only what they allowed is its task.
+    That the card may be the asker's ends with the work: going on in that conversation later, or after a restart, is the
+    person's own, and then the agent can't move the asker's card.
+  - A project with changes that still wait for the person's yes stays with the app until they're answered, or the bot
+    would send them unasked.
+  - Cards only. Project chats come after PR #100.
 - **Fewer signer requests** (1 Jan 2027, branch `fix/karm-org-signer-requests`). What the signer decrypted is
   remembered in memory for as long as that signer is in use (`once` in `app/src/karm/sharing.ts`). Removing somebody
   from an organization no longer signs their cards and comments again: projects list who was in them and until when

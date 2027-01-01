@@ -40,6 +40,17 @@ copy. One card or comment of more than about 45 KB isn't copied.
 then. What they write from then on does. To change a card, use what `withoutLate` gives, or a late version could come
 along. Something they deleted while they were out is gone once they're back: a deletion doesn't say which keys they had.
 
+**Bots** are computers with a clear role (1 Jan 2027). A member brings their own in (`inviteBot`), one key per person
+per computer. It counts only when both say so: the bot's join (`karm-bot:` label) and a note from its person in the
+guestbook. Both are encrypted for the organization, so nobody outside learns that the bot exists or whose it is.
+It can't be given a role, invite anyone or bring in bots. This package refuses that, also for a bot that's out but still has the keys; like Karm's other rules, a
+changed app with the bot's own key could still send invitations. It goes with its person, and
+its person can withdraw it; either way it loses access once an admin's app renews the keys. A bot an admin removed
+only comes back, also under another key, when an admin lets it.
+
+Karm versions before bots take them for plain members and drop the note when they renew the keys. So bots and their
+people say it again under the new keys, and a bot whose person is gone says it left, which older versions act on too.
+
 **Cards** are under keys made from the project's channel key. Concord hands older channel keys to people who join
 later, so they can read older cards too.
 

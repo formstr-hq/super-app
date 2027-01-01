@@ -173,6 +173,11 @@ async function syncNow(
   { once = [], denied = [], all = false, at }: Answers,
 ): Promise<void> {
   const project = useAgentStore.getState().projects?.find((p) => p.id === projectId);
+  if (project?.shared?.bot) {
+    // The person's bot does this itself. It only has to look.
+    await karmRequest("share/refresh", { projectId });
+    return setAsks(projectId, []);
+  }
   const { org: orgId, coordinate } = at ?? project?.shared ?? {};
   if (!orgId || !coordinate) return setAsks(projectId, []);
   const { pubkey, locked } = useAuthStore.getState();
