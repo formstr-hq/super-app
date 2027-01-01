@@ -183,6 +183,10 @@ export function openMessages(me: string, listener: Listener) {
       const before = rooms;
       rooms = new Map(all.map((r) => [r.key, r]));
       for (const key of logs.keys()) if (!rooms.has(key)) logs.delete(key);
+      // Some relays only give messages to whoever has the key of the address they're under.
+      teamRelays.signInAs(
+        all.flatMap((r) => [...r.streams.map((s) => s.key), ...(r.renewed ? [r.renewed] : [])]),
+      );
       listen();
       listener.onChange();
       await Promise.all(
@@ -241,6 +245,7 @@ export function openMessages(me: string, listener: Listener) {
     close() {
       closed = true;
       watch?.unsub();
+      teamRelays.signInAs([]);
     },
   };
 }

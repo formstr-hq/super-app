@@ -28,6 +28,7 @@ vi.mock("../sharing", () => {
       nip44Decrypt: async (p: string, t: string) => nip44.v2.decrypt(t, key(p)),
     },
     teamRelays: {
+      signInAs: () => {},
       querySync: async (_: string[], f: Filter) => {
         if (f.since! < 0) throw new Error("ERROR: bad req: error parsing since");
         return world.events
