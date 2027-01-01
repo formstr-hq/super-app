@@ -28,11 +28,13 @@ vi.mock("../sharing", () => {
       nip44Decrypt: async (p: string, t: string) => nip44.v2.decrypt(t, key(p)),
     },
     teamRelays: {
-      querySync: async (_: string[], f: Filter) =>
-        world.events
+      querySync: async (_: string[], f: Filter) => {
+        if (f.since! < 0) throw new Error("ERROR: bad req: error parsing since");
+        return world.events
           .filter((e) => matchFilter(f, e))
           .sort((a, b) => b.created_at - a.created_at)
-          .slice(0, f.limit),
+          .slice(0, f.limit);
+      },
       publish: async (_: string[], e: Event) => {
         world.events.push(e);
         for (const s of world.subs) if (s.filters.some((f) => matchFilter(f, e))) s.onEvent(e);
@@ -117,6 +119,16 @@ describe("a shared project's chat", () => {
     expect(JSON.stringify(world.events)).not.toContain("hello");
     const e = await chatting(eve, roomsFor([board(ann, [eve], [nsec()])], []));
     expect(e.messages(key)).toEqual([]);
+  });
+
+  it("finds the first message at the next look, if it wasn't heard of", async () => {
+    const rooms = roomsFor([board(ann, [bob], [nsec()])], []);
+    const b = await chatting(bob, rooms);
+    world.subs.clear();
+    const a = await chatting(ann, rooms);
+    await as(ann, () => a.send(key, "first", nextId()));
+    await b.keep(rooms);
+    expect(texts(b.messages(key))).toEqual(["first"]);
   });
 
   it("shows a message sent twice once, and one of a stranger with the key never", async () => {

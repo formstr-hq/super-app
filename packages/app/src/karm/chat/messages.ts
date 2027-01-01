@@ -197,7 +197,8 @@ export function openMessages(me: string, listener: Listener) {
             }
             if (!log.read) return load(room.key, FIRST);
             const last = Math.max(0, ...[...log.messages.values()].map((m) => m.at));
-            const since = Math.floor(last / 1000) - LATE_S;
+            // Relays refuse a time below zero.
+            const since = Math.max(0, Math.floor(last / 1000) - LATE_S);
             await takeAll(await ask(room, { since }), (e) => arrived(room, e));
           })
           .map((work) =>
