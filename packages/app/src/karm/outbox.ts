@@ -25,6 +25,8 @@ export interface Unsent {
   at: number;
   /** It has been on its way at least once, so it may have arrived. */
   tried?: boolean;
+  /** How many messages just like it came before it in its conversation. */
+  earlier?: number;
   /** Not sent without asking: it's old, or its conversation is gone. */
   ask?: boolean;
 }

@@ -312,37 +312,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const initialNode = savedHomeNode()?.npub ?? null;
   const initialTabs = loadConversationTabs(initialNode);
   let tabsNode: string | null = initialNode;
-  /** Messages sent from this device, so switching conversations never makes one vanish while sending. */
-  const localSent = new Map<
-    string,
-    { id: string; sessionId: string; text: string; attachments?: ChatAttachment[] }
-  >();
-  const rememberSent = (
-    m: { id: string; text: string; attachments?: ChatAttachment[] },
-    sessionId: string | null,
-  ) => {
-    if (!sessionId) return;
-    localSent.delete(m.id);
-    localSent.set(m.id, {
-      id: m.id,
-      sessionId,
-      text: m.text,
-      ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-    });
-    for (const key of localSent.keys()) {
-      if (localSent.size <= 100) break;
-      localSent.delete(key);
-    }
-  };
+  /**
+   * Messages the computer has, whose turn isn't over. The agent may not have
+   * written them down yet (they can be waiting for its current turn), so
+   * reopening their conversation wouldn't show them. `done`: the turn ended
+   * while the conversation was loading, perhaps too late for that replay.
+   */
+  const confirmed = new Map<string, Unsent & { done?: boolean }>();
+  /** The conversation being loaded right now. */
+  let loadingSession: string | null = null;
+
+  /**
+   * The same message, as far as a replay can tell. Not by file name: a second
+   * "image.png" is saved, and replayed, as "image (2).png".
+   */
   const sameShown = (
     a: { text: string; attachments?: ChatAttachment[] },
     b: { text: string; attachments?: ChatAttachment[] },
-  ) => {
-    if (a.text.trim() !== b.text.trim()) return false;
-    const aNames = (a.attachments ?? []).map((x) => x.name);
-    const bNames = (b.attachments ?? []).map((x) => x.name);
-    return JSON.stringify(aNames) === JSON.stringify(bNames);
-  };
+  ) => a.text.trim() === b.text.trim() && !a.attachments?.length === !b.attachments?.length;
 
   const tabsNow = (state?: Pick<AgentState, "tabs" | "activeTabKey">): ConversationTabsState => {
     const s = state ?? get();
@@ -567,11 +554,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
     patch(id, { unsent: undefined } as Partial<AgentItem>);
   };
 
+  /** The computer says it has it: remember it until its turn is over. */
+  const accepted = (id: string) => {
+    const m = unsentHere().find((x) => x.id === id);
+    if (m) confirmed.set(id, m);
+    arrived(id);
+  };
+
+  /** Its turn is over, so the agent's own history is right about it from now on. */
+  const turnOver = (id: string) => {
+    const m = confirmed.get(id);
+    if (m && m.sessionId === loadingSession) confirmed.set(id, { ...m, done: true });
+    else confirmed.delete(id);
+  };
+
   /** Show a conversation's unsent messages after everything else. */
   const showUnsent = (sessionId: string | null) => {
     for (const m of unsentHere())
       if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id)) {
-        rememberSent(m, sessionId);
         push({
           kind: "user",
           id: m.id,
@@ -587,42 +587,23 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }
   };
 
-  /** Show messages sent from here that the replay didn't include yet. */
-  const showLocalSent = (sessionId: string) => {
-    const mine = [...localSent.values()].filter((m) => m.sessionId === sessionId);
-    if (!mine.length) return;
-    const used = new Set<AgentItem>();
-    const missing: typeof mine = [];
-    for (const m of mine) {
-      const items = get().items;
-      const byId = items.find((it) => it.kind === "user" && it.id === m.id);
-      if (byId) {
-        used.add(byId);
-        continue;
-      }
-      const hit = items.find((it) => it.kind === "user" && !used.has(it) && sameShown(it, m));
-      if (hit) {
-        used.add(hit);
-        if (!unsentHere().some((x) => x.id === m.id)) localSent.delete(m.id);
-        continue;
-      }
-      missing.push(m);
+  /** Show messages the computer has that this conversation's replay left out. */
+  const showConfirmed = (messages: Unsent[], sessionId: string | null) => {
+    const shown = get().items;
+    const replayed = shown.filter((it) => it.kind === "user" && !it.mine);
+    for (const m of messages) {
+      if (m.sessionId !== sessionId || shown.some((it) => it.id === m.id)) continue;
+      // You may have said the same thing before: those come first in the replay.
+      const same = replayed.filter((it) => it.kind === "user" && sameShown(it, m)).length;
+      if (same > (m.earlier ?? 0)) continue;
+      push({
+        kind: "user",
+        id: m.id,
+        text: m.text,
+        ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+        mine: true,
+      });
     }
-    if (!missing.length) return;
-    set((s) => ({
-      items: [
-        ...s.items,
-        ...missing.map(
-          (m): AgentItem => ({
-            kind: "user",
-            id: m.id,
-            text: m.text,
-            ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-            mine: true,
-          }),
-        ),
-      ],
-    }));
   };
 
   const deliver = async (
@@ -638,9 +619,19 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }
     const stillActive = () =>
       client === c && get().activeTabKey === tabKey && c.currentSession === promptSession;
-    rememberSent(m, m.sessionId ?? promptSession);
     onTheWay.add(m.id);
-    changeUnsent(m.id, { tried: true });
+    const shown = get().items;
+    const before = shown.slice(
+      0,
+      Math.max(
+        0,
+        shown.findIndex((it) => it.id === m.id),
+      ),
+    );
+    changeUnsent(m.id, {
+      tried: true,
+      earlier: before.filter((it) => it.kind === "user" && sameShown(it, m)).length,
+    });
     streaming = null;
     set({ status: "working" });
     // An older computer doesn't confirm: all we can do is assume.
@@ -661,6 +652,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         attachments,
       );
       arrived(m.id);
+      turnOver(m.id);
       if (!stillActive()) return;
       if (stop === "max_tokens" || stop === "max_turn_requests")
         push({
@@ -673,6 +665,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
       // Still in the outbox: it goes out again once we're connected.
       if (e instanceof ConnectionLost) return;
       arrived(m.id);
+      confirmed.delete(m.id);
       if (!stillActive()) return;
       set({ about: m.about ?? null, status: "ready" });
       push({
@@ -739,7 +732,6 @@ export const useAgentStore = create<AgentState>((set, get) => {
                 const names = missing.map((a) => `"${a.name}"`).join(", ");
                 void removeAttachmentData(missing.map((a) => a.id));
                 changeUnsent(m.id, { attachments: ready.length ? ready : undefined });
-                rememberSent({ ...m, attachments: ready.length ? ready : undefined }, sessionId);
                 patch(m.id, {
                   attachments: ready.length ? ready : undefined,
                 } as Partial<AgentItem>);
@@ -814,7 +806,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
     });
     const there = mine.filter((m) => ids.includes(m.id));
     for (const m of there) {
-      rememberSent(m, m.sessionId);
+      confirmed.set(m.id, m);
       removeUnsent(m.id);
     }
     return there;
@@ -831,6 +823,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
     dropWaiting();
     streaming = null;
     const seq = ++openSeq;
+    loadingSession = sessionId;
+    // Over before this load began, so it will be in the replay.
+    for (const m of confirmed.values()) if (m.done) confirmed.delete(m.id);
     const tab = activeTabNow();
     const openCwd = cwd ?? tab?.cwd;
     set({ items: [], usage: null, loading: !!sessionId, commands: [], options: [], about: null });
@@ -855,10 +850,8 @@ export const useAgentStore = create<AgentState>((set, get) => {
     reopened = false;
     // Written while no conversation was open: they start this one if it's new.
     for (const m of unsentHere())
-      if (m.sessionId === null) {
+      if (m.sessionId === null)
         changeUnsent(m.id, { sessionId: opened.sessionId, ask: m.ask || !!sessionId });
-        rememberSent(m, opened.sessionId);
-      }
     set({
       sessionId: opened.sessionId,
       cwd: openCwd ?? null,
@@ -866,8 +859,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
       options: opened.configOptions,
       loading: false,
     });
+    showConfirmed([...confirmed.values()], opened.sessionId);
+    loadingSession = null;
+    for (const m of confirmed.values()) if (m.done) confirmed.delete(m.id);
     showUnsent(opened.sessionId);
-    showLocalSent(opened.sessionId);
     return opened.sessionId;
   };
 
@@ -1053,14 +1048,14 @@ export const useAgentStore = create<AgentState>((set, get) => {
           const c = new AcpClient(duplex, {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
-            onAccepted: arrived,
+            onAccepted: accepted,
             onNotification: receiveNotification,
             onNotificationCleared: dismissNotification,
             onUserChunk(sent, from, messageId) {
               const text = withoutIntro(sent);
               if (isBookkeeping(text)) return;
               // Ours, sent just before the connection dropped.
-              if (isOwnMessage(messageId)) return arrived(messageId!);
+              if (isOwnMessage(messageId)) return accepted(messageId!);
               const parsed = splitFileLinks(text);
               if (parsed.text) stream("user", parsed.text, from, messageId);
               for (const link of parsed.links) addUserAttachment(link, from, messageId);
@@ -1106,6 +1101,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
             onLive(live) {
               set({ live });
+              // Sent on an earlier connection: this is how we learn its turn is over.
+              for (const m of confirmed.values())
+                if (!onTheWay.has(m.id) && !live.some((l) => l.sessionId === m.sessionId && l.busy))
+                  turnOver(m.id);
             },
             onTurnDone({ sessionId, stopReason }) {
               // Someone stopped it: that's no reply.
@@ -1287,18 +1286,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
           }
           if (mine !== generation) return void c.close();
           // An agent that hasn't written a message down yet doesn't replay it.
-          for (const m of there)
-            if (
-              m.sessionId === get().sessionId &&
-              !get().items.some((it) => it.kind === "user" && sameMessage(it, m))
-            )
-              push({
-                kind: "user",
-                id: m.id,
-                text: m.text,
-                ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-                mine: true,
-              });
+          showConfirmed(there, get().sessionId);
           client = c;
           deliveryChain = Promise.resolve();
           readyAt = Date.now();
@@ -1363,7 +1351,6 @@ export const useAgentStore = create<AgentState>((set, get) => {
         at: Date.now(),
       };
       addUnsent(message);
-      rememberSent(message, message.sessionId ?? active?.sessionId ?? null);
       streaming = null;
       if (active) {
         const patch: Partial<ConversationTab> = { draft: "", unread: false };
@@ -1401,6 +1388,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         flush();
       } else {
         removeUnsent(id);
+        confirmed.delete(id);
         set((s) => ({ items: s.items.filter((it) => it.id !== id) }));
       }
     },
