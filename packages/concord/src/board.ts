@@ -13,13 +13,22 @@ import {
 import { nip19 } from "nostr-tools";
 
 import { bytesToHex, groupFromSecret, sha256, utf8ToBytes } from "./derive.js";
-import { readBoard, withLeavers, type OrgBoard } from "./leavers.js";
+import {
+  COPY,
+  copiesFilter,
+  copiesOf,
+  readBoard,
+  withLeavers,
+  withoutLate,
+  type OrgBoard,
+} from "./leavers.js";
 import type { Org } from "./org.js";
 import { CAN, type Channel } from "./roster.js";
 
-export { readBoard, withLeavers };
+export { COPY, copiesFilter, readBoard, withLeavers, withoutLate };
 
 const CARDS = "karm/cards";
+const opened = new WeakMap<Org, OrgBoard["opened"]>();
 
 /** People's bots on a board. The library only knows them as computers. */
 export interface BoardBot {
@@ -36,6 +45,8 @@ export function boardOf(org: Org, project: Channel): OrgBoard {
   const keys = org
     .secretsFor(project.id, CARDS)
     .map((s) => nip19.nsecEncode(groupFromSecret(s).sk));
+  const copies: OrgBoard["opened"] = opened.get(org) ?? new Map();
+  opened.set(org, copies);
   const owner = org.membership().owner;
   const members = org.members();
   const people = members.filter((m) => !m.computerOf).map((m) => m.pubkey);
@@ -56,6 +67,12 @@ export function boardOf(org: Org, project: Channel): OrgBoard {
     participants: people.filter((p) => p !== owner && !admins.includes(p)),
     legacyViewers: [],
     former: org.former(project.id),
+    leftOut: org.leftOut(project.id),
+    epochs: org
+      .projectKeys(project.id)
+      .map((k) => k.epoch)
+      .reverse(),
+    opened: copies,
     baked: 0,
     noZap: true,
     createdAt: 0,
@@ -174,6 +191,19 @@ function underTheirName(c: KanbanComment, me: string): KanbanComment {
     ["written", String(c.createdAt)],
   ];
   return { ...c, authorPubkey: me, rawTags: [...rest, ...theirs] };
+}
+
+/**
+ * Have this organization keep the work of people before it's without them: once
+ * they're out, saving a card again would otherwise take it off the board. Before
+ * the keys are renewed, not after: if it stops halfway, nothing is lost and it
+ * can be done again.
+ */
+export function keepWork(org: Org, sdk: KanbanSDK): void {
+  org.beforeLeavingOut = async (people) => {
+    for (const project of org.projects())
+      await sendAll(await copiesOf(sdk, boardOf(org, project), people));
+  };
 }
 
 /**

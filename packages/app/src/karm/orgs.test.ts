@@ -369,6 +369,29 @@ describe("organizations in the app", () => {
     expect(comments.map((c) => c.content).sort()).toEqual(["One", "Two"]);
   }, 40_000);
 
+  it("goes on soon when it was the connection that failed, not the signer", async () => {
+    const computer = person();
+    await addProjectTo(state().orgs[0], "Website", "Live");
+    await join(ben);
+    await state().orgs[0].inviteComputer(computer.pubkey, "laptop");
+    await as(computer);
+    await joinOrg(state().invitations[0]);
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const wait = () => new Promise((r) => setTimeout(r, 2500));
+    await as(asha);
+    world.sends = 0;
+    await wait();
+    const [org] = state().orgs;
+    expect(org.members().some((m) => m.computerOf)).toBe(true);
+    world.sends = Infinity;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + 310_000);
+    await loadOrgs(asha.pubkey);
+    await vi.waitFor(() => expect(org.members().some((m) => m.computerOf)).toBe(false), 10_000);
+    clock.mockRestore();
+    random.mockRestore();
+  }, 30_000);
+
   it("never leaves an organization nobody can manage when making it stops halfway", async () => {
     let made = false;
     for (let sends = 0; !made; sends++) {

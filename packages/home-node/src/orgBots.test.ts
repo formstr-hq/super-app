@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Org, type Relays } from "@formstr/concord";
-import { boardOf, botsOn, readBoard } from "@formstr/concord/board";
+import { boardOf, botsOn, keepWork, readBoard } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { SimplePool, type Filter } from "nostr-tools";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -729,4 +729,32 @@ it("is still known as a bot after an admin with an older Karm renews the keys, a
   expect(key.org.left()).toEqual([]);
   expect(key.org.members().some((m) => m.pubkey === bot)).toBe(false);
   await until(() => !pc.team.status(pc.id)!.bot);
+}, 30_000);
+
+it("doesn't bring along what somebody saved while they were out, when it changes their card", async () => {
+  const { asha, pc, add } = await acme();
+  keepWork(asha.org, asha.sdk);
+  const cara = await person("Cara");
+  await asha.org.invite(cara.pubkey);
+  await join_(cara);
+  await add("By Cara", cara);
+  const old = await board(cara);
+  const [mine] = await cara.sdk.fetchCards(old);
+  await asha.org.remove([cara.pubkey]);
+  await settle();
+  await cara.sdk.updateCard(old, mine, { title: "Too late" });
+  await asha.org.letBackIn([cara.pubkey]);
+  await asha.org.invite(cara.pubkey);
+  await join_(cara);
+  await pc.ask("refresh");
+  await until(() => pc.card("By Cara"));
+  pc.boards.update(pc.id, mine.id, { description: "From the bot" }, { agent: "Claude" });
+  await pc.ask("refresh");
+  await until(async () => {
+    const [card] = (await readBoard(asha.sdk, await board(asha))).cards;
+    return card.description === "From the bot";
+  });
+  const [card] = (await readBoard(asha.sdk, await board(asha))).cards;
+  expect([card.title, card.authorPubkey]).toEqual(["By Cara", cara.pubkey]);
+  expect(pc.card("By Cara")).toBeTruthy();
 }, 30_000);

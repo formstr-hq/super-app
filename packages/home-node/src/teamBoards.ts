@@ -25,7 +25,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 
 import { RemovedError } from "@formstr/concord";
-import { readBoard, withLeavers } from "@formstr/concord/board";
+import { readBoard, withLeavers, withoutLate } from "@formstr/concord/board";
 import { isFinal, mainRelays, SharedRelays, type RelayCopy } from "@formstr/core";
 import {
   boardPointer,
@@ -705,6 +705,8 @@ export class TeamBoards {
       return { all: on, cards: c, comments: said };
     };
     const { all, cards, comments } = await read();
+    // Nor may what somebody saved while they were out of the organization come along with a change.
+    const writer = inOrg ? await withoutLate(sdk, board) : sdk;
     const there = new Map(readRemote(all, cards, comments).map((r) => [r.id, r]));
     const raw = new Map(cards.map((c) => [c.id, c]));
 
@@ -746,7 +748,7 @@ export class TeamBoards {
           writes.push({
             card: id,
             title,
-            write: () => sdk.updateCard(board, raw.get(id)!, draftOf(fields, changed, card, me)),
+            write: () => writer.updateCard(board, raw.get(id)!, draftOf(fields, changed, card, me)),
           });
       } else continue; // removed there, or this relay doesn't have it just now
 

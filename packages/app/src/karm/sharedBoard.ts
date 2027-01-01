@@ -7,7 +7,7 @@
  * Nothing on the board is trusted to say who wrote it: accounts come from the
  * signature, never from the text.
  */
-import { botsOn, readBoard } from "@formstr/concord/board";
+import { botsOn, readBoard, withoutLate } from "@formstr/concord/board";
 import {
   computeRank,
   personOf,
@@ -223,7 +223,8 @@ export function sharedWrites(
   };
   const change = async (id: string, draft: Parameters<typeof teamSdk.updateCard>[2]) => {
     const now = await current();
-    const card = await teamSdk.updateCard(now.board, find(now, id), {
+    const sdk = await withoutLate(teamSdk, now.board);
+    const card = await sdk.updateCard(now.board, find(now, id), {
       ...draft,
       extraTags: [...(draft.extraTags ?? []), signed],
     });
@@ -309,14 +310,16 @@ export function sharedWrites(
     },
     async deleteCard(_, id) {
       const now = await current();
-      changed({ card: await teamSdk.binCard(now.board, find(now, id)) });
+      const sdk = await withoutLate(teamSdk, now.board);
+      changed({ card: await sdk.binCard(now.board, find(now, id)) });
     },
     async move(id, column, index) {
       const now = await current();
       find(now, id);
       const live = now.raw.filter((c) => !c.binned);
       const last = live.filter((c) => c.status === column && c.id !== id).length;
-      const card = await teamSdk.moveCard(now.board, live, id, column, index ?? last);
+      const sdk = await withoutLate(teamSdk, now.board);
+      const card = await sdk.moveCard(now.board, live, id, column, index ?? last);
       changed({ card });
     },
   };

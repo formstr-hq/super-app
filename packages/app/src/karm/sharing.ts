@@ -3,7 +3,7 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { keepLeaversWork, withLeavers } from "@formstr/concord/board";
+import { copiesFilter, keepLeaversWork, withLeavers } from "@formstr/concord/board";
 import {
   mainRelays,
   SHARED_BOARD_RELAYS,
@@ -45,15 +45,23 @@ type ActiveSigner = Awaited<ReturnType<typeof signerManager.getSigner>>;
 /**
  * What the signer already answered: many ask the person each time, and the same
  * things are read over and over. Only in memory, and gone with the signer, so
- * also after locking, signing out or changing accounts.
+ * also after locking, signing out or changing accounts. Some never answer, when
+ * their window is closed: after a while that's taken for a no.
  */
+const ANSWER_MS = 300_000;
 const answers = new WeakMap<ActiveSigner, Map<string, Promise<string>>>();
 function once(s: ActiveSigner, what: string, ask: () => Promise<string>): Promise<string> {
   const known = answers.get(s) ?? new Map<string, Promise<string>>();
   answers.set(s, known);
   let answer = known.get(what);
   if (!answer) {
-    answer = ask();
+    let timer: ReturnType<typeof setTimeout>;
+    answer = Promise.race([
+      ask(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Your signer didn't answer.")), ANSWER_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
     known.set(what, answer);
     // Refused, or it couldn't be reached: that may be different the next time.
     answer.catch(() => known.delete(what));
@@ -359,6 +367,8 @@ export async function compareBoard(
     { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
     { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
     { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+    // The work of people who were taken off it. Only organizations have these.
+    copiesFilter(board),
   ]);
 }
 

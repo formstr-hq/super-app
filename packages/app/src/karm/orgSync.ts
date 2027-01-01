@@ -4,6 +4,7 @@
  * given the cards, and what its agents would like to change is asked about here,
  * signed as the person, and only then sent.
  */
+import { withoutLate } from "@formstr/concord/board";
 import { signerManager } from "@formstr/core";
 import { personOf, type KanbanBoard, type KanbanCard } from "@formstr/kanban-team";
 
@@ -155,11 +156,10 @@ async function sign(
     return void cards.set(cardId, made);
   }
   if (!card || card.binned) throw new Error("That card is no longer on the board.");
+  const sdk = await withoutLate(teamSdk, board);
   cards.set(
     cardId,
-    kind === "delete"
-      ? await teamSdk.binCard(board, card)
-      : await teamSdk.updateCard(board, card, draft),
+    kind === "delete" ? await sdk.binCard(board, card) : await sdk.updateCard(board, card, draft),
   );
 }
 

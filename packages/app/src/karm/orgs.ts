@@ -22,7 +22,14 @@ import {
   type Membership,
   type Relays,
 } from "@formstr/concord";
-import { boardOf, copyBoard, movedFrom, movedMark, type BoardBot } from "@formstr/concord/board";
+import {
+  boardOf,
+  copyBoard,
+  keepWork,
+  movedFrom,
+  movedMark,
+  type BoardBot,
+} from "@formstr/concord/board";
 import { SHARED_BOARD_RELAYS, signerManager } from "@formstr/core";
 import { LocalSigner, type KanbanBoard } from "@formstr/kanban-team";
 import { generateSecretKey, nip19 } from "nostr-tools";
@@ -51,7 +58,7 @@ import {
   NotOnProjectError,
   openShared,
   setAccount,
-  signer,
+  signer as accountSigner,
   teamRelays,
   teamSdk,
 } from "./sharing";
@@ -63,6 +70,28 @@ const SOON_MS = 500;
 const POLL_MS = 60_000;
 /** Before asking the signer again, by ourselves, for what it refused or couldn't do. */
 const ASK_AGAIN_MS = 3_600_000;
+/** Before going on after anything else went wrong, like the connection. */
+const TRY_AGAIN_MS = 300_000;
+
+/** What went wrong because the signer refused or couldn't, and not for another reason. */
+const bySigner = new WeakSet<object>();
+const noting =
+  <A extends unknown[], R>(ask: (...args: A) => Promise<R>) =>
+  async (...args: A): Promise<R> => {
+    try {
+      return await ask(...args);
+    } catch (e) {
+      const problem = e instanceof Error ? e : new Error(message(e));
+      bySigner.add(problem);
+      throw problem;
+    }
+  };
+const signer = {
+  getPublicKey: noting(accountSigner.getPublicKey),
+  signEvent: noting(accountSigner.signEvent),
+  nip44Encrypt: noting(accountSigner.nip44Encrypt),
+  nip44Decrypt: noting(accountSigner.nip44Decrypt),
+};
 
 const relays: Relays = {
   query: (filter) => teamRelays.querySync(SHARED_BOARD_RELAYS, filter),
@@ -177,6 +206,7 @@ async function open(account: string, keys: Membership): Promise<Org> {
     keeper(account, () => id),
   );
   id = org.id;
+  keepWork(org, teamSdk);
   return org;
 }
 
@@ -237,11 +267,15 @@ export function change<T>(org: Org, work: () => Promise<T>): Promise<T> {
 /** Organizations where something that takes signatures stopped, and when to go on by ourselves. */
 const askAgainAt = new Map<string, number>();
 const mayAsk = (org: Org) => Date.now() >= (askAgainAt.get(org.id) ?? 0);
-const askLater = (org: Org) => void askAgainAt.set(org.id, Date.now() + ASK_AGAIN_MS);
+const askLater = (org: Org, e: unknown) =>
+  void askAgainAt.set(
+    org.id,
+    Date.now() + (bySigner.has(e as object) ? ASK_AGAIN_MS : TRY_AGAIN_MS),
+  );
 
 export const syncOrg = (org: Org): Promise<void> =>
   change(org, () => org.sync(mayAsk(org))).catch((e: unknown) => {
-    if (org.interrupted && mayAsk(org)) askLater(org);
+    if (org.interrupted && mayAsk(org)) askLater(org, e);
     if (get().orgs.includes(org)) set((s) => ({ behind: { ...s.behind, [org.id]: message(e) } }));
     throw e;
   });
@@ -326,7 +360,7 @@ function tidy(org: Org): void {
         if (computers.length) await org.remove(computers);
         else await org.shutOutLeavers();
       })
-        .catch(() => askLater(org))
+        .catch((e: unknown) => askLater(org, e))
         .finally(() => tidying.delete(org.id)),
     2000 + Math.random() * 10_000,
   );
@@ -483,6 +517,7 @@ async function enter(account: string, invitation: Invitation): Promise<Org> {
     relays,
     keeper(account, () => id),
   );
+  keepWork(org, teamSdk);
   try {
     await list.save(org.membership(), true);
   } catch (e) {

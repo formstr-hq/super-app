@@ -4,7 +4,7 @@
  * what the relay gave it.
  */
 import { Org, RemovedError, type Relays } from "@formstr/concord";
-import { boardOf, readBoard } from "@formstr/concord/board";
+import { boardOf, keepWork, readBoard } from "@formstr/concord/board";
 import { KanbanSDK, LocalSigner } from "@formstr/kanban-sdk";
 import { generateSecretKey, type Event, type Filter, type VerifiedEvent } from "nostr-tools";
 import { AbstractSimplePool } from "nostr-tools/abstract-pool";
@@ -68,6 +68,7 @@ export async function acme() {
   await byKey.invite(asha.pubkey);
   const ashaOrg = await joinLatest(asha);
   await byKey.giveRoles(asha.pubkey, [admin]);
+  keepWork(ashaOrg, asha.sdk);
   await ashaOrg.sync();
   await ashaOrg.addProject("Website", { columns: [{ id: "todo", name: "To do", order: 0 }] });
   await ashaOrg.invite(ben.pubkey);

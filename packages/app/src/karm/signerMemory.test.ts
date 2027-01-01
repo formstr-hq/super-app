@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const current = vi.hoisted(() => ({ signer: null as unknown }));
 vi.mock("@formstr/core", async (original) => ({
@@ -18,6 +18,7 @@ const signerOf = (who: string, fails = () => false) => ({
   },
 });
 beforeEach(() => void (asked.length = 0));
+afterEach(() => void vi.useRealTimers());
 
 it("asks the signer the same thing once, also at the same time", async () => {
   current.signer = signerOf("asha");
@@ -42,5 +43,15 @@ it("can be asked again after a refusal", async () => {
   current.signer = signerOf("asha", () => refuse);
   await expect(signer.nip44Decrypt("p", "a")).rejects.toThrow("Refused");
   refuse = false;
+  expect(await signer.nip44Decrypt("p", "a")).toBe("asha read a");
+});
+
+it("takes no answer for a no after a while, and asks again", async () => {
+  vi.useFakeTimers();
+  current.signer = { ...signerOf("asha"), nip44Decrypt: () => new Promise(() => {}) };
+  const stuck = expect(signer.nip44Decrypt("p", "a")).rejects.toThrow("didn't answer");
+  await vi.advanceTimersByTimeAsync(300_000);
+  await stuck;
+  Object.assign(current.signer as object, signerOf("asha"));
   expect(await signer.nip44Decrypt("p", "a")).toBe("asha read a");
 });
