@@ -351,7 +351,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const reachable = () => getTransportRuntime().reachable(relays());
   const connectionWanted = () => onScreen() || backgroundWatchingActive();
 
-  /** No connection: say why, and try again soon if anyone is looking. */
+  /** Retry transport failures automatically. A rejected startup needs user action. */
   const lost = (why?: string) => {
     client = null;
     tunnel = null;
@@ -369,6 +369,11 @@ export const useAgentStore = create<AgentState>((set, get) => {
       ),
     }));
     clearTimeout(retryTimer);
+    if (why) {
+      stopWatchingRelays?.();
+      readyAt = retries = 0;
+      return;
+    }
     let delay = RETRY_MS[Math.min(retries, RETRY_MS.length - 1)];
     if (readyAt && Date.now() - readyAt >= STEADY_MS) delay = retries = 0;
     else retries++;
@@ -995,7 +1000,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
           if (mine !== generation) return;
           tunnel = null; // not `lost` twice
           void duplex?.close().catch(() => {});
-          const msg = (e as Error)?.message ?? "";
+          const msg = e instanceof JsonRpcError ? e.details?.trim() || e.message : "";
           // An answer from the computer: the connection itself is fine.
           if (!(e instanceof JsonRpcError)) lost();
           else
@@ -1408,7 +1413,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
  * changed. Call once when the app starts. Returns a function that stops it.
  */
 export function watchConnection(): () => void {
-  const inUse = () => !["unpaired", "idle"].includes(useAgentStore.getState().status);
+  const inUse = () => {
+    const { status, trouble } = useAgentStore.getState();
+    return status === "offline" ? !!trouble : status !== "unpaired" && status !== "idle";
+  };
   return watchComebacks({
     opened: () => {
       if (!inUse()) return;

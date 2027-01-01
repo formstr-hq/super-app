@@ -29,6 +29,7 @@ export class JsonRpcError extends Error {
   constructor(
     public code: number,
     message: string,
+    public details?: string,
   ) {
     super(message);
   }
@@ -133,8 +134,15 @@ export class JsonRpcPeer {
       if (!p) return;
       this.pending.delete(msg.id as number);
       if ("error" in msg) {
-        const err = msg.error as { code?: number; message?: string };
-        p.reject(new JsonRpcError(err.code ?? -1, err.message ?? "rpc error"));
+        const err = msg.error as { code?: number; message?: string; data?: { details?: unknown } };
+        const details = err.data?.details;
+        p.reject(
+          new JsonRpcError(
+            err.code ?? -1,
+            err.message ?? "rpc error",
+            typeof details === "string" ? details : undefined,
+          ),
+        );
       } else {
         p.resolve(msg.result);
       }

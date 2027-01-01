@@ -93,7 +93,7 @@ function StatusChip({ onClick }: { onClick: () => void }) {
     : status === "connecting"
       ? `Connecting to ${name}…`
       : status === "offline"
-        ? "The agent couldn't start · retrying"
+        ? "The agent couldn't start"
         : status === "idle"
           ? "Not connected yet"
           : `${busy ? "Working on" : "On"} ${name}${route ? ` · ${route}` : ""}`;

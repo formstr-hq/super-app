@@ -6,6 +6,24 @@ import { until } from "../../transport/test/localRelay";
 import { connected, look, ready, relay, said, state } from "./computer";
 
 describe("reconnecting", () => {
+  it("shows a rejected startup once and waits for an explicit retry", async () => {
+    const { computer } = await connected();
+    state().disconnect();
+    computer.startupError = "Invalid permissions.defaultMode: unknown.";
+    await state().connect();
+    expect(state().problem).toContain(computer.startupError);
+    expect(state().trouble).toBeNull();
+    look(false);
+    look(true);
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(computer.starts).toBe(2);
+    expect(state().status).toBe("offline");
+    computer.startupError = undefined;
+    state().retryNow();
+    await ready();
+    expect(state().problem).toBeNull();
+  });
+
   it("a short gap keeps the session: nothing is reloaded, nothing lost", async () => {
     const { computer } = await connected();
     computer.busy = true;
