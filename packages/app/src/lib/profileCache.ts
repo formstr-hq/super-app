@@ -60,6 +60,13 @@ export function useProfile(pubkey: string | null): NostrProfile | null {
   return pubkey ? (resolved.get(pubkey) ?? null) : null;
 }
 
+/** Their name, looked up if it isn't known yet, but not waited for long. */
+export async function profileNameSoon(pubkey: string): Promise<string> {
+  if (!resolved.has(pubkey))
+    await Promise.race([load(pubkey), new Promise((done) => setTimeout(done, 2_000))]);
+  return profileName(pubkey);
+}
+
 /** Use a profile this device just made, which the relays may not have yet. */
 export function rememberProfile(profile: NostrProfile): void {
   resolved.set(profile.pubkey, profile);

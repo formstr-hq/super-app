@@ -4,6 +4,7 @@ import { createBrowserRouter, Navigate, type RouteObject } from "react-router-do
 
 import { homeRoute } from "./karm/homeRoute";
 import { AppShell } from "./layout";
+import { WithNews } from "./layout/WithNews";
 
 const AgentPage = lazy(() => import("./karm/AgentPage").then((m) => ({ default: m.AgentPage })));
 const ConnectionsPage = lazy(() =>
@@ -15,6 +16,10 @@ const DevicesPage = lazy(() =>
 const OverviewPage = lazy(() =>
   import("./karm/OverviewPage").then((m) => ({ default: m.OverviewPage })),
 );
+const OrgChatPage = lazy(() =>
+  import("./karm/chat/OrgChat").then((m) => ({ default: m.OrgChatPage })),
+);
+const MeetPage = lazy(() => import("./karm/meet/MeetPage").then((m) => ({ default: m.MeetPage })));
 const PairPage = lazy(() => import("./karm/PairPage").then((m) => ({ default: m.PairPage })));
 const ProjectsPage = lazy(() =>
   import("./karm/ProjectsPage").then((m) => ({ default: m.ProjectsPage })),
@@ -71,8 +76,7 @@ function LazyRoute({ children }: { children: ReactNode }) {
   return <Suspense fallback={<RouteFallback />}>{children}</Suspense>;
 }
 
-/** Exported so tests can mount the same tree in a memory router. */
-export const routes: RouteObject[] = [
+const pages: RouteObject[] = [
   {
     path: "/pair",
     element: (
@@ -131,6 +135,22 @@ export const routes: RouteObject[] = [
         element: (
           <LazyRoute>
             <SharedProjectPage />
+          </LazyRoute>
+        ),
+      },
+      {
+        path: "projects/org/:org/chat/:id",
+        element: (
+          <LazyRoute>
+            <OrgChatPage />
+          </LazyRoute>
+        ),
+      },
+      {
+        path: "meet",
+        element: (
+          <LazyRoute>
+            <MeetPage />
           </LazyRoute>
         ),
       },
@@ -198,5 +218,8 @@ export const routes: RouteObject[] = [
     ],
   },
 ];
+
+/** Exported so tests can mount the same tree in a memory router. */
+export const routes: RouteObject[] = [{ element: <WithNews />, children: pages }];
 
 export const router = createBrowserRouter(routes);

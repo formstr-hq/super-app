@@ -6,6 +6,7 @@ const on = vi.hoisted(() => ({ toast: (_: object) => {} }));
 vi.mock("./notifications", () => ({
   subscribeNotificationToasts: (f: (n: object) => void) => ((on.toast = f), () => {}),
   subscribeOpenNotification: () => () => {},
+  subscribeOpenPage: () => () => {},
   watchNotificationTaps: async () => () => {},
 }));
 vi.mock("./agentStore", () => ({

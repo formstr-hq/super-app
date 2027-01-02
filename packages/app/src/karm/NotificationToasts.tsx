@@ -9,6 +9,7 @@ import { useOrgAsks } from "./askStore";
 import {
   subscribeNotificationToasts,
   subscribeOpenNotification,
+  subscribeOpenPage,
   watchNotificationTaps,
   type KarmNotification,
 } from "./notifications";
@@ -111,6 +112,7 @@ function NotificationListener() {
       );
     });
     const stopOpen = subscribeOpenNotification(open);
+    const stopPages = subscribeOpenPage((path) => navigate(path));
     let stopTaps = () => {};
     let active = true;
     void watchNotificationTaps(open).then((stop) => {
@@ -122,6 +124,7 @@ function NotificationListener() {
       stopToasts();
       stopAsks();
       stopOpen();
+      stopPages();
       stopTaps();
       for (const timer of pendingTimers.values()) clearTimeout(timer);
       pendingTimers.clear();

@@ -12,7 +12,7 @@ import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 
 /**
- * Keeps Karm's process and its connection to the computer alive while the app
+ * Keeps Karm's process and its connections (to the computer, and the chats' relays) alive while the app
  * is in the background, so agent notifications still arrive. It shows a quiet
  * ongoing notification while it runs, and stops when the task is swiped away.
  */
@@ -21,6 +21,8 @@ public class KarmBackgroundService extends Service {
     private static final String CHANNEL_ID = "karm_connection";
     private static final String CHANNEL_NAME = "Background connection";
     private static final int NOTIFICATION_ID = 4201;
+    /** Then Karm itself tells about chats too, at once. */
+    static volatile boolean running;
     private PowerManager.WakeLock wakeLock;
 
     @Override
@@ -33,11 +35,12 @@ public class KarmBackgroundService extends Service {
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Keeps the agent connection open so notifications arrive in the background");
+            channel.setDescription("Keeps Karm connected so notifications arrive in the background");
             channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
         }
         startForeground(NOTIFICATION_ID, buildNotification());
+        running = true;
         PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (power != null) {
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Karm:background");
@@ -55,8 +58,8 @@ public class KarmBackgroundService extends Service {
         PendingIntent pending = PendingIntent.getActivity(this, NOTIFICATION_ID, launch, flags);
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Karm is listening for agent updates")
-            .setContentText("Your computer can notify you while Karm is in the background")
+            .setContentTitle("Karm stays connected")
+            .setContentText("Agent updates, messages and calls arrive at once")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -78,6 +81,7 @@ public class KarmBackgroundService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         super.onDestroy();
     }

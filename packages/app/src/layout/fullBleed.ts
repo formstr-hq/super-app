@@ -6,6 +6,7 @@ const FULL_BLEED_PREFIXES = [
   "/overview",
   "/agent",
   "/projects",
+  "/meet",
   "/scheduled",
   "/files",
   "/connections",

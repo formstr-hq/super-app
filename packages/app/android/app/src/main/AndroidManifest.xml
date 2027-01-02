@@ -54,8 +54,11 @@
             android:stopWithTask="true">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the device connected to the user's computer so agent notifications arrive while Karm is in the background." />
+                android:value="Keeps the device connected to the user's computer and chats so notifications and calls arrive while Karm is in the background." />
         </service>
+
+        <!-- "Decline" in the notification of a call. -->
+        <receiver android:name=".KarmDeclineReceiver" android:exported="false" />
 
         <!-- "Hey partner" with the screen off, if the person turned that on. -->
         <service
@@ -73,13 +76,15 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Scanning the pairing code. -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Agent notifications (Android 13+ asks once). -->
+    <!-- Notifications of agents, chats and calls (Android 13+ asks once). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Keeps the connection alive for notifications while Karm is in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Calls with someone on the same Wi-Fi (Android 17+ asks once). -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Conversation mode. The sound is turned into text on the device. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

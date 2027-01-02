@@ -7,6 +7,8 @@ import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { useChatStore } from "./chat/chatStore";
+import { Unread } from "./chat/OrgChat";
 import { movedTo, useOrgsStore } from "./orgs";
 import { isDesktopApp } from "./platform";
 import { message, Problem, SearchField } from "./projectParts";
@@ -153,6 +155,7 @@ export function SharedProjectsList({
                   </Typography>
                 )}
               </Box>
+              <Unread room={coordinateOf(b)} />
               <ChevronRight size={16} />
             </ButtonBase>
           ))}
@@ -186,6 +189,7 @@ export function SharedProjectsList({
           onClick={() => {
             teamRelays.wake();
             void look();
+            if (!locked) void useChatStore.getState().look();
           }}
         >
           {locked ? "Unlock to see them" : "Look again"}

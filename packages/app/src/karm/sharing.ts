@@ -40,6 +40,7 @@ import {
   type Column,
 } from "./columns";
 import { saveProject, type Project } from "./projects";
+import { teamChanged } from "./teamChange";
 
 type ActiveSigner = Awaited<ReturnType<typeof signerManager.getSigner>>;
 /**
@@ -323,6 +324,7 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
     board = await teamSdk.changeTeam(board, { columns: inOrder(columns) });
   board = await connectComputer(project.id, board);
   unfinished.done(project.id);
+  teamChanged(board);
   return board;
 }
 
@@ -424,6 +426,10 @@ function renew(board: KanbanBoard, me: string): Promise<KanbanBoard> {
   if (!going) {
     going = keepLeaversWork(teamSdk, me, board)
       .then(() => teamSdk.renewTeamKey(board))
+      .then((renewed) => {
+        teamChanged(renewed);
+        return renewed;
+      })
       .finally(() => renewals.delete(at));
     renewals.set(at, going);
   }
@@ -513,6 +519,7 @@ export async function changePeople(
 ): Promise<KanbanBoard> {
   await meIn(project);
   const next = await changeTeam(board, change);
+  teamChanged(next);
   // It hears by itself too; this is only sooner.
   void karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
   return next;
@@ -570,10 +577,14 @@ export async function changeProjectColumns(
 export async function leaveSharedBoard(board: KanbanBoard): Promise<void> {
   await teamSdk.changeTeam(board, { remove: [await signer.getPublicKey()] });
   await teamSdk.leaveBoard(board);
+  teamChanged(board, true);
 }
 
 /** Its owner's alone. What was on it stays encrypted on the relays, but nobody's app opens it. */
-export const deleteSharedBoard = (board: KanbanBoard): Promise<void> => teamSdk.deleteBoard(board);
+export async function deleteSharedBoard(board: KanbanBoard): Promise<void> {
+  await teamSdk.deleteBoard(board);
+  teamChanged(board, true);
+}
 
 /** Leave a shared project. The cards stay here, as they are now. */
 export async function leaveProject(project: Project, board: KanbanBoard): Promise<void> {
@@ -666,6 +677,7 @@ async function join({ name, invitation }: ProjectInvitation, folder?: string): P
   await connectComputer(id, board);
   await teamSdk.acceptInvitation(invitation);
   unfinished.done(invitation.coordinate);
+  teamChanged(board);
   return id;
 }
 

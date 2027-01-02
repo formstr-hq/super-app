@@ -26,6 +26,8 @@ import {
   useCardActivity,
   type ProjectCard,
 } from "./boards";
+import { useChatStore } from "./chat/chatStore";
+import { ProjectChat } from "./chat/ProjectChat";
 import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { DeleteProject } from "./DeleteProject";
@@ -147,7 +149,7 @@ function Kept({
   );
 }
 
-type View = "overview" | "board" | "docs";
+type View = "overview" | "board" | "docs" | "chat";
 
 /** What needs you first, then the board and docs in brief. */
 function Glance({
@@ -364,6 +366,7 @@ export function ProjectPage() {
   const onComputer = useContext(CardWritesContext);
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
+  const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
     setParams({
@@ -409,7 +412,12 @@ export function ProjectPage() {
   // A computer with an older Karm has projects but no boards or docs.
   const older = !project.cards;
   const asked = params.get("tab");
-  const view: View = !older && (asked === "board" || asked === "docs") ? asked : "overview";
+  // Every shared project has one.
+  const room = project.shared && !project.shared.removed ? project.shared.coordinate : undefined;
+  const view: View =
+    !older && (asked === "board" || asked === "docs" || (asked === "chat" && room))
+      ? (asked as View)
+      : "overview";
   const cards = board.cards ?? [];
   const card = cards.find((c) => c.id === params.get("card"));
   const doc = params.get("doc");
@@ -470,13 +478,15 @@ export function ProjectPage() {
             label={project.cards?.review ? `Board · ${project.cards.review} to review` : "Board"}
           />
           <Tab value="docs" label="Docs" />
+          {room && <Tab value="chat" label={unread ? `Chat · ${unread} new` : "Chat"} />}
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
+      {view === "chat" && room && <ProjectChat room={room} account={project.account?.pubkey} />}
       {project.shared && !project.shared.org && !project.shared.removed && !moving && (
         <MovedNote key={project.id} coordinate={project.shared.coordinate} project={project} />
       )}
-      {project.shared && (
+      {project.shared && view !== "chat" && (
         <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
       )}
 
