@@ -88,6 +88,9 @@ function RelayRow({ r, isLast, now }: { r: RelayStats; isLast: boolean; now: num
 export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { relays, last } = useConnectionStats();
   const status = useAgentStore((s) => s.status);
+  const startupError = useAgentStore((s) =>
+    s.status === "offline" && !s.trouble ? s.problem : null,
+  );
   const switchNode = useAgentStore((s) => s.switchNode);
   const homeNodes = useSettingsStore((s) => s.homeNodes);
   const activeNpub = useSettingsStore((s) => s.activeHomeNodeNpub);
@@ -137,7 +140,7 @@ export function ConnectionDetails({ open, onClose }: { open: boolean; onClose: (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle sx={{ pb: 0.5 }}>Connection</DialogTitle>
       <DialogContent>
-        <Typography sx={{ fontSize: 14.5, mb: 0.5 }}>{summary}</Typography>
+        <Typography sx={{ fontSize: 14.5, mb: 0.5 }}>{startupError ?? summary}</Typography>
         {last && (
           <Typography sx={{ fontSize: 12.5, color: "text.secondary", mb: 1.5 }}>
             Last message {since(last.at, now)}.

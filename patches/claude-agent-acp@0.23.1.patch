@@ -1,0 +1,12 @@
+diff --git a/dist/acp-agent.js b/dist/acp-agent.js
+--- a/dist/acp-agent.js
++++ b/dist/acp-agent.js
+@@ -40,6 +40,8 @@
+ const LOCAL_ONLY_COMMANDS = new Set(["/context", "/heapdump", "/extra-usage"]);
+ const PERMISSION_MODE_ALIASES = {
+     default: "default",
++    // Karm: this adapter has no auto mode. Keep normal permission prompts.
++    auto: "default",
+     acceptedits: "acceptEdits",
+     dontask: "dontAsk",
+     plan: "plan",

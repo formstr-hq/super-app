@@ -30,6 +30,8 @@ let hidden = false;
 
 /** The computer: a home node that can crash and start again, and its agent. */
 export class Computer {
+  startupError?: string;
+  starts = 0;
   private readonly secret = generateSecretKey();
   readonly npub = nip19.npubEncode(getPublicKey(this.secret));
   private readonly file = join(
@@ -182,6 +184,16 @@ export class Computer {
           const [karm] = m.params?.mcpServers ?? [];
           if (karm) this.token = karm.headers[0].value.replace("Bearer ", "");
           if (m.method === "session/new") {
+            this.starts++;
+            if (this.startupError)
+              return toHub({
+                id: m.id,
+                error: {
+                  code: -32603,
+                  message: "Internal error",
+                  data: { details: this.startupError },
+                },
+              });
             const sessionId = `s${this.transcripts.size + 1}`;
             this.transcripts.set(sessionId, []);
             return answer({ sessionId });

@@ -5,6 +5,9 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  '@zed-industries/claude-agent-acp@0.23.1':
+    hash: 89dc97b6f4292928937fc2600c1fefef49161dbf63476ab521805c4c885d82a3
+    path: patches/claude-agent-acp@0.23.1.patch
   nostr-signer-capacitor-plugin@0.0.5:
     hash: 6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d
     path: patches/nostr-signer-capacitor-plugin@0.0.5.patch
@@ -301,7 +304,7 @@ importers:
         version: 1.32.3(zod@3.25.76)
       '@zed-industries/claude-agent-acp':
         specifier: ^0.23.1
-        version: 0.23.1
+        version: 0.23.1(patch_hash=89dc97b6f4292928937fc2600c1fefef49161dbf63476ab521805c4c885d82a3)
       croner:
         specifier: ^11.2.1
         version: 11.2.1
@@ -6294,7 +6297,7 @@ snapshots:
 
   '@xmldom/xmldom@0.9.12': {}
 
-  '@zed-industries/claude-agent-acp@0.23.1':
+  '@zed-industries/claude-agent-acp@0.23.1(patch_hash=89dc97b6f4292928937fc2600c1fefef49161dbf63476ab521805c4c885d82a3)':
     dependencies:
       '@agentclientprotocol/sdk': 0.17.0(zod@3.25.76)
       '@anthropic-ai/claude-agent-sdk': 0.2.83(zod@3.25.76)
