@@ -7,6 +7,11 @@
 .MuiDialog-root {
   top: var(--signer-approval-space, 0px) !important;
 }
+.MuiDrawer-root .MuiDrawer-paper {
+  top: var(--signer-approval-space, 0px) !important;
+  height: calc(100% - var(--signer-approval-space, 0px)) !important;
+  max-height: calc(100% - var(--signer-approval-space, 0px)) !important;
+}
 
 /* ── Scrollbar ─────────────────────────────────────────────── */
 ::-webkit-scrollbar {

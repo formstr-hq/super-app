@@ -25,12 +25,12 @@ function isTabbable(el: HTMLElement): boolean {
   );
 }
 
-/** The topmost open MUI dialog, if one is open. */
+/** The topmost open MUI dialog or drawer, if one is open. */
 function topDialog(): HTMLElement | null {
-  const dialogs = [...document.querySelectorAll<HTMLElement>(".MuiDialog-root")].filter(
-    (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden",
-  );
-  return dialogs.at(-1) ?? null;
+  const modals = [
+    ...document.querySelectorAll<HTMLElement>(".MuiDialog-root, .MuiDrawer-root"),
+  ].filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden");
+  return modals.at(-1) ?? null;
 }
 
 /**
@@ -100,7 +100,8 @@ export function SignerApprovalNotice() {
       if (event.key !== "Tab" || event.defaultPrevented) return;
       const dialog = topDialog();
       if (!dialog) return;
-      const paper = dialog.querySelector<HTMLElement>('[role="dialog"]') ?? dialog;
+      const paper =
+        dialog.querySelector<HTMLElement>('[role="dialog"], .MuiDrawer-paper') ?? dialog;
       const focusable = [...paper.querySelectorAll<HTMLElement>(TABBABLE)].filter(isTabbable);
       if (!focusable.length) return;
       const active = document.activeElement as HTMLElement | null;

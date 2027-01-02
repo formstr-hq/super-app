@@ -164,6 +164,35 @@ describe("SignerApprovalNotice", () => {
     dialog.remove();
   });
 
+  it("lets the keyboard reach Hide inside a drawer", () => {
+    vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue({
+      length: 1,
+      item: () => null,
+      [Symbol.iterator]: function* () {},
+    } as unknown as DOMRectList);
+    const drawer = document.createElement("div");
+    drawer.className = "MuiDrawer-root";
+    const paper = document.createElement("div");
+    paper.className = "MuiDrawer-paper";
+    const first = document.createElement("button");
+    first.textContent = "First";
+    const second = document.createElement("button");
+    second.textContent = "Second";
+    paper.append(first, second);
+    drawer.append(paper);
+    document.body.append(drawer);
+    useSignerApproval.setState({ pending: 1, kind: "extension", slow: true });
+    render(<SignerApprovalNotice />);
+    const hide = screen.getByRole("button", { name: "Hide" });
+
+    second.focus();
+    fireEvent.keyDown(second, { key: "Tab" });
+    expect(document.activeElement).toBe(hide);
+    fireEvent.keyDown(hide, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+    drawer.remove();
+  });
+
   it("names the signer app for NIP-55", () => {
     useSignerApproval.setState({ pending: 1, kind: "signer-app", slow: false });
     render(<SignerApprovalNotice />);

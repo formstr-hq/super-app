@@ -9,6 +9,8 @@ import { AlwaysListening } from "../karm/voice/AlwaysListening";
 import { useAuthStore, useSettingsStore } from "../stores";
 import { MONO_FONT } from "../theme";
 
+import { isFullBleedRoute } from "./fullBleed";
+
 const NAV_ITEMS = [
   { label: "Overview", path: "/overview" },
   { label: "Conversations", path: "/agent" },
@@ -46,13 +48,16 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
   const routeLabel =
     Object.entries(ROUTE_LABELS).find(([path]) => location.pathname.startsWith(path))?.[1] ??
     "Formstr";
+  // Full-bleed pages scroll inside their own fixed-height shell below the bar;
+  // adding the sticky offset there pushes the header down twice.
+  const fullBleed = isFullBleedRoute(location.pathname);
 
   return (
     <AppBar
       position="sticky"
       elevation={0}
       sx={{
-        top: "var(--signer-approval-space, 0px)",
+        ...(fullBleed ? {} : { top: "var(--signer-approval-space, 0px)" }),
         bgcolor: "background.default",
         borderBottom: "1px solid var(--fs-accent-line)",
         color: "text.primary",
