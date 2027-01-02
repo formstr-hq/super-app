@@ -787,8 +787,13 @@ export class AgentHub {
       );
     if (method.startsWith("_karm/files/"))
       return void (
-        this.opts.files?.request(method, msg.params ?? {}) ??
-        Promise.reject(new Error("Files can't be browsed on this computer."))
+        this.opts.files?.request(method, {
+          ...msg.params,
+          // Where the conversation runs: agents name files from there.
+          ...(method === "_karm/files/find"
+            ? { folder: this.sessions.get(msg.params?.sessionId)?.cwd ?? this.opts.workFolder() }
+            : {}),
+        }) ?? Promise.reject(new Error("Files can't be browsed on this computer."))
       ).then(
         (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
         (e: Error) =>

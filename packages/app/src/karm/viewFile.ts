@@ -11,12 +11,13 @@
  */
 import { create } from "zustand";
 
-import { ask, direct } from "./homeFiles";
+import { ask, direct, type HomeEntry } from "./homeFiles";
 import { canStream, openStream, type MediaPlayback, type MediaSource } from "./mediaStream";
 
 export type MediaKind = "image" | "video" | "audio";
 
-const TYPES: Record<string, string> = {
+/** Home nodes look up the same ones in messages: SHOWABLE in home-node/src/homeFiles.ts. */
+export const TYPES: Record<string, string> = {
   ...{ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif" },
   ...{ webp: "image/webp", avif: "image/avif", bmp: "image/bmp", svg: "image/svg+xml" },
   ...{ mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm" },
@@ -319,4 +320,70 @@ export async function viewHomeFile(
     file.close();
     throw e;
   }
+}
+
+/** Shown in a conversation by themselves. Anything bigger waits for a tap. */
+export const SMALL = 2 * 1000 * 1000;
+const KEEP_SMALL = 40;
+const SMALL_AT_ONCE = 2;
+const small = new Map<string, Promise<Blob>>();
+let loading = 0;
+const queue: Array<() => void> = [];
+
+/** A small file, whole. By way of a server only if you said not to ask for this computer. */
+export function smallFile(npub: string, file: HomeEntry, type: string): Promise<Blob> {
+  const key = `${npub} ${file.path} ${file.changedAt} ${file.size}`;
+  const known = small.get(key);
+  if (known) return known;
+  const load = async () => {
+    if (loading >= SMALL_AT_ONCE) await new Promise<void>((go) => queue.push(go));
+    loading++;
+    try {
+      const open = await openHomeFile(npub, file.path, type, useViewServers.getState()[npub]);
+      try {
+        const { size } = open.source;
+        // It may have grown since it was looked up.
+        if (!size || size > SMALL) throw new Error("Not a small file.");
+        const bytes = (await open.source.read(0, size - 1)) as Uint8Array<ArrayBuffer>;
+        return new Blob([bytes], { type });
+      } finally {
+        open.close();
+      }
+    } finally {
+      loading--;
+      queue.shift()?.();
+    }
+  };
+  const blob = load();
+  small.set(key, blob);
+  blob.catch(() => small.delete(key));
+  for (const old of small.keys()) {
+    if (small.size <= KEEP_SMALL) break;
+    small.delete(old);
+  }
+  return blob;
+}
+
+const NAMED = new RegExp(`\\.(${Object.keys(TYPES).join("|")})(?![a-z0-9])`, "i");
+const found = new Map<string, Promise<HomeEntry[]>>();
+
+/** The lines of a message that may name a photo, video or sound. */
+export const linesWithMedia = (text: string): string =>
+  text
+    .split("\n")
+    .filter((line) => NAMED.test(line))
+    .join("\n");
+
+/** The files those lines name that are on the computer. */
+export function findNamed(npub: string, sessionId: string, lines: string): Promise<HomeEntry[]> {
+  const key = `${npub} ${sessionId} ${lines}`;
+  const known = found.get(key);
+  if (known) return known;
+  const files = ask<{ files: HomeEntry[] }>(npub, "find", { sessionId, text: lines }).then((a) =>
+    a.files.filter((f) => mediaOf(f.name)),
+  );
+  found.set(key, files);
+  files.catch(() => found.delete(key));
+  if (found.size > 200) found.delete(found.keys().next().value!);
+  return files;
 }

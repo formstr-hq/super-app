@@ -929,6 +929,10 @@ app, so nobody downloads anything**, even if that means only English.
   an hour. Karm asks each time, unless "Don't ask again" is ticked for that computer (undone on the Files page).
   The desktop player then gets 1 MB at a time instead of 4 (`atOnce`), so it starts sooner. A file that changed stops, as it
   does directly.
+- **In conversations** (`MessageMedia.tsx`, branch `feat/karm-media-in-chat`, 2 Jan): photos, videos and sounds an agent's message
+  names are looked up on the computer (`_karm/files/find`, from the conversation's folder) when the message is on the screen.
+  Those up to 2 MB are shown right there; bigger ones open with a tap. By way of a server only by itself after "Don't ask
+  again". A project's `.karm` counts as shown for this, since agents keep screenshots there; `/tmp` doesn't.
 - **Servers** (tried 2 Jan): nostr.download works, also with one signature for several pieces. blossom.primal.net refused
   encrypted files (415) and blossom.oxtr.dev keys it doesn't know (401), so downloads from afar fail there too.
 - **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
