@@ -13,7 +13,14 @@ import { DeleteProject, useWaysToDelete } from "./DeleteProject";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote } from "./MoveProject";
-import { attachOrgProject, orgBoards, useBots, useOrgs, useOrgsStore } from "./orgs";
+import {
+  attachOrgProject,
+  orgBoards,
+  useBots,
+  useComputerInOrg,
+  useOrgs,
+  useOrgsStore,
+} from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { message, Problem } from "./projectParts";
@@ -53,6 +60,7 @@ function BoardPage({
 }) {
   const navigate = useNavigate();
   const bots = useBots(org);
+  const computerInOrg = useComputerInOrg(org);
   const [params, setParams] = useSearchParams();
   const shared = useSharedProject(id, boards);
   const {
@@ -227,7 +235,7 @@ function BoardPage({
                 {settingUp ? "Setting it up on your computer…" : "Work on this with an agent"}
               </Button>
             )}
-            {onComputer && org && !bots.some((b) => b.person === pubkey) && (
+            {onComputer && org && computerInOrg === false && (
               <Typography sx={{ mb: 1, fontSize: 13, color: "text.secondary" }}>
                 This adds your computer to the organization as your bot. Everyone in it sees that
                 it’s yours; nobody else can. Only you can have it do things, unless you allow a
