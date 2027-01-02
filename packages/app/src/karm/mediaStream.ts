@@ -110,6 +110,8 @@ export interface MediaSource {
   type: string;
   /** The bytes from start up to and including end. */
   read(start: number, end: number): Promise<Uint8Array>;
+  /** Ask for no more than this at once. It then reads ahead by itself. */
+  atOnce?: number;
 }
 
 /** Stream a Drive recording with Range requests, decrypting only what is played. */
@@ -136,7 +138,7 @@ function readingAhead(source: MediaSource) {
   let lastServedEnd = -1;
   let released = false;
   const prefetchFrom = (start: number) => {
-    if (released || start >= source.size) {
+    if (released || source.atOnce || start >= source.size) {
       ahead = null;
       return;
     }
@@ -245,7 +247,10 @@ async function openDesktopStream(source: MediaSource, id: string): Promise<Media
       .catch(() => {});
   };
   const mime = source.type || "application/octet-stream";
-  const url = await invoke<string>("play_begin", { id, size: source.size, mime, ask });
+  const url = await invoke<string>("play_begin", {
+    ...{ id, size: source.size, mime, ask },
+    atOnce: source.atOnce ?? null,
+  });
   const follow = followPlayer(id, url);
   return {
     url,
@@ -321,6 +326,7 @@ export async function openStream(source: MediaSource, sessionId?: string): Promi
         id,
         size: source.size,
         mimeType: source.type || "application/octet-stream",
+        ...(source.atOnce ? { maxRange: source.atOnce } : {}),
       },
       [channel.port2],
     );

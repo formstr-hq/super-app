@@ -903,13 +903,20 @@ app, so nobody downloads anything**, even if that means only English.
 - **Looking without downloading** (`FileViewer.tsx`, `viewFile.ts`, branch `feat/karm-view-media`, 2 Jan): photos, videos and
   sounds open in Karm. The file is fetched in pieces of 1 MB (`/files/<id>/<n>`), only those that are played, in any order.
   Each piece sent has its own key, from a new salt, so it can be sent again safely. Ends on closing, or after an hour unused.
-  For now only directly, not by way of a server. Next: the same pieces through Blossom when away.
 - **Playing in the desktop app** (`src-tauri/src/playing.rs`): there are no service workers on `tauri://`, and WebKitGTK's player
   only reads from http. So the app gives the player an address on 127.0.0.1 with a random id, and asks the window for each
   part. Gone when closed. WebKitGTK would read the whole file at once, so an answer stops 16 MB or 20 s ahead of what's
   played, whichever is more. `followPlayer` says where it's playing, and the place in the file is guessed from that; when the
   player runs out at the limit (not for lack of network), the guess is corrected and it gets 20 s more at the rate measured.
   WebKitGTK may also wait for the whole file to begin or go on, so `followPlayer` wakes it. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
+- **Looking from afar** (branch `feat/karm-media-blossom`, 2 Jan): the same pieces by way of a Blossom server, any size of file.
+  The app asks for up to 4 at a time and stays up to 6 ahead while playing; the computer signs one upload authorization with
+  all their hashes, by a key made for that viewing. Each piece is deleted once it's fetched, all on closing, or within about
+  an hour. Karm asks each time, unless "Don't ask again" is ticked for that computer (undone on the Files page).
+  The desktop player then gets 1 MB at a time instead of 4 (`atOnce`), so it starts sooner. A file that changed stops, as it
+  does directly.
+- **Servers** (tried 2 Jan): nostr.download works, also with one signature for several pieces. blossom.primal.net refused
+  encrypted files (415) and blossom.oxtr.dev keys it doesn't know (401), so downloads from afar fail there too.
 - **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
   don't get it.
 - **What's shown:** the home folder, work folder and projects' folders, without hidden files, usual names of keys and

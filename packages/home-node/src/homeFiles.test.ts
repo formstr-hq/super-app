@@ -171,21 +171,19 @@ it("answers nothing without the right address", async () => {
 });
 
 type View = Awaited<ReturnType<HomeFiles["view"]>>;
+function unseal(sealed: Buffer, key: string, n: number): Buffer {
+  const salt = sealed.subarray(0, 32);
+  const own = hkdfSync("sha256", Buffer.from(key, "hex"), salt, `karm-file-piece:${n}`, 32);
+  const d = createDecipheriv("aes-256-gcm", Buffer.from(own), Buffer.alloc(12));
+  d.setAuthTag(sealed.subarray(-16));
+  return Buffer.concat([d.update(sealed.subarray(32, -16)), d.final()]);
+}
 const pieceUrl = (v: View, n: number | string) => `${v.addresses[0]}/files/${v.id}/${n}`;
 async function fetchPiece(v: View, n: number, as = n) {
   const res = await fetch(pieceUrl(v, n));
   if (!res.ok) throw new Error(String(res.status));
   const sealed = Buffer.from(await res.arrayBuffer());
-  const key = hkdfSync(
-    "sha256",
-    Buffer.from(v.key, "hex"),
-    sealed.subarray(0, 32),
-    `karm-file-piece:${as}`,
-    32,
-  );
-  const d = createDecipheriv("aes-256-gcm", Buffer.from(key), Buffer.alloc(12));
-  d.setAuthTag(sealed.subarray(-16));
-  return { sealed, plain: Buffer.concat([d.update(sealed.subarray(32, -16)), d.final()]) };
+  return { sealed, plain: unseal(sealed, v.key, as) };
 }
 
 it("gives pieces of a file being looked at, in any order, again and again", async () => {
@@ -289,4 +287,81 @@ it("says why a server refused", async () => {
     /b\.example didn't take the file/,
   );
   await expect(files.copy("~/cv.pdf", "http://192.168.0.1")).rejects.toThrow(/storage server/);
+});
+
+it("puts pieces on a server with one signature, and deletes them once they're fetched", async () => {
+  const b = blossom();
+  const copiesFile = join(dir, "copies.json");
+  make({ transport: b.transport, copiesFile });
+  const bytes = randomBytes(5_500_000);
+  writeFileSync(join(home, "film.mp4"), bytes);
+  const view = await files.view("~/film.mp4");
+  const ask = (numbers: unknown, got: string[] = [], id = view.id) =>
+    files.pieces({ id, numbers, got, server: "https://b.example/" });
+  const first = (await ask([0, 1, 5])) as { hashes: string[] };
+  expect(b.blobs.size).toBe(3);
+  const signed = b.transport.upload.mock.calls.map(([u]) => u.authorization as string);
+  expect(new Set(signed).size).toBe(1);
+  const event = JSON.parse(Buffer.from(signed[0].slice(6), "base64").toString());
+  expect(event.tags.filter((t: string[]) => t[0] === "x").map((t: string[]) => t[1])).toEqual(
+    first.hashes,
+  );
+  const last = Buffer.from(b.blobs.get(first.hashes[2])!);
+  expect(unseal(last, view.key, 5).equals(bytes.subarray(5 * view.pieceSize))).toBe(true);
+  expect(readFileSync(copiesFile, "utf8")).not.toContain(view.key);
+
+  const second = (await ask([2], [...first.hashes.slice(0, 2), "f".repeat(64)])) as {
+    hashes: string[];
+  };
+  await vi.waitFor(() =>
+    expect([...b.blobs.keys()].sort()).toEqual([first.hashes[2], ...second.hashes].sort()),
+  );
+  for (const bad of [[], [6], [-1], [0.5], ["0"], [0, 1, 2, 3, 4], 0])
+    await expect(ask(bad), JSON.stringify(bad)).rejects.toThrow(/aren't in the file/);
+
+  // Another viewing can't delete this one's, and closing deletes them all.
+  const other = await files.view("~/film.mp4");
+  await ask([0], second.hashes, other.id);
+  await files.done(other.id);
+  expect(b.blobs.size).toBe(2);
+  await files.done(view.id);
+  expect(b.blobs.size).toBe(0);
+  expect(await ask([0])).toEqual({ gone: true });
+  expect(JSON.parse(readFileSync(copiesFile, "utf8"))).toEqual([]);
+});
+
+it("leaves nothing on the server when closed while sending", async () => {
+  const b = blossom();
+  make({ transport: b.transport });
+  const view = await files.view("~/cv.pdf");
+  const put = b.transport.upload.getMockImplementation()!;
+  b.transport.upload.mockImplementation(async (u) => {
+    await files.done(view.id);
+    await put(u);
+  });
+  const server = "https://b.example";
+  expect(await files.pieces({ id: view.id, numbers: [0], server })).toEqual({ gone: true });
+  await vi.waitFor(() => expect(b.blobs.size).toBe(0));
+});
+
+it("says which server refused pieces, and doesn't go on asking it to delete them", async () => {
+  const http = vi.fn(async () => new Response("", { status: 415 }));
+  const copiesFile = join(dir, "copies.json");
+  make({ transport: createFetchBlossomTransport(http as unknown as typeof fetch), copiesFile });
+  const view = await files.view("~/cv.pdf");
+  await expect(
+    files.pieces({ id: view.id, numbers: [0], server: "https://b.example" }),
+  ).rejects.toThrow(/b\.example didn't take the file .*another server/);
+  expect(http).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(readFileSync(copiesFile, "utf8"))).toEqual([]);
+});
+
+it("says so when a file that goes by way of a server changed, and sends nothing", async () => {
+  const b = blossom();
+  make({ transport: b.transport });
+  const view = await files.view("~/cv.pdf");
+  appendFileSync(join(home, "cv.pdf"), "more");
+  const server = "https://b.example";
+  expect(await files.pieces({ id: view.id, numbers: [0], server })).toEqual({ changed: true });
+  expect(b.transport.upload).not.toHaveBeenCalled();
 });

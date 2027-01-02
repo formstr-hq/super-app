@@ -2,19 +2,32 @@
 import {
   Box,
   Button,
+  Checkbox,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Typography,
 } from "@mui/material";
 import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useBlossomServers } from "./blossomServers";
 import type { HomeEntry } from "./homeFiles";
 import { message, Problem } from "./projectParts";
-import { mediaOf, NotNearby, viewHomeFile, type Showing } from "./viewFile";
+import { ServerChoice } from "./ServerChoice";
+import {
+  FileChanged,
+  mediaOf,
+  NotNearby,
+  rememberViewServer,
+  ServerTrouble,
+  useViewServers,
+  viewHomeFile,
+  type Showing,
+} from "./viewFile";
 
 export function FileViewer({
   npub,
@@ -31,6 +44,9 @@ export function FileViewer({
   const [url, setUrl] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  /** Agreed: show it by way of this server. */
+  const [server, setServer] = useState(useViewServers.getState()[npub]);
+  const [asking, setAsking] = useState(false);
   const showing = useRef<Showing | null>(null);
   /** Where it was when it stopped working. */
   const resume = useRef<{ at: number; playing: boolean } | null>(null);
@@ -45,7 +61,8 @@ export function FileViewer({
     let over = false;
     setUrl(null);
     setProblem(null);
-    viewHomeFile(npub, path, what).then(
+    setAsking(false);
+    viewHomeFile(npub, path, what, server).then(
       (opened) => {
         if (over) return opened.release();
         showing.current = opened;
@@ -53,11 +70,7 @@ export function FileViewer({
       },
       (e) => {
         if (over) return;
-        setProblem(
-          e instanceof NotNearby
-            ? "This device can’t reach the computer directly, so it can’t be shown here. On the same network it can, with the Karm app. You can also download it."
-            : message(e),
-        );
+        stopped(e);
       },
     );
     return () => {
@@ -65,17 +78,20 @@ export function FileViewer({
       showing.current?.release();
       showing.current = null;
     };
-  }, [npub, path, name, round]);
+  }, [npub, path, name, round, server]);
 
-  const giveUp = (why: string) => {
+  const stopped = (e: unknown) => {
     showing.current?.release();
     showing.current = null;
     setUrl(null);
-    setProblem(why);
+    setAsking(e instanceof NotNearby || e instanceof ServerTrouble);
+    if (!(e instanceof NotNearby)) setProblem(message(e));
   };
+
   const failed = (el?: HTMLMediaElement) => {
     const trouble = showing.current?.trouble();
-    if (trouble) return giveUp(message(trouble));
+    // Opened again by itself, it would go on with the new version.
+    if (trouble instanceof FileChanged) return stopped(trouble);
     // The browser can put the worker that streams to sleep during a long pause: open it again, once per spot.
     const at = el?.currentTime ?? 0;
     if (el && el.readyState > 0 && retried.current !== at) {
@@ -84,8 +100,11 @@ export function FileViewer({
       setRound((n) => n + 1);
       return;
     }
-    giveUp(
-      "This device can’t show this file. It may be damaged, or a format it doesn’t know. You can download it instead.",
+    if (trouble) return stopped(trouble);
+    stopped(
+      new Error(
+        "This device can’t show this file. It may be damaged, or a format it doesn’t know. You can download it instead.",
+      ),
     );
   };
   const goOn = (el: HTMLMediaElement) => {
@@ -96,7 +115,12 @@ export function FileViewer({
     if (was.playing) void el.play().catch(() => {});
   };
   const player = {
-    ...{ controls: true, autoPlay: round === 0, src: url ?? undefined, "aria-label": name },
+    ...{
+      controls: true,
+      autoPlay: retried.current === null,
+      src: url ?? undefined,
+      "aria-label": name,
+    },
     onLoadedMetadata: (e: React.SyntheticEvent<HTMLMediaElement>) => goOn(e.currentTarget),
     onError: (e: React.SyntheticEvent<HTMLMediaElement>) => failed(e.currentTarget),
   };
@@ -106,7 +130,7 @@ export function FileViewer({
     <Dialog open onClose={onClose} fullWidth maxWidth="md">
       <DialogTitle sx={{ fontSize: 16, overflowWrap: "anywhere" }}>{name}</DialogTitle>
       <DialogContent>
-        {!url && !problem && (
+        {!url && !problem && !asking && (
           <Box sx={{ display: "grid", placeItems: "center", gap: 1.5, py: 6 }}>
             <CircularProgress size={22} aria-label="Opening the file" />
             <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
@@ -120,6 +144,17 @@ export function FileViewer({
         {url && kind === "video" && <video {...player} playsInline style={fit} />}
         {url && kind === "audio" && <audio {...player} style={{ width: "100%" }} />}
         <Problem text={problem} />
+        {asking && (
+          <AskServer
+            entry={entry}
+            again={!!problem}
+            onAgree={(to, always) => {
+              rememberViewServer(npub, always ? to : null);
+              setServer(to);
+              setRound((n) => n + 1);
+            }}
+          />
+        )}
       </DialogContent>
       <DialogActions>
         {onDownload && (
@@ -130,5 +165,47 @@ export function FileViewer({
         <Button onClick={onClose}>Close</Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+function AskServer({
+  entry,
+  again,
+  onAgree,
+}: {
+  entry: HomeEntry;
+  /** The last server didn't work. */
+  again: boolean;
+  onAgree: (server: string, always: boolean) => void;
+}) {
+  const [server, setServer] = useState(useBlossomServers.getState().selectedServer);
+  const [always, setAlways] = useState(false);
+  return (
+    <Box sx={{ display: "grid", gap: 1.5, pt: 1 }}>
+      {!again && (
+        <Typography sx={{ fontSize: 14 }}>
+          This device can’t reach the computer directly. Karm can show <b>{entry.name}</b> by way of
+          a storage server: encrypted, and a little at a time.
+        </Typography>
+      )}
+      <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
+        The server sees how much is sent, when, and both internet addresses, but not the name or
+        what’s in it. The computer asks it to delete each piece when you have it, or within about an
+        hour.
+      </Typography>
+      <ServerChoice server={server} onChange={setServer} />
+      <FormControlLabel
+        control={<Checkbox size="small" checked={always} onChange={(_, on) => setAlways(on)} />}
+        label="Don’t ask again for photos, videos and sounds from this computer"
+        slotProps={{ typography: { fontSize: 14 } }}
+      />
+      <Button
+        variant="contained"
+        sx={{ justifySelf: "start" }}
+        onClick={() => onAgree(server, always)}
+      >
+        {again ? "Try this server" : "Show it"}
+      </Button>
+    </Box>
   );
 }

@@ -23,7 +23,7 @@
 // of large encrypted files without decrypting the whole file up front. The
 // page never hands over the decryption key — it answers "give me these
 // plaintext bytes" requests from the worker, over its own MessageChannel:
-//   page -> sw:   { type: "media-start", id, size, mimeType }  + port
+//   page -> sw:   { type: "media-start", id, size, mimeType, maxRange? }  + port
 //   sw   -> page: { type: "media-ready" }
 //   sw fetch:     GET /__stream_media__/<id>  (with or without a Range header)
 //   sw   -> page: { type: "range", reqId, start, end }
@@ -67,7 +67,7 @@ self.addEventListener("message", (event) => {
     const port = event.ports && event.ports[0];
     if (!port) return;
 
-    const { id, size, mimeType } = data;
+    const { id, size, mimeType, maxRange } = data;
     const pendingRequests = new Map();
     let reqCounter = 0;
 
@@ -102,6 +102,8 @@ self.addEventListener("message", (event) => {
       port,
       size,
       mimeType,
+      // Over a slow route less is asked for at once, so playing starts sooner.
+      maxRange: Math.min(maxRange || MAX_MEDIA_RANGE_BYTES, MAX_MEDIA_RANGE_BYTES),
       pendingRequests,
       nextReqId: () => ++reqCounter,
     });
@@ -225,7 +227,7 @@ function parseRange(rangeHeader, size) {
 async function handleMediaFetch(session, request) {
   const { size, mimeType } = session;
   const requested = parseRange(request.headers.get("Range"), size) || { start: 0, end: size - 1 };
-  const cappedEnd = Math.min(requested.end, requested.start + MAX_MEDIA_RANGE_BYTES - 1);
+  const cappedEnd = Math.min(requested.end, requested.start + session.maxRange - 1);
 
   let bytes;
   try {
