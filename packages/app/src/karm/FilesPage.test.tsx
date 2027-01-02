@@ -129,6 +129,7 @@ it("says so when a video changed while playing, rather than going on with the ne
   fireEvent.error(video);
   expect((await screen.findByRole("alert")).textContent).toMatch(/file changed/);
   expect(view).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
 });
 
 it("offers the download when a photo can't be shown", async () => {

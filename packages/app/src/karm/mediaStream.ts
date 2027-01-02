@@ -175,6 +175,39 @@ function readingAhead(source: MediaSource) {
   };
 }
 
+const LOOK_MS = 500;
+const AHEAD_SECONDS = 20;
+
+/**
+ * Tells the desktop app how far its player may read, because it would read all of it
+ * right away (see playing.rs). Where in the file it's playing is a guess from the time,
+ * so a player that should be going on but isn't gets more.
+ */
+function followPlayer(id: string, url: string, size: number): () => void {
+  let before = -1;
+  let told = "";
+  const look = () => {
+    const el = [...document.querySelectorAll<HTMLMediaElement>("video, audio")].find(
+      (e) => e.src === url,
+    );
+    const at = el?.currentTime ?? 0;
+    // It says paused until it has enough to begin by itself.
+    const beginning = !!el && el.autoplay && at === 0 && el.readyState < 4;
+    const stuck = !!el && at === before && !el.ended && (!el.paused || el.seeking || beginning);
+    before = at;
+    const known = !!el && Number.isFinite(el.duration) && el.duration > 0;
+    const until = known
+      ? Math.min(size, Math.ceil((size * (at + AHEAD_SECONDS)) / el.duration))
+      : 0;
+    const now = `${until} ${stuck}`;
+    if (now === told && !stuck) return;
+    told = now;
+    void invoke("play_at", { id, until, stuck }).catch(() => {});
+  };
+  const timer = setInterval(look, LOOK_MS);
+  return () => clearInterval(timer);
+}
+
 /**
  * The desktop app has no service worker, so the app itself gives the player an
  * address on this computer, and asks here for each part (src-tauri/src/playing.rs).
@@ -193,12 +226,14 @@ async function openDesktopStream(source: MediaSource, id: string): Promise<Media
   };
   const mime = source.type || "application/octet-stream";
   const url = await invoke<string>("play_begin", { id, size: source.size, mime, ask });
+  const unfollow = followPlayer(id, url, source.size);
   return {
     url,
     streamId: id,
     release() {
       if (released) return;
       released = true;
+      unfollow();
       reader.stop();
       void invoke("play_end", { id }).catch(() => {});
     },

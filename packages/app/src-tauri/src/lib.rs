@@ -102,6 +102,7 @@ pub fn run() {
       saving::save_cancel,
       playing::play_begin,
       playing::play_answer,
+      playing::play_at,
       playing::play_end
     ]);
   #[cfg(not(desktop))]

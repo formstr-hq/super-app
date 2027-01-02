@@ -4,6 +4,10 @@
 //! `tauri://`, and WebKitGTK's player only reads from http. So the player gets an
 //! address on this computer, and the window is asked for each part that's played.
 //! The address has a random id, and stops working when the file is closed.
+//!
+//! WebKitGTK saves everything it can get to disk, however little is played. So each
+//! answer stops a bit ahead of what's played, and goes on as the window says how far
+//! that is.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -22,6 +26,10 @@ const AT_ONCE: u64 = 4 * 1024 * 1024;
 /// The window tries again by itself before this.
 const ANSWER: Duration = Duration::from_secs(60);
 const MAX_REQUEST: u64 = 16 * 1024;
+/// What the player gets without playing any of it, from wherever it starts.
+const AHEAD: u64 = 16 * 1024 * 1024;
+/// How often an answer that waits looks whether it may go on.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// "Give me the bytes from start up to and including end."
 #[derive(Clone, Serialize)]
@@ -39,9 +47,68 @@ struct Stream {
   waiting: Mutex<HashMap<u64, Sender<Option<Vec<u8>>>>>,
   over: AtomicBool,
   open: Mutex<HashMap<u64, TcpStream>>,
+  /// Where the player began reading, and how far it got. WebKitGTK asks again every
+  /// 4 MB, and that isn't a new beginning.
+  run: Mutex<(u64, u64)>,
+  /// How far the player may read, going by what's played.
+  until: AtomicU64,
+  /// Added to that when it turned out to be too little.
+  extra: AtomicU64,
+  held: AtomicU64,
 }
 
 impl Stream {
+  /// Where in the file something is playing is a guess, so `stuck` gives it more:
+  /// twice as much each time, to not stop again and again where the guess is far off.
+  fn played(&self, until: u64, stuck: bool) {
+    self.until.store(until, Ordering::Relaxed);
+    if stuck && self.held.load(Ordering::Relaxed) > 0 {
+      let extra = self.extra.load(Ordering::Relaxed);
+      self.extra.store(extra.saturating_mul(2).max(AHEAD), Ordering::Relaxed);
+    }
+  }
+
+  /// Where what's now read from `start` began.
+  fn began(&self, start: u64) -> u64 {
+    let mut run = self.run.lock().unwrap();
+    if start < run.0 || start > run.1 {
+      *run = (start, start);
+    }
+    run.0
+  }
+
+  fn got_to(&self, at: u64, next: u64) {
+    let mut run = self.run.lock().unwrap();
+    // Otherwise it's an old answer, from before skipping.
+    if (run.0..=run.1).contains(&at) {
+      run.1 = run.1.max(next);
+    }
+  }
+
+  fn may_send(&self, began: u64, at: u64) -> bool {
+    let until = self.until.load(Ordering::Relaxed).max(began.saturating_add(AHEAD));
+    at < until.saturating_add(self.extra.load(Ordering::Relaxed))
+  }
+
+  /// False once the player hung up or the file was closed.
+  fn hold(&self, socket: &TcpStream, began: u64, at: u64) -> bool {
+    if self.may_send(began, at) {
+      return true;
+    }
+    self.held.fetch_add(1, Ordering::Relaxed);
+    let go_on = loop {
+      if self.over.load(Ordering::SeqCst) || hung_up(socket) {
+        break false;
+      }
+      if self.may_send(began, at) {
+        break true;
+      }
+      std::thread::sleep(LOOK);
+    };
+    self.held.fetch_sub(1, Ordering::Relaxed);
+    go_on
+  }
+
   fn read(&self, start: u64, end: u64) -> Option<Vec<u8>> {
     let n = self.next.fetch_add(1, Ordering::Relaxed);
     let (tell, answer) = channel();
@@ -59,6 +126,17 @@ impl Stream {
     for (_, socket) in self.open.lock().unwrap().drain() {
       let _ = socket.shutdown(Shutdown::Both);
     }
+  }
+}
+
+/// Needs a short read timeout on the socket, which `serve` sets.
+fn hung_up(socket: &TcpStream) -> bool {
+  match socket.peek(&mut [0]) {
+    Ok(n) => n == 0,
+    Err(e) => !matches!(
+      e.kind(),
+      io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    ),
   }
 }
 
@@ -118,6 +196,10 @@ impl Playing {
       waiting: Mutex::default(),
       over: AtomicBool::new(false),
       open: Mutex::default(),
+      run: Mutex::default(),
+      until: AtomicU64::new(0),
+      extra: AtomicU64::new(0),
+      held: AtomicU64::new(0),
     });
     let old = self.streams.lock().unwrap().insert(id, stream);
     if let Some(old) = old {
@@ -130,6 +212,12 @@ impl Playing {
     let stream = self.streams.lock().unwrap().remove(id);
     if let Some(stream) = stream {
       stream.close();
+    }
+  }
+
+  fn at(&self, id: &str, until: u64, stuck: bool) {
+    if let Some(stream) = self.streams.lock().unwrap().get(id) {
+      stream.played(until, stuck);
     }
   }
 
@@ -219,6 +307,7 @@ fn serve(mut socket: TcpStream, streams: &Streams) -> io::Result<()> {
     return socket.write_all(head.as_bytes());
   }
 
+  socket.set_read_timeout(Some(LOOK))?;
   let me = stream.next.fetch_add(1, Ordering::Relaxed);
   stream.open.lock().unwrap().insert(me, socket.try_clone()?);
   let sent = send(&mut socket, &stream, &head, start, end);
@@ -229,8 +318,13 @@ fn serve(mut socket: TcpStream, streams: &Streams) -> io::Result<()> {
 /// When the player has enough for now it stops reading, and this waits in `write_all`.
 fn send(socket: &mut TcpStream, stream: &Stream, head: &str, start: u64, end: u64) -> io::Result<()> {
   let mut at = start;
+  let began = stream.began(start);
   while at <= end {
+    if !stream.hold(socket, began, at) {
+      return socket.shutdown(Shutdown::Both);
+    }
     let to = end.min(at + AT_ONCE - 1);
+    stream.got_to(at, to + 1);
     let Some(bytes) = stream.read(at, to) else {
       if at == start {
         return refuse(socket.try_clone()?, "502 Bad Gateway", "");
@@ -264,6 +358,12 @@ pub fn play_end(playing: State<'_, Playing>, id: String) {
   playing.end(&id);
 }
 
+/// The player may read up to `until`. `stuck` when it should be playing but isn't.
+#[tauri::command]
+pub fn play_at(playing: State<'_, Playing>, id: String, until: u64, stuck: bool) {
+  playing.at(&id, until, stuck);
+}
+
 /// No data means that it couldn't be fetched.
 #[tauri::command(async)]
 pub fn play_answer(playing: State<'_, Playing>, id: String, n: u64, data: Option<String>) {
@@ -282,8 +382,12 @@ mod tests {
 
   /// Something playing, with a stand-in for the window.
   fn start(works: bool) -> (Arc<Playing>, String) {
+    start_with(film(), works)
+  }
+
+  fn start_with(film: Vec<u8>, works: bool) -> (Arc<Playing>, String) {
     let playing = Arc::new(Playing::default());
-    let (film, window) = (Arc::new(film()), playing.clone());
+    let (film, window) = (Arc::new(film), playing.clone());
     let url = playing
       .begin(ID.into(), film.len() as u64, "video/mp4", move |a| {
         let (film, window) = (film.clone(), window.clone());
@@ -376,5 +480,64 @@ mod tests {
     playing.end(ID);
     waiting.join().unwrap();
     assert!(before.elapsed() < Duration::from_secs(5));
+  }
+
+  /// Reads until nothing comes for a while.
+  fn read_on(socket: &mut TcpStream) -> usize {
+    socket.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+    let (mut got, mut some) = (0, vec![0; 1 << 20]);
+    while let Ok(n) = socket.read(&mut some) {
+      if n == 0 {
+        break;
+      }
+      got += n;
+    }
+    got
+  }
+
+  fn until_true(what: impl Fn() -> bool) {
+    let before = std::time::Instant::now();
+    while !what() {
+      assert!(before.elapsed() < Duration::from_secs(5));
+      std::thread::sleep(Duration::from_millis(20));
+    }
+  }
+
+  #[test]
+  fn stays_a_bit_ahead_of_what_is_played() {
+    const MB: usize = 1024 * 1024;
+    let (playing, url) = start_with(vec![7; 100 * MB], true);
+    let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let ask = |from: usize| {
+      let mut socket = TcpStream::connect(host).unwrap();
+      write!(socket, "GET /{path} HTTP/1.1\r\nRange: bytes={from}-\r\n\r\n").unwrap();
+      socket
+    };
+    // The head of the answer comes on top.
+    let about = |got: usize, mb: usize| assert!(got >= mb * MB && got < mb * MB + 1000, "{got}");
+    let held = || playing.streams.lock().unwrap()[ID].held.load(Ordering::Relaxed);
+
+    let mut socket = ask(0);
+    about(read_on(&mut socket), 16);
+    playing.at(ID, 24 * MB as u64, false);
+    about(read_on(&mut socket), 8);
+    playing.at(ID, 24 * MB as u64, true);
+    about(read_on(&mut socket), 16);
+
+    // Hanging up and asking for what comes next, as WebKitGTK does, doesn't get it more.
+    drop(socket);
+    let mut socket = ask(40 * MB);
+    about(read_on(&mut socket), 0);
+
+    // Skipping ahead: starts at once, and the old one is let go.
+    assert_eq!(held(), 1);
+    drop(socket);
+    until_true(|| held() == 0);
+    // Nothing waits, so it's not for lack of data.
+    playing.at(ID, 0, true);
+    let mut socket = ask(60 * MB);
+    about(read_on(&mut socket), 32);
+    playing.end(ID);
+    assert_eq!(read_on(&mut socket), 0);
   }
 }

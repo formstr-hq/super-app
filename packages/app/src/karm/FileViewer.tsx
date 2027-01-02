@@ -67,13 +67,15 @@ export function FileViewer({
     };
   }, [npub, path, name, round]);
 
+  const giveUp = (why: string) => {
+    showing.current?.release();
+    showing.current = null;
+    setUrl(null);
+    setProblem(why);
+  };
   const failed = (el?: HTMLMediaElement) => {
     const trouble = showing.current?.trouble();
-    if (trouble) {
-      setUrl(null);
-      setProblem(message(trouble));
-      return;
-    }
+    if (trouble) return giveUp(message(trouble));
     // The browser can put the worker that streams to sleep during a long pause: open it again, once per spot.
     const at = el?.currentTime ?? 0;
     if (el && el.readyState > 0 && retried.current !== at) {
@@ -82,8 +84,7 @@ export function FileViewer({
       setRound((n) => n + 1);
       return;
     }
-    setUrl(null);
-    setProblem(
+    giveUp(
       "This device can’t show this file. It may be damaged, or a format it doesn’t know. You can download it instead.",
     );
   };

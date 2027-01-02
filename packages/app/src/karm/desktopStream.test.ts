@@ -59,3 +59,42 @@ it("keeps the address when the same recording is opened again", async () => {
   first.release();
   expect((await openStream(source, first.streamId)).url).toBe(first.url);
 });
+
+it("says how far it's played, and when the player is stuck", async () => {
+  vi.useFakeTimers();
+  const playing = await openStream({ ...source, size: 1000 });
+  const el = document.createElement("video");
+  el.src = playing.url;
+  Object.defineProperties(el, {
+    duration: { value: 100 },
+    paused: { value: false, writable: true },
+    currentTime: { value: 0, writable: true },
+  });
+  document.body.append(el);
+  const told = () => {
+    invoke.mockClear();
+    vi.advanceTimersByTime(500);
+    return calls("play_at").map(({ until, stuck }) => [until, stuck]);
+  };
+  try {
+    expect(told()).toEqual([[200, false]]);
+    el.currentTime = 30;
+    expect(told()).toEqual([[500, false]]);
+    expect(told()).toEqual([[500, true]]);
+    expect(told()).toEqual([[500, true]]);
+    Object.assign(el, { paused: true });
+    expect(told()).toEqual([[500, false]]);
+    expect(told()).toEqual([]);
+    Object.assign(el, { autoplay: true, currentTime: 0 });
+    expect(told()).toEqual([[200, false]]);
+    expect(told()).toEqual([[200, true]]);
+    el.currentTime = 95;
+    expect(told()).toEqual([[1000, false]]);
+    playing.release();
+    el.currentTime = 10;
+    expect(told()).toEqual([]);
+  } finally {
+    el.remove();
+    vi.useRealTimers();
+  }
+});

@@ -906,7 +906,8 @@ app, so nobody downloads anything**, even if that means only English.
   For now only directly, not by way of a server. Next: the same pieces through Blossom when away.
 - **Playing in the desktop app** (`src-tauri/src/playing.rs`): there are no service workers on `tauri://`, and WebKitGTK's player
   only reads from http. So the app gives the player an address on 127.0.0.1 with a random id, and asks the window for each
-  part. Gone when closed. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
+  part. Gone when closed. WebKitGTK would read the whole file at once, so an answer stops 16 MB or 20 s ahead of what's
+  played, whichever is more; `followPlayer` says how far that is. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
 - **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
   don't get it.
 - **What's shown:** the home folder, work folder and projects' folders, without hidden files, usual names of keys and
