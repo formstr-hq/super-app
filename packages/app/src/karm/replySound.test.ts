@@ -35,6 +35,7 @@ function fakeAudioContext() {
     currentTime: 1,
     destination: {},
     resume: vi.fn(async () => {}),
+    suspend: vi.fn(async () => {}),
     createOscillator: vi.fn(() => {
       const osc = new FakeOscillator();
       oscillators.push(osc);
@@ -98,5 +99,26 @@ describe("reply pop sound", () => {
     const { playReplyPop } = await import("./replySound");
     playReplyPop();
     expect(fake.ctx.resume).toHaveBeenCalled();
+  });
+
+  it("rests when nothing plays, so Karm doesn't look like it's playing", async () => {
+    vi.useFakeTimers();
+    const fake = fakeAudioContext();
+    Object.defineProperty(window, "AudioContext", {
+      value: vi.fn(() => fake.ctx),
+      configurable: true,
+      writable: true,
+    });
+    vi.resetModules();
+    const { playReplyPop, unlockReplySound } = await import("./replySound");
+    unlockReplySound();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(fake.ctx.suspend).toHaveBeenCalledTimes(1);
+    playReplyPop();
+    await vi.advanceTimersByTimeAsync(140);
+    expect(fake.ctx.suspend).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fake.ctx.suspend).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
   });
 });

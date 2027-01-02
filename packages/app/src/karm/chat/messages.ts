@@ -95,6 +95,8 @@ export function openMessages(me: string, listener: Listener) {
   let watched = "";
   let watch: { unsub(): void } | null = null;
   let closed = false;
+  /** Everything until then was asked for, and at least one relay answered. */
+  let caughtUp = started;
 
   const logOf = (key: string): Log => {
     const log = logs.get(key) ?? { messages: new Map(), read: false, seen: new Set() };
@@ -124,12 +126,27 @@ export function openMessages(me: string, listener: Listener) {
     log.messages.set(known.id, known);
     return known;
   };
+  /** Also if it comes late: a relay may have been out of reach, and nobody was told yet. */
+  const isNews = (room: Room, m: Known) =>
+    m.from !== me && m.at >= started - 5_000 && room.people.includes(m.from);
   const arrived = (room: Room, event: Event) => {
     const m = take(room, event);
     if (!m) return;
     listener.onChange();
-    const fresh = m.at >= started - 5_000 && Date.now() - m.at < LATE_S * 1000;
-    if (m.from !== me && fresh && room.people.includes(m.from)) listener.onNew(room.key, m);
+    if (isNews(room, m)) listener.onNew(room.key, m);
+  };
+  /** What was missed. Of those from a while ago only the last is told about, not one by one. */
+  const arrivedLate = async (room: Room, events: Event[]) => {
+    const news: Known[] = [];
+    await takeAll(events, (e) => {
+      const m = take(room, e);
+      if (m && isNews(room, m)) news.push(m);
+    });
+    if (closed) return;
+    listener.onChange();
+    news.sort((a, b) => a.at - b.at);
+    for (const m of news)
+      if (m === news.at(-1) || Date.now() - m.at < LATE_S * 1000) listener.onNew(room.key, m);
   };
 
   const ask = (room: Room, filter: { since?: number; until?: number; limit?: number }) =>
@@ -207,13 +224,33 @@ export function openMessages(me: string, listener: Listener) {
             const last = Math.max(0, ...[...log.messages.values()].map((m) => m.at));
             // Relays refuse a time below zero.
             const since = Math.max(0, Math.floor(last / 1000) - LATE_S);
-            await takeAll(await ask(room, { since }), (e) => arrived(room, e));
+            await arrivedLate(room, await ask(room, { since }));
           })
           .map((work) =>
             // One that can't be read holds up no other. It's tried again at the next look.
             work.catch((e) => console.warn("Chat not read:", (e as Error).message)),
           ),
       );
+    },
+    /**
+     * What the subscription missed: a relay can stop sending without a word, or not
+     * let us listen at all. One question for all chats, so it can be asked often.
+     */
+    async catchUp(): Promise<void> {
+      const read = [...rooms.values()].filter((r) => logOf(r.key).read);
+      if (!read.length) return;
+      const now = Date.now();
+      const events = await teamRelays.querySync(SHARED_BOARD_RELAYS, {
+        ...{ kinds: [WRAP], authors: read.flatMap((r) => r.streams.map((s) => s.key.pk)) },
+        since: Math.max(0, Math.floor(caughtUp / 1000) - LATE_S),
+      });
+      if (closed) return;
+      caughtUp = now;
+      for (const { key, streams } of read) {
+        const room = rooms.get(key);
+        const theirs = events.filter((e) => streams.some((s) => s.key.pk === e.pubkey));
+        if (room && theirs.length) await arrivedLate(room, theirs);
+      }
     },
     messages: (key: string): ChatMessage[] => {
       const room = rooms.get(key);

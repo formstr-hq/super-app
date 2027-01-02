@@ -20,6 +20,8 @@ export type { ChatMessage } from "./messages";
 const MAX_TEXT = 10_000;
 /** Others may have changed who's on a project. */
 const LOOK_EVERY_MS = 5 * 60_000;
+/** For messages only, which is one small question. */
+const CATCH_UP_EVERY_MS = 60_000;
 /** On a device that hasn't shown a chat before, what's older isn't new. */
 const NEW_FOR_MS = 7 * 24 * 60 * 60_000;
 
@@ -304,6 +306,11 @@ export function followAccount(): () => void {
   };
   look();
   const timer = setInterval(look, LOOK_EVERY_MS);
+  // Also out of sight: that's when a notification matters.
+  const catchUp = setInterval(() => {
+    // Relays out of reach are asked again the next time.
+    if (ready()) void session?.catchUp().catch(() => {});
+  }, CATCH_UP_EVERY_MS);
   document.addEventListener("visibilitychange", look);
   window.addEventListener("online", look);
   const unfollowOrgs = useOrgsStore.subscribe((now, before) => {
@@ -326,6 +333,7 @@ export function followAccount(): () => void {
     unfollow();
     unfollowOrgs();
     clearInterval(timer);
+    clearInterval(catchUp);
     document.removeEventListener("visibilitychange", look);
     window.removeEventListener("online", look);
   };

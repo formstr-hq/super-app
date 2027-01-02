@@ -104,6 +104,31 @@ describe("news from chats", () => {
     expect(ringing()).toBeNull();
   });
 
+  it("tells the system about a call even while Karm has the focus", async () => {
+    await call();
+    expect(system).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Ann is calling", body: "Launch", ring: true }),
+    );
+  });
+
+  it("leaves a missed call to find, but not one that was declined", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await call();
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await act(async () => vi.advanceTimersByTime(31_000));
+    expect(screen.queryByText(/Missed call/)).toBeNull();
+    await call();
+    system.mockClear();
+    await act(async () => vi.advanceTimersByTime(31_000));
+    expect(system).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Missed call from Ann", path: `/meet#${secret}` }),
+    );
+    await act(async () => vi.advanceTimersByTime(600_000));
+    screen.getByText("Missed call from Ann in Launch");
+    fireEvent.click(screen.getByRole("button", { name: "Join" }));
+    screen.getByText(`/meet#${secret}`);
+  });
+
   it("doesn't ring for a call from before, or for a long word", async () => {
     await call(100);
     expect(ringing()).toBeNull();

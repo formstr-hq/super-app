@@ -6,6 +6,8 @@
 
 let ctx: AudioContext | null = null;
 let listeners = false;
+let unlocked = false;
+let rest: ReturnType<typeof setTimeout> | undefined;
 
 function getContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -22,11 +24,24 @@ function getContext(): AudioContext | null {
   }
 }
 
+/** A running context counts as playing, silent or not: the system shows a speaker on Karm. */
+function restSoon(audio: AudioContext): void {
+  clearTimeout(rest);
+  rest = setTimeout(() => void audio.suspend().catch(() => {}), 500);
+}
+
 /** Call on the first tap/key so browser autoplay rules don't silence the pop. */
 export function unlockReplySound(): void {
+  if (unlocked) return;
   const audio = getContext();
   if (!audio) return;
-  if (audio.state === "suspended") void audio.resume().catch(() => {});
+  void audio
+    .resume()
+    .then(() => {
+      unlocked = true;
+      restSoon(audio);
+    })
+    .catch(() => {});
 }
 
 function listenForGesture(): void {
@@ -44,7 +59,6 @@ export function playReplyPop(): void {
   try {
     const audio = getContext();
     if (!audio) return;
-    if (audio.state === "suspended") void audio.resume().catch(() => {});
     const t = audio.currentTime;
     const osc = audio.createOscillator();
     const gain = audio.createGain();
@@ -59,6 +73,15 @@ export function playReplyPop(): void {
     gain.connect(audio.destination);
     osc.start(t);
     osc.stop(t + 0.14);
+    // Its clock stands still until it has resumed, so count from then.
+    if (audio.state === "running") restSoon(audio);
+    else {
+      clearTimeout(rest);
+      void audio
+        .resume()
+        .then(() => restSoon(audio))
+        .catch(() => {});
+    }
   } catch {
     /* sound is a nicety; never break a reply */
   }
