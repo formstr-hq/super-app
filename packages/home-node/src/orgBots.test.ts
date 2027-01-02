@@ -18,6 +18,7 @@ import { CardWork } from "./cardWork.js";
 import { ProjectStore } from "./projects.js";
 import { TeamBoards } from "./teamBoards.js";
 import { testRelay } from "./testRelay.js";
+import { repository } from "./testRepository.js";
 
 let relay: Awaited<ReturnType<typeof testRelay>>;
 const open: { stop(): void }[] = [];
@@ -100,6 +101,9 @@ function computer(p: Person) {
     team: undefined as never as TeamBoards,
     work: undefined as never as CardWork,
     requests: undefined as never as BotRequests,
+    /** Where cards' own copies of the code go, and the folders conversations started in. */
+    copies: undefined as string | undefined,
+    folders: [] as (string | undefined)[],
     later: (ms: number) => (clock += ms),
     ask: (what: string, params = {}) =>
       pc.team.request(`_karm/share/${what}`, { projectId: id, ...params }) as Promise<any>,
@@ -119,7 +123,11 @@ function computer(p: Person) {
         projects,
         boards,
         {
-          start: async (_a, _c, projectId, _m, forOther) => {
+          get copies() {
+            return pc.copies;
+          },
+          start: async (_a, cwd, projectId, _m, forOther) => {
+            pc.folders.push(cwd);
             const sessionId = `s${started.push({ forOther: !!forOther })}`;
             busy.add(sessionId);
             pc.work.grant(projectId, sessionId);
@@ -127,6 +135,7 @@ function computer(p: Person) {
           },
           stop: (s) => (stopped.push(s), void busy.delete(s)),
           open: async () => {},
+          close: async () => {},
           say: (session, blocks) =>
             void said.push({ session, text: blocks.map((b) => b.text).join("\n") }),
           busy: (s) => busy.has(s),
@@ -354,6 +363,24 @@ it("asks its person when anyone else tags it, and passes on only what they allow
   await tag(asha, id, "And this");
   await until(() => pc.requests.asks().length === 1);
   expect(pc.started).toHaveLength(1);
+}, 40_000);
+
+it("works for somebody else in the card's own copy of the code", async () => {
+  const { asha, pc, add, tag } = await acme();
+  const { folder, copies } = repository();
+  pc.projects.save({ id: pc.id, folder, copies: true });
+  pc.copies = copies;
+  const id = await add("Plan");
+  await tag(asha, id, "Write it");
+  await until(() => pc.requests.asks().length === 1);
+  await pc.answer("once");
+  await until(() => pc.said.length === 1);
+  const { copy } = pc.boards.card(pc.id, id);
+  expect(pc.started).toEqual([{ forOther: true }]);
+  expect(pc.folders).toEqual([copy!.cwd]);
+  expect(copy!.cwd).not.toBe(folder);
+  expect(pc.said[0].text).toContain("Write it");
+  expect(pc.said[0].text).toContain(copy!.branch);
 }, 40_000);
 
 it("lets somebody ask again on a card they were allowed for, until it's done", async () => {

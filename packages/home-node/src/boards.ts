@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import type { Account, Author } from "./authors.js";
 import { checkColumns, readColumns, type Column, type FixedColumn } from "./columns.js";
+import type { CardCopy } from "./worktrees.js";
 
 export interface CardLink {
   id: string;
@@ -89,6 +90,14 @@ export interface CardReview {
   account?: Account;
 }
 
+/** Where a card is worked on, if not in the project's folder. Only on this computer. */
+export interface CardWorktree extends CardCopy {
+  /** The conversations that work in it: an earlier one may be in the project's folder. */
+  sessions: string[];
+  /** The person had its folder removed. Its branch is still there. */
+  removed?: true;
+}
+
 export interface Card {
   id: string;
   title: string;
@@ -123,6 +132,8 @@ export interface Card {
    * Only on shared boards, for people whose computers don't run it.
    */
   workingUntil?: string;
+  /** Its own copy of the code. Never sent to the others on a shared board. */
+  copy?: CardWorktree;
   review?: CardReview;
   /** Every conversation that has reviewed it: what they write on it are findings. */
   reviewedIn?: string[];
@@ -513,6 +524,11 @@ export class BoardStore {
     { agentName, model }: Pick<Card, "agentName" | "model"> = {},
   ): Card {
     return this.patch(projectId, cardId, { agent, sessionId, runFor, agentName, model });
+  }
+
+  /** A card has its own copy of the code, or what's known about it changed. */
+  setCopy(projectId: string, cardId: unknown, copy: CardWorktree): Card {
+    return this.patch(projectId, cardId, { copy });
   }
 
   /** Tell others its agent is working on it, or no longer is. */

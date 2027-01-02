@@ -15,8 +15,15 @@
  * a card that's nobody's assigns it to them first. It can work on somebody
  * else's too, but where that card stands is up to them: it isn't moved.
  *
+ * If the project wants it and its folder is a git repository, each card is worked
+ * on in a copy of its own (worktrees.ts), so several agents can work at once. All
+ * of a card's conversations, reviews too, share its copy.
+ *
  * The hub runs the conversations; this decides what they mean for the cards.
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 import { accountName, authorName, isOther, quote, type Account } from "./authors.js";
 import { type BoardStore, type Card, type CardComment, type DriveFileRef } from "./boards.js";
 import type { AgentBoard } from "./boardTools.js";
@@ -34,6 +41,15 @@ import {
 } from "./docs.js";
 import type { Project, ProjectStore } from "./projects.js";
 import type { Unpublished } from "./teamBoards.js";
+import {
+  discardCopy,
+  CopyProblem,
+  hasCommit,
+  makeCopy,
+  readyCopy,
+  removeCopy,
+  type CardCopy,
+} from "./worktrees.js";
 
 export interface Said {
   type: "text";
@@ -54,6 +70,10 @@ export interface Conversations {
   stop(sessionId: string): void;
   /** Make sure a conversation is open in its agent. */
   open(sessionId: string, agentId: string | undefined, cwd: string | undefined): Promise<void>;
+  /** Close a conversation in its agent, so nothing uses its folder. Throws if somebody has it open. */
+  close(sessionId: string): Promise<void>;
+  /** Where cards' own copies of the code go; without it they have none. */
+  copies?: string;
   /** Send a message without waiting for the answer; `turnEnded` hears about that. */
   say(sessionId: string, blocks: Said[]): void;
   busy(sessionId: string): boolean;
@@ -125,6 +145,8 @@ export class CardWork {
   private readonly passing = new Map<string, { cardId: string; comments: string[] }>();
   /** How many refusals each conversation has been told of. */
   private readonly toldNo = new Map<string, number>();
+  /** What's being done to each copy, one thing at a time. */
+  private readonly onCopies = new Map<string, Promise<unknown>>();
   /** Conversations working for a teammate right now. */
   private readonly asked = new Map<string, AskedRun & { cardId: string; waited?: boolean }>();
   /**
@@ -233,6 +255,82 @@ export class CardWork {
     throw new Error("Somebody else took this card at the same moment.");
   }
 
+  // ── Its own copy of the code ──
+
+  /** Wait for whatever else is being done to a copy first. */
+  private onCopy<T>(copy: CardCopy, what: () => Promise<T>): Promise<T> {
+    const before = this.onCopies.get(copy.folder) ?? Promise.resolve();
+    const now = before.then(what, what);
+    this.onCopies.set(copy.folder, now);
+    const over = () => {
+      if (this.onCopies.get(copy.folder) === now) this.onCopies.delete(copy.folder);
+    };
+    now.then(over, over);
+    return now;
+  }
+
+  /** Make sure a card's copy is there. */
+  private async readied(projectId: string, card: Card): Promise<string> {
+    const { copy } = card;
+    await this.onCopy(copy!, () => readyCopy(copy!));
+    const now = this.boards.card(projectId, card.id).copy;
+    if (now?.removed) {
+      const { removed: _removed, ...back } = now;
+      this.boards.setCopy(projectId, card.id, back);
+      this.talk.boardChanged(projectId);
+    }
+    return copy!.cwd;
+  }
+
+  /** The card whose copy a conversation works in, if it does. */
+  private inCopy(sessionId: string): { projectId: string; card: Card } | undefined {
+    for (const { id: projectId } of this.projects.list())
+      try {
+        const card = this.boards
+          .get(projectId)
+          .cards.find((c) => c.copy?.sessions.includes(sessionId));
+        if (card) return { projectId, card };
+      } catch {
+        /* a damaged board says so when it's opened */
+      }
+    return undefined;
+  }
+
+  /** The folder a conversation has to be opened in, if it's a card's copy; ready for it. */
+  copyFor(sessionId: string): Promise<string> | undefined {
+    const at = this.inCopy(sessionId);
+    return at && this.readied(at.projectId, at.card);
+  }
+
+  /** Where to start a conversation about a card. */
+  private async placeFor(
+    project: Project,
+    card: Card,
+  ): Promise<{ cwd?: string; copy?: CardCopy; fresh?: boolean; without?: boolean }> {
+    if (card.copy) return { cwd: await this.readied(project.id, card), copy: card.copy };
+    const { folder } = project;
+    if (!project.copies || !folder || !this.talk.copies || !(await hasCommit(folder)))
+      return { cwd: folder };
+    const { copy, without } = await makeCopy(folder, this.talk.copies, card);
+    return { cwd: copy.cwd, copy, fresh: true, without };
+  }
+
+  /** Delete the folder of a card's copy, which the person asked for. The branch stays. */
+  private async removeCopy(projectId: string, cardId: unknown): Promise<Card> {
+    const card = this.boards.card(projectId, cardId);
+    const { copy } = card;
+    if (!copy || copy.removed) throw new Error("This card has no copy of the code.");
+    if (this.working(card)) throw new Error("An agent is working on this card. Stop it first.");
+    this.starting.add(card.id);
+    try {
+      for (const sessionId of copy.sessions) await this.talk.close(sessionId);
+      await this.onCopy(copy, () => removeCopy(copy));
+      return this.boards.setCopy(projectId, card.id, { ...copy, removed: true });
+    } finally {
+      this.starting.delete(card.id);
+    }
+  }
+
   withCounts(p: Project): Project & { cards: Record<FixedColumn, number> } {
     return { ...p, cards: this.boards.counts(p.id) };
   }
@@ -324,6 +422,8 @@ export class CardWork {
           throw new Error("An agent is working on this card. Stop it first.");
         this.boards.removeCard(id, cardId);
         return changed();
+      case "_karm/board/remove_copy":
+        return changed(await this.removeCopy(id, cardId));
       case "_karm/board/give":
         return {
           card: view(
@@ -665,7 +765,16 @@ export class CardWork {
         account,
       });
     }
-    const doc = docInfo(this.folder(project), t);
+    const folder = this.folder(project);
+    let doc;
+    try {
+      doc = docInfo(folder, t);
+    } catch (e) {
+      if (!this.boards.card(project.id, cardId).copy) throw e;
+      throw new Error(
+        `${(e as Error).message} Docs in this card's own copy of the code can't be linked, only ones in ${folder}.`,
+      );
+    }
     return this.boards.link(project.id, cardId, {
       kind: "doc",
       target: doc.path,
@@ -691,7 +800,8 @@ export class CardWork {
       if (asked.allowed()) {
         const me = this.projects.accountOf(projectId);
         const what = `${this.talk.agentName(asked.agent)} couldn't start for ${accountName(asked.by, me)}`;
-        this.note(projectId, cardId, `${what}: ${(e as Error).message}`.slice(0, 1000), me);
+        const why = e instanceof CopyProblem ? e.forOthers : (e as Error).message;
+        this.note(projectId, cardId, `${what}: ${why}`.slice(0, 1000), me);
         this.talk.boardChanged(projectId);
       }
       throw e;
@@ -767,17 +877,24 @@ export class CardWork {
     const card = this.boards.card(project.id, cardId);
     if (this.working(card)) throw new Error("An agent is already working on this card.");
     this.starting.add(card.id);
+    /** Made for this, and not the card's until its agent has started. */
+    let unused: CardCopy | undefined;
     try {
       const person = asked?.by ?? this.projects.accountOf(project.id);
       const asker = bot?.by;
       await this.claim(project.id, card.id, asker ?? person);
       await this.checkNotBusyElsewhere(project.id, card.id);
+      const { cwd, copy, fresh, without } = await this.placeFor(
+        project,
+        this.boards.card(project.id, card.id),
+      );
+      if (fresh) unused = copy;
       const {
         sessionId,
         agent,
         model: working,
       } = await this.inTime(
-        this.talk.start(agentId, project.folder, project.id, model, !!asked || !!bot?.from),
+        this.talk.start(agentId, cwd, project.id, model, !!asked || !!bot?.from),
       );
       // Starting takes a while, and access can be withdrawn meanwhile.
       if (asked && !asked.allowed()) throw new Error("They can no longer run agents here.");
@@ -786,6 +903,8 @@ export class CardWork {
       const me = this.accountIn(project.id, sessionId);
       const agentName = this.talk.agentName(agent);
       this.boards.assign(project.id, card.id, agent, sessionId, me, { agentName, model: working });
+      if (copy) this.worksIn(project.id, card.id, copy, sessionId);
+      unused = undefined;
       if (project.shared) this.boards.setWorking(project.id, card.id, this.workingUntil());
       if (asked) {
         const whose = me ? `${accountName(me, me)}'s ` : "";
@@ -803,13 +922,22 @@ export class CardWork {
       this.send(next, sessionId, [
         { type: "text", text: cardMessage(next, reader) },
         ...(bot ? [{ type: "text" as const, text: botMessage(bot, me) }] : []),
-        { type: "text", text: this.cardBriefing(project, next, reader, bot) },
+        { type: "text", text: this.cardBriefing(project, next, reader, { without, bot }) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
+    } catch (e) {
+      if (unused) await discardCopy(unused);
+      throw e;
     } finally {
       this.starting.delete(card.id);
     }
+  }
+
+  /** A conversation about a card works in its copy. */
+  private worksIn(projectId: string, cardId: string, copy: CardCopy, sessionId: string): void {
+    const now = this.boards.card(projectId, cardId).copy ?? { ...copy, sessions: [] };
+    this.boards.setCopy(projectId, cardId, { ...now, sessions: [...now.sessions, sessionId] });
   }
 
   private moveIfTheirs(
@@ -825,9 +953,17 @@ export class CardWork {
       : this.boards.move(projectId, cardId, to);
   }
 
-  private cardBriefing(project: Project, card: Card, person?: Account, bot?: BotAsked): string {
-    const wrong = this.notTheirs(project.id, card, person, bot?.by);
-    return cardBriefing(project, card, person, wrong, bot?.from && (bot.called ?? "they"));
+  private cardBriefing(
+    project: Project,
+    card: Card,
+    person?: Account,
+    { without, bot }: { without?: boolean; bot?: BotAsked } = {},
+  ): string {
+    // An earlier conversation may be in the project's folder.
+    const copy = card.copy?.sessions.includes(card.sessionId ?? "") ? card.copy : undefined;
+    const notTheirs = this.notTheirs(project.id, card, person, bot?.by);
+    const asker = bot?.from && (bot.called ?? "they");
+    return cardBriefing(project, card, person, { notTheirs, copy, without, asker });
   }
 
   private async reply(project: Project, cardId: unknown, text: unknown): Promise<Card> {
@@ -842,7 +978,8 @@ export class CardWork {
     this.starting.add(card.id);
     try {
       await this.claim(project.id, card.id, this.projects.accountOf(project.id));
-      await this.inTime(this.talk.open(card.sessionId, card.agent, project.folder));
+      const cwd = (await this.copyFor(card.sessionId)) ?? project.folder;
+      await this.inTime(this.talk.open(card.sessionId, card.agent, cwd));
       // In an organization the person's app has signed it for everyone by now.
       if (!project.shared?.org) this.comment(project.id, card.id, said);
       // From here on it works for whoever asked.
@@ -890,9 +1027,11 @@ export class CardWork {
     if (this.working(card)) throw new Error("An agent is already working on this card.");
     this.starting.add(card.id);
     try {
-      const { sessionId, agent } = await this.inTime(
-        this.talk.start(agentId, project.folder, project.id),
-      );
+      // Work begun in the project's folder is still there, so that's where to look.
+      const copy = card.copy;
+      const cwd = copy ? await this.readied(project.id, card) : project.folder;
+      const { sessionId, agent } = await this.inTime(this.talk.start(agentId, cwd, project.id));
+      if (copy) this.worksIn(project.id, card.id, copy, sessionId);
       const me = this.accountIn(project.id, sessionId);
       const message = reviewMessage(this.boards.card(project.id, card.id), asked, me);
       this.boards.setReview(project.id, card.id, { agent, sessionId, account: me });
@@ -976,9 +1115,11 @@ function driveFolder(project: Project, card: Card): string {
 }
 
 /** Where an agent's notes belong: in a repository, the folder git ignores. */
-function notesFolder(p: Project): string {
+function notesFolder(p: Project, copy?: CardCopy): string {
   try {
     const dir = p.folder && newDocsFolder(p.folder);
+    // Notes outlive a copy, and are only shown in Karm from the project's folder.
+    if (dir && copy) return `${join(p.folder!, dir)} (not in this copy; git ignores it there)`;
     if (dir) return `the project's ${dir}/ folder (git ignores it, so notes aren't committed)`;
   } catch {
     /* the folder is gone or read-only; the agent will find out */
@@ -1000,16 +1141,26 @@ function briefing(
   card: Card,
   me: Account | undefined,
   part: string,
-  /** Who asked for what this person allowed. */
-  asker?: string,
+  {
+    copy,
+    asker,
+  }: {
+    copy?: CardCopy;
+    /** Who asked for what this person allowed. */
+    asker?: string;
+  } = {},
 ): string {
+  const context =
+    p.folder && p.context && copy && !existsSync(join(copy.cwd, p.context))
+      ? join(p.folder, p.context)
+      : p.context;
   return [
     "<karm-project>",
     `This is a card on the board of the project "${p.name}". Card id: ${card.id}`,
     me && `You work for ${accountName(me, me)}.`,
     p.goal && `What done looks like for the project: ${p.goal}`,
     p.status && `Where it stands: ${p.status}`,
-    p.folder && p.context && `Before starting, read ${p.context} for context.`,
+    p.folder && p.context && `Before starting, read ${context} for context.`,
     part,
     othersNote(card, me, asker),
     "</karm-project>",
@@ -1018,43 +1169,70 @@ function briefing(
     .join("\n");
 }
 
+/** What an agent has to know to work in a copy. */
+function copyBriefing(p: Project, copy: CardCopy, without?: boolean): string {
+  return (
+    `This folder is the card's own copy of the project: a git worktree on the branch ${copy.branch}, ` +
+    `started from commit ${copy.base}. Agents on other cards have theirs, so work only here: stay on this ` +
+    `branch, and leave the files in ${p.folder} alone. What git ignores, such as installed packages or ` +
+    ".env files, isn't here: install what you need. " +
+    (without
+      ? "The project's folder also has changes that aren't committed, so they aren't here; if the task " +
+        "depends on them, say so instead of guessing. "
+      : "") +
+    "Commit your work to this branch when you finish, unless the person said not to. Don't merge it; " +
+    "the person decides about that.\n"
+  );
+}
+
 function cardBriefing(
   p: Project,
   card: Card,
-  me?: Account,
-  notTheirs?: string,
-  asker?: string,
+  me: Account | undefined,
+  {
+    notTheirs,
+    copy,
+    without,
+    asker,
+  }: { notTheirs?: string; copy?: CardCopy; without?: boolean; asker?: string },
 ): string {
   return briefing(
     p,
     card,
     me,
-    (notTheirs
-      ? `${notTheirs} Don't move it, and leave its title and description as they are. If you have the karm board tools: when you finish or need an ` +
-        "answer, comment on the card in a line or two. If you"
-      : "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
-        "comment on the card in a line or two and move it to review. If you") +
+    (copy ? copyBriefing(p, copy, without) : "") +
+      (notTheirs
+        ? `${notTheirs} Don't move it, and leave its title and description as they are. If you have the karm board tools: when you finish or need an ` +
+          "answer, comment on the card in a line or two. If you"
+        : "The card is in Doing. If you have the karm board tools: when you finish or need an answer, " +
+          "comment on the card in a line or two and move it to review. If you") +
       " have notify_user, notify " +
       "the person when you finish or need an answer. Put longer findings in a " +
-      `markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)}`,
-    asker,
+      `markdown file in ${notesFolder(p, copy)} and link it to the card.${publishing(p)}`,
+    { copy, asker },
   );
 }
 
 function reviewBriefing(p: Project, card: Card, me?: Account): string {
+  const { copy } = card;
+  const where = copy
+    ? `The work is in this folder, a git worktree on the branch ${copy.branch} that started from commit ` +
+      `${copy.base}: look at what changed since then, committed or not. `
+    : "Find the work first: it may be " +
+      "on another git branch, in another worktree or in a pull request, not only in this folder. ";
   return briefing(
     p,
     card,
     me,
-    "Someone else did this work and you are reviewing it with fresh eyes. Find the work first: it may be " +
-      "on another git branch, in another worktree or in a pull request, not only in this folder. Check " +
+    `Someone else did this work and you are reviewing it with fresh eyes. ${where}Check ` +
       "that it does what the card asks, and look for mistakes. Report problems, don't fix them: leave the " +
       "work's files and branches as they are. Unless the person asked for something else, run it or its " +
       "tests if that's practical, and say plainly what you did and didn't check. If you have the karm " +
       "board tools: when you finish, comment on the card with your verdict and what needs changing, most " +
       "important first, in a few lines; that comment is what gets passed on. If you don't have them, " +
       "end with that as your answer. Don't move the card. Put " +
-      `longer findings in a markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)} Save any ` +
+      `longer findings in a markdown file in ${notesFolder(p, copy)} and link it to the card.${publishing(p)} Save any ` +
       "screenshots or recordings there too, and give their full paths in the comment.",
+    { copy },
   );
 }

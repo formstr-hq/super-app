@@ -35,6 +35,47 @@ describe("where a project's docs are kept", () => {
   });
 });
 
+describe("where agents work on a project's cards", () => {
+  beforeEach(() => {
+    vi.mocked(saveProject).mockClear();
+    store.useAgentStore.setState({ status: "ready" });
+  });
+  const choice = { name: /where agents work on cards/i };
+  const saved = (copies: boolean) =>
+    waitFor(() =>
+      expect(saveProject).toHaveBeenCalledWith(expect.objectContaining({ name: "Launch", copies })),
+    );
+
+  it("is a copy for each card in new projects with a folder", async () => {
+    render(<ProjectDialog onClose={() => {}} />);
+    expect(screen.queryByRole("combobox", choice)).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: /^name/i }), {
+      target: { value: "Launch" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: /project folder/i }), {
+      target: { value: "~/launch" },
+    });
+    expect(screen.getByRole("combobox", choice).textContent).toMatch(/own copy/);
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    await saved(true);
+  });
+
+  it("stays the project's folder in earlier ones until it's changed", async () => {
+    const earlier = { ...project, folder: "/launch" } as Project;
+    const { unmount } = render(<ProjectDialog project={earlier} onClose={() => {}} />);
+    expect(screen.getByText(/can overwrite each other/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await saved(false);
+    unmount();
+
+    render(<ProjectDialog project={earlier} onClose={() => {}} />);
+    fireEvent.mouseDown(screen.getByRole("combobox", choice));
+    fireEvent.click(screen.getByRole("option", { name: /own copy of the code/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await saved(true);
+  });
+});
+
 describe("your account in a project", () => {
   const request = vi.spyOn(store, "karmRequest");
   const box = { name: /your account in this project/i };

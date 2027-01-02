@@ -147,6 +147,7 @@ async function person(name: string) {
       },
       stop: () => {},
       open: async () => {},
+      close: async () => {},
       say: (_, blocks) => void said.push(blocks.map((b) => b.text).join("\n")),
       busy: (s) => busy.has(s),
       forOther: () => false,

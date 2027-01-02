@@ -48,6 +48,8 @@ export interface Project {
   context?: string;
   /** Where docs are kept: published on Formstr Pages, or (unset) only on this computer. */
   docs?: "pages";
+  /** Each card an agent works on gets its own copy of the code (worktrees.ts), if the folder is a git repository. */
+  copies?: true;
   /**
    * The account everything done here from this computer is recorded as. One of
    * this computer's accounts; none for a project of your own.
@@ -225,6 +227,10 @@ export class ProjectStore {
         throw new Error("Docs can be kept on this computer or on Formstr Pages.");
       if (input.docs === "pages") next.docs = "pages";
       else delete next.docs;
+    }
+    if (input.copies !== undefined) {
+      if (input.copies === true) next.copies = true;
+      else delete next.copies;
     }
     if (input.account !== undefined) {
       const chosen = (input.account as { pubkey?: unknown } | null)?.pubkey;

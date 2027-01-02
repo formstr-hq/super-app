@@ -192,6 +192,58 @@ describe("reviews on a card", () => {
   });
 });
 
+describe("a card's own copy of the code", () => {
+  const copy = { folder: "/home/me/Karm/worktrees/one", branch: "karm/one-1234" };
+  const show = (c: ProjectCard) =>
+    render(
+      <MemoryRouter>
+        <ProjectCardDialog
+          project={{ id: "p", name: "P" }}
+          card={c}
+          onMove={vi.fn()}
+          onOpenDoc={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+  const request = vi.spyOn(store, "karmRequest");
+  beforeEach(() => {
+    request.mockReset().mockResolvedValue({});
+    store.useAgentStore.setState({ live: [], agents: [] });
+  });
+
+  it("says which branch the work is on, and is only removed after saying what that deletes", async () => {
+    show(card("one", "review", { sessionId: "s1", copy }));
+    expect(screen.getByText(copy.branch)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove copy" }));
+    expect(screen.getByText(/installed packages/).textContent).toContain(copy.folder);
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("board/remove_copy", { projectId: "p", cardId: "one" }),
+    );
+  });
+
+  it("can't be removed while an agent works in it, or once it's gone", () => {
+    store.useAgentStore.setState({
+      live: [{ sessionId: "s1", agent: "claude", busy: true, devices: [], waiting: false }],
+    });
+    const { unmount } = show(card("one", "doing", { sessionId: "s1", copy }));
+    expect(screen.queryByRole("button", { name: "Remove copy" })).toBeNull();
+    unmount();
+    store.useAgentStore.setState({ live: [] });
+    show(card("one", "done", { sessionId: "s1", copy: { ...copy, removed: true } }));
+    expect(screen.getByText(copy.branch)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Remove copy" })).toBeNull();
+  });
+
+  it("is said to stay when the card is deleted", () => {
+    show(card("one", "review", { copy }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete card" }));
+    expect(screen.getByText(/Its comments go with it/).textContent).toContain(copy.folder);
+  });
+});
+
 describe("who wrote what", () => {
   it("shows the key of accounts with the same name, and who linked and asked for a review", () => {
     const [one, two, bob] = ["a", "b", "c"].map((c) => ({

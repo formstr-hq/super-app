@@ -238,6 +238,8 @@ function main(): void {
           log: (line) => console.log(line),
         }),
     }),
+    // Not with the config: on a Mac that's in "Application Support", and build tools mind the space.
+    copies: join(homedir(), "Karm", "worktrees"),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     connections,
     forOthers,

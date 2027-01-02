@@ -26,6 +26,8 @@ export interface Project {
   context?: string;
   /** Docs are published on Formstr Pages; otherwise they stay on the computer. */
   docs?: "pages";
+  /** Each card an agent works on gets its own copy of the code, if the folder is a git repository. */
+  copies?: true;
   /** The account everything done in it from the computer is recorded as. */
   account?: Account;
   /** Shared with other people, and how keeping it in step is going. */
@@ -52,7 +54,7 @@ export interface Project {
 
 export type ProjectFields = Partial<
   Pick<Project, "id" | "name" | "goal" | "status" | "folder" | "context">
-> & { docs?: "computer" | "pages"; account?: Account | null };
+> & { docs?: "computer" | "pages"; copies?: boolean; account?: Account | null };
 
 export interface ContextFile {
   path: string;

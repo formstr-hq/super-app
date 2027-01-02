@@ -29,6 +29,7 @@ import {
   giveCard,
   hasFindings,
   listDocs,
+  removeCopy,
   replyToCard as tellAgent,
   useCardActivity,
   useReviewerAsking,
@@ -196,6 +197,7 @@ export function ProjectCardDialog({
   const [deleting, setDeleting] = useState(false);
   const [askingReview, setAskingReview] = useState(false);
   const [assigning, setAssigning] = useState(false);
+  const [removingCopy, setRemovingCopy] = useState(false);
   /** A teammate's computer took the card; what it does shows up on it. */
   const [asked, setAsked] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -341,6 +343,27 @@ export function ProjectCardDialog({
               </Button>
             )}
           </Box>
+          {card.copy && (
+            <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1, mt: 1 }}>
+              <Typography
+                title={card.copy.removed ? undefined : card.copy.folder}
+                sx={{ fontSize: 13, color: "text.secondary", overflowWrap: "anywhere" }}
+              >
+                {card.copy.removed ? "Its work is" : "Worked on in its own copy of the code,"} on
+                the branch <code>{card.copy.branch}</code>
+              </Typography>
+              {!card.copy.removed && !activity && (
+                <Button
+                  size="small"
+                  color="inherit"
+                  disabled={busy}
+                  onClick={() => setRemovingCopy(true)}
+                >
+                  Remove copy
+                </Button>
+              )}
+            </Box>
+          )}
           <Assignees
             card={card}
             me={me}
@@ -597,11 +620,40 @@ export function ProjectCardDialog({
             onClose={() => setLinking(false)}
           />
         )}
+        <Dialog open={removingCopy} onClose={() => setRemovingCopy(false)}>
+          <DialogContent>
+            <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Remove this card's copy?</Typography>
+            <Typography sx={{ fontSize: 14, mb: 2, overflowWrap: "anywhere" }}>
+              This deletes {card.copy?.folder}, with what git ignores there, such as installed
+              packages and .env files. What's committed stays on its branch, and the copy is made
+              again if work on the card goes on.
+            </Typography>
+            <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
+              <Button color="inherit" onClick={() => setRemovingCopy(false)}>
+                Keep it
+              </Button>
+              <Button
+                color="error"
+                variant="contained"
+                onClick={() => {
+                  setRemovingCopy(false);
+                  void attempt(() => removeCopy(project.id, card.id));
+                }}
+              >
+                Remove
+              </Button>
+            </Box>
+          </DialogContent>
+        </Dialog>
         <Dialog open={deleting} onClose={() => setDeleting(false)}>
           <DialogContent>
             <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Delete this card?</Typography>
             <Typography sx={{ fontSize: 14, mb: 2 }}>
-              Its comments go with it. Docs and conversations stay.
+              Its comments go with it. Docs and conversations stay
+              {card.copy && !card.copy.removed
+                ? `, and so does its copy of the code, in ${card.copy.folder}`
+                : ""}
+              .
             </Typography>
             <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
               <Button color="inherit" onClick={() => setDeleting(false)}>

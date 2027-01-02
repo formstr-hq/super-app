@@ -22,7 +22,7 @@ import { saveProject, type Project } from "./projects";
 const nameToKeep = (pubkey: string, name: string) =>
   name === formatNpub(pubkey) ? undefined : name;
 
-/** Create a project, or change its name, goal, folder, context file and where docs are kept and your account in it. */
+/** Create a project, or change its name, goal, folder, context file, where docs are kept and agents work, and your account in it. */
 export function ProjectDialog({
   project,
   onClose,
@@ -38,6 +38,8 @@ export function ProjectDialog({
   const [folder, setFolder] = useState(project?.folderLabel ?? project?.folder ?? "");
   const [context, setContext] = useState(project?.context ?? "");
   const [docs, setDocs] = useState<"computer" | "pages">(project?.docs ?? "computer");
+  // Projects from before this was a choice stay as they were.
+  const [copies, setCopies] = useState(project ? !!project.copies : true);
   const [account, setAccount] = useState(project?.account?.pubkey ?? "");
   const accounts = useComputerAccounts();
   const kept = project?.account?.pubkey === account ? project?.account : undefined;
@@ -61,6 +63,7 @@ export function ProjectDialog({
         folder,
         context: folder.trim() ? context : "",
         docs,
+        copies,
         // Left out unless it can be chosen here, so an older Karm isn't confused.
         ...(accounts && {
           account: account ? { pubkey: account, name: nameToKeep(account, accountName) } : null,
@@ -113,6 +116,22 @@ export function ProjectDialog({
               value={context}
               onChange={(e) => setContext(e.target.value)}
             />
+          )}
+          {folder.trim() && (
+            <TextField
+              select
+              label="Where agents work on cards"
+              value={copies ? "copies" : "folder"}
+              onChange={(e) => setCopies(e.target.value === "copies")}
+              helperText={
+                copies
+                  ? "Several agents can work at once. What each one does is on a git branch of its own, for you to merge. Only in git repositories; elsewhere they work in the project's folder."
+                  : "Agents working at the same time can overwrite each other's changes."
+              }
+            >
+              <MenuItem value="copies">Each card in its own copy of the code</MenuItem>
+              <MenuItem value="folder">All in the project's folder</MenuItem>
+            </TextField>
           )}
           <TextField
             select

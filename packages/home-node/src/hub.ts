@@ -235,6 +235,8 @@ export interface HubOptions {
   projects?: ProjectStore;
   /** Their boards (`_karm/board/*`). Needs `projects`. */
   boards?: BoardStore;
+  /** Where cards' own copies of the code go (worktrees.ts). Default: cards have none. */
+  copies?: string;
   /** Where scheduled tasks are kept (`_karm/scheduled/*`). Default: remembered until Karm stops. */
   scheduledFile?: string;
   /** Where what was asked of people's bots is kept. Default: remembered until Karm stops. */
@@ -346,6 +348,8 @@ export class AgentHub {
               this.startFor(agent, cwd, projectId, model, forOther),
             stop: (sessionId) => this.stopWork(sessionId),
             open: (sessionId, agent, cwd) => this.openFor(sessionId, agent, cwd),
+            close: (sessionId) => this.closeFor(sessionId),
+            copies: opts.copies,
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
             forOther: (sessionId) => this.forOthers.has(sessionId),
@@ -954,6 +958,7 @@ export class AgentHub {
     const projectId = this.projectFor(method, params);
     // Every conversation gets the Karm tools (at least notify_user); a project
     // conversation also gets its board.
+    let folder: string | undefined;
     const withTools = (init: RpcMessage) => {
       if (this.running.get(agentId) !== run)
         return client.device.send({
@@ -962,9 +967,30 @@ export class AgentHub {
           error: { code: -32000, message: `${run.spec.name} stopped` },
         });
       const tools = this.projectTools(init, projectId, agentId, params.sessionId);
-      forward({ ...params, mcpServers: [...(params.mcpServers ?? []), ...tools.servers] }, tools);
+      const mcpServers = [...(params.mcpServers ?? []), ...tools.servers];
+      forward({ ...params, ...(folder && { cwd: folder }), mcpServers }, tools);
     };
-    if (run.init) withTools(run.init);
+    // A card's conversation is opened where it works, wherever the device thinks that is.
+    const copy =
+      method === "session/new" ? undefined : this.cards?.copyFor(String(params?.sessionId ?? ""));
+    if (copy)
+      void copy.then(
+        (cwd) => {
+          folder = cwd;
+          return run.ready.then(withTools);
+        },
+        (e: Error) => {
+          const s = this.sessions.get(params.sessionId);
+          if (s?.replayTo === client) s.replayTo = null;
+          if (s && !this.isViewed(s.id) && !s.busy) this.sessions.delete(s.id);
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          });
+        },
+      );
+    else if (run.init) withTools(run.init);
     else void run.ready.then(withTools);
   }
 
@@ -1261,6 +1287,18 @@ export class AgentHub {
     const answer = await this.ask(id, "session/load", { sessionId, cwd, mcpServers: servers });
     if (answer.error) throw new Error(`Couldn't open its conversation: ${answer.error.message}`);
     this.session(sessionId, id).cwd ??= cwd;
+  }
+
+  /** Close a conversation in its agent, if it's open and no device is looking at it. */
+  private async closeFor(sessionId: string): Promise<void> {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    if (s.busy) throw new Error("An agent is working on this card. Stop it first.");
+    if (this.isViewed(sessionId))
+      throw new Error("Its conversation is open on one of your devices. Close it there first.");
+    clearTimeout(s.idleTimer);
+    await this.ask(s.agent, "session/close", { sessionId });
+    this.sessions.delete(sessionId);
   }
 
   /** A message of the hub's own, on the person's behalf. */
