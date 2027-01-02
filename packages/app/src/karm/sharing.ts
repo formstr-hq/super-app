@@ -3,7 +3,7 @@
  * who is on it, here; the computer keeps the board in step with a key of its own
  * (home-node/src/teamBoards.ts), so agents' work goes out with the app closed.
  */
-import { keepLeaversWork, withLeavers } from "@formstr/concord/board";
+import { copiesFilter, keepLeaversWork, withLeavers } from "@formstr/concord/board";
 import {
   mainRelays,
   SHARED_BOARD_RELAYS,
@@ -40,9 +40,41 @@ import {
   type Column,
 } from "./columns";
 import { saveProject, type Project } from "./projects";
+import { teamChanged } from "./teamChange";
+
+type ActiveSigner = Awaited<ReturnType<typeof signerManager.getSigner>>;
+/**
+ * What the signer already answered: many ask the person each time, and the same
+ * things are read over and over. Only in memory, and gone with the signer, so
+ * also after locking, signing out or changing accounts. Some never answer, when
+ * their window is closed: after a while that's taken for a no.
+ */
+const ANSWER_MS = 300_000;
+const answers = new WeakMap<ActiveSigner, Map<string, Promise<string>>>();
+function once(s: ActiveSigner, what: string, ask: () => Promise<string>): Promise<string> {
+  const known = answers.get(s) ?? new Map<string, Promise<string>>();
+  answers.set(s, known);
+  let answer = known.get(what);
+  if (!answer) {
+    let timer: ReturnType<typeof setTimeout>;
+    answer = Promise.race([
+      ask(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Your signer didn't answer.")), ANSWER_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    known.set(what, answer);
+    // Refused, or it couldn't be reached: that may be different the next time.
+    answer.catch(() => known.delete(what));
+  }
+  return answer;
+}
 
 export const signer = {
-  getPublicKey: async () => (await signerManager.getSigner()).getPublicKey(),
+  getPublicKey: async () => {
+    const s = await signerManager.getSigner();
+    return once(s, "pubkey", () => s.getPublicKey());
+  },
   signEvent: async (
     e: Parameters<Awaited<ReturnType<typeof signerManager.getSigner>>["signEvent"]>[0],
   ) => (await signerManager.getSigner()).signEvent(e),
@@ -54,7 +86,7 @@ export const signer = {
   nip44Decrypt: async (pubkey: string, text: string) => {
     const s = await signerManager.getSigner();
     if (!s.nip44Decrypt) throw new Error(NO_ENCRYPTION);
-    return s.nip44Decrypt(pubkey, text);
+    return once(s, `${pubkey} ${text}`, () => s.nip44Decrypt!(pubkey, text));
   },
 };
 const NO_ENCRYPTION = "This way of signing in can't share projects. Sign in another way.";
@@ -292,6 +324,7 @@ export async function shareProject(project: Project): Promise<KanbanBoard> {
     board = await teamSdk.changeTeam(board, { columns: inOrder(columns) });
   board = await connectComputer(project.id, board);
   unfinished.done(project.id);
+  teamChanged(board);
   return board;
 }
 
@@ -336,6 +369,8 @@ export async function compareBoard(
     { kinds: [KANBAN_KINDS.privateBoard], authors: [board.pubkey], "#d": [board.id] },
     { kinds: [KANBAN_KINDS.privateCard, KANBAN_KINDS.privateComment], authors, "#b": pointers },
     { kinds: [KANBAN_KINDS.teamChange], "#b": pointers },
+    // The work of people who were taken off it. Only organizations have these.
+    copiesFilter(board),
   ]);
 }
 
@@ -391,6 +426,10 @@ function renew(board: KanbanBoard, me: string): Promise<KanbanBoard> {
   if (!going) {
     going = keepLeaversWork(teamSdk, me, board)
       .then(() => teamSdk.renewTeamKey(board))
+      .then((renewed) => {
+        teamChanged(renewed);
+        return renewed;
+      })
       .finally(() => renewals.delete(at));
     renewals.set(at, going);
   }
@@ -480,6 +519,7 @@ export async function changePeople(
 ): Promise<KanbanBoard> {
   await meIn(project);
   const next = await changeTeam(board, change);
+  teamChanged(next);
   // It hears by itself too; this is only sooner.
   void karmRequest("share/refresh", { projectId: project.id }).catch(() => {});
   return next;
@@ -537,10 +577,14 @@ export async function changeProjectColumns(
 export async function leaveSharedBoard(board: KanbanBoard): Promise<void> {
   await teamSdk.changeTeam(board, { remove: [await signer.getPublicKey()] });
   await teamSdk.leaveBoard(board);
+  teamChanged(board, true);
 }
 
 /** Its owner's alone. What was on it stays encrypted on the relays, but nobody's app opens it. */
-export const deleteSharedBoard = (board: KanbanBoard): Promise<void> => teamSdk.deleteBoard(board);
+export async function deleteSharedBoard(board: KanbanBoard): Promise<void> {
+  await teamSdk.deleteBoard(board);
+  teamChanged(board, true);
+}
 
 /** Leave a shared project. The cards stay here, as they are now. */
 export async function leaveProject(project: Project, board: KanbanBoard): Promise<void> {
@@ -633,6 +677,7 @@ async function join({ name, invitation }: ProjectInvitation, folder?: string): P
   await connectComputer(id, board);
   await teamSdk.acceptInvitation(invitation);
   unfinished.done(invitation.coordinate);
+  teamChanged(board);
   return id;
 }
 

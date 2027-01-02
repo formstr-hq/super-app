@@ -77,6 +77,8 @@ export interface Conversations {
   /** Send a message without waiting for the answer; `turnEnded` hears about that. */
   say(sessionId: string, blocks: Said[]): void;
   busy(sessionId: string): boolean;
+  /** Was this conversation started for somebody else? It never gets this person's connections. */
+  forOther(sessionId: string): boolean;
   /** Is this person on the shared project? Throws if that can't be found out. */
   isMember(projectId: string, pubkey: string): Promise<boolean>;
   /** Upload a recording to Formstr Drive, using the login of the connected device. */
@@ -115,6 +117,16 @@ export interface AskedRun {
   ended: (how: string) => void;
 }
 
+/** Something asked of the person's bot in an organization, and allowed (botRequests.ts). */
+export interface BotAsked {
+  text: string;
+  /** Who asked, and what to call them, if it wasn't the person themselves. */
+  from?: Account;
+  called?: string;
+  /** For whom that is: whoever asked, or whose bot did. */
+  by?: Account;
+}
+
 /** How an agent's turn ended, and what it said last. */
 export interface TurnEnd {
   error?: { message: string };
@@ -137,6 +149,13 @@ export class CardWork {
   private readonly onCopies = new Map<string, Promise<unknown>>();
   /** Conversations working for a teammate right now. */
   private readonly asked = new Map<string, AskedRun & { cardId: string; waited?: boolean }>();
+  /**
+   * Conversations where the person's bot does what somebody else asked, and for
+   * whom. Only while it works on that: what they were allowed ends with it. Who
+   * goes on talking there later, or after a restart, is the person, and then
+   * their agent can't move somebody else's card.
+   */
+  private readonly botFor = new Map<string, Account>();
 
   constructor(
     private readonly projects: ProjectStore,
@@ -153,10 +172,16 @@ export class CardWork {
   // ── Whose card it is ──
 
   /** Why an agent working for someone may not move a card; undefined if it may. */
-  private notTheirs(projectId: string, card: Card, person?: Account): string | undefined {
+  private notTheirs(
+    projectId: string,
+    card: Card,
+    person?: Account,
+    /** Who asked the person's bot: the card may as well be theirs. */
+    asker?: Account,
+  ): string | undefined {
     if (!this.projects.find(projectId).shared || !person) return undefined;
     const { assignees = [] } = card;
-    if (assignees.includes(person.pubkey)) return undefined;
+    if ([person, asker].some((p) => p && assignees.includes(p.pubkey))) return undefined;
     if (!assignees.length) return "This card isn't assigned to anyone yet.";
     const who = assignedTo(card, this.boards.get(projectId).cards, person);
     return `This card is assigned to ${who}, so only they move it. You can still work on it: comment on it when you're done.`;
@@ -453,9 +478,10 @@ export class CardWork {
     const author = () => ({ agent: name, account: account() });
     // Whose words it reads as its task, rather than whose board changes it makes.
     const person = () => (sessionId && this.asked.get(sessionId)?.by) || account();
+    const asker = () => (sessionId ? this.botFor.get(sessionId) : undefined);
     const theirs = (id: unknown) => {
       const card = this.boards.card(projectId, id);
-      const wrong = this.notTheirs(projectId, card, person());
+      const wrong = this.notTheirs(projectId, card, person(), asker());
       if (wrong)
         throw new Error(
           card.assignees?.length
@@ -494,9 +520,9 @@ export class CardWork {
         if (reviewing(cardId)) throw new Error("You're reviewing this card, not working on it.");
         if (!this.projects.find(projectId).shared)
           throw new Error("This board isn't shared, so there's no need to take cards.");
-        await this.claim(projectId, cardId, person());
+        await this.claim(projectId, cardId, asker() ?? person());
         const card = this.boards.card(projectId, cardId);
-        const wrong = this.notTheirs(projectId, card, person());
+        const wrong = this.notTheirs(projectId, card, person(), asker());
         if (wrong) throw new Error(wrong);
         return card;
       },
@@ -584,6 +610,8 @@ export class CardWork {
     this.passing.delete(sessionId);
     const asked = this.asked.get(sessionId);
     this.asked.delete(sessionId);
+    const asker = this.botFor.get(sessionId);
+    this.botFor.delete(sessionId);
     asked?.ended(
       end.error
         ? `Stopped: ${end.error.message}`
@@ -614,7 +642,7 @@ export class CardWork {
         c.sessionId === sessionId &&
         (c.column === "doing" ||
           (this.before.has(sessionId) &&
-            this.notTheirs(projectId, c, person) &&
+            this.notTheirs(projectId, c, person, asker) &&
             !this.finished(projectId, c))),
     );
     for (const card of cards) {
@@ -629,7 +657,7 @@ export class CardWork {
         if (end.stopReason && end.stopReason !== "end_turn")
           note(`${agent} stopped early. Open the conversation to see how far it got.`);
         else if (!reported) note(`${agent} is done for now. Its answer is in the conversation.`);
-        this.moveIfTheirs(projectId, card.id, "review", person);
+        this.moveIfTheirs(projectId, card.id, "review", person, asker);
       }
     }
     this.before.delete(sessionId);
@@ -780,6 +808,45 @@ export class CardWork {
     }
   }
 
+  // ── Asked of the person's bot ──
+
+  /** Can a bot start on this card now? */
+  botState(projectId: string, cardId: string): "free" | "busy" | "done" | "gone" {
+    const card = this.hasProject(projectId)
+      ? this.boards.get(projectId).cards.find((c) => c.id === cardId)
+      : undefined;
+    if (!card) return "gone";
+    if (this.finished(projectId, card)) return "done";
+    return this.working(card) ? "busy" : "free";
+  }
+
+  /**
+   * Start on what was asked. The person's own goes on in the card's
+   * conversation, unless that was for somebody else. Somebody else's gets one of
+   * its own, without the person's connections, and never one where the agent has
+   * those already.
+   */
+  async botAsked(projectId: string, cardId: string, asked: BotAsked): Promise<void> {
+    const project = this.projects.find(projectId);
+    if (!project.shared?.bot) throw new Error("The bot isn't in the organization any more.");
+    const { sessionId } = this.boards.card(projectId, cardId);
+    if (!asked.from && sessionId && !this.talk.forOther(sessionId))
+      await this.reply(project, cardId, asked.text);
+    else await this.give(project, cardId, undefined, undefined, undefined, asked);
+  }
+
+  botNote(projectId: string, cardId: string, text: string): void {
+    this.note(projectId, cardId, text, this.projects.accountOf(projectId));
+    this.talk.boardChanged(projectId);
+  }
+
+  /** The bot was taken out: nothing it was doing there goes on. */
+  stopAll(projectId: string): void {
+    for (const c of this.boards.get(projectId).cards)
+      for (const sessionId of [c.sessionId, c.review?.sessionId])
+        if (sessionId && this.talk.busy(sessionId)) this.talk.stop(sessionId);
+  }
+
   /** Someone may no longer run agents here: stop theirs. */
   stopRunsOf(pubkey: string): void {
     for (const [sessionId, run] of [...this.asked])
@@ -805,6 +872,7 @@ export class CardWork {
     agentId?: string,
     model?: string,
     asked?: AskedRun,
+    bot?: BotAsked,
   ): Promise<Card> {
     const card = this.boards.card(project.id, cardId);
     if (this.working(card)) throw new Error("An agent is already working on this card.");
@@ -813,7 +881,8 @@ export class CardWork {
     let unused: CardCopy | undefined;
     try {
       const person = asked?.by ?? this.projects.accountOf(project.id);
-      await this.claim(project.id, card.id, person);
+      const asker = bot?.by;
+      await this.claim(project.id, card.id, asker ?? person);
       await this.checkNotBusyElsewhere(project.id, card.id);
       const { cwd, copy, fresh, without } = await this.placeFor(
         project,
@@ -824,9 +893,13 @@ export class CardWork {
         sessionId,
         agent,
         model: working,
-      } = await this.inTime(this.talk.start(agentId, cwd, project.id, model, !!asked));
+      } = await this.inTime(
+        this.talk.start(agentId, cwd, project.id, model, !!asked || !!bot?.from),
+      );
       // Starting takes a while, and access can be withdrawn meanwhile.
       if (asked && !asked.allowed()) throw new Error("They can no longer run agents here.");
+      if (bot && !this.projects.find(project.id).shared?.bot)
+        throw new Error("The bot isn't in the organization any more.");
       const me = this.accountIn(project.id, sessionId);
       const agentName = this.talk.agentName(agent);
       this.boards.assign(project.id, card.id, agent, sessionId, me, { agentName, model: working });
@@ -838,7 +911,8 @@ export class CardWork {
         const what = `${whose}${agentName}${working ? ` (${working})` : ""}`;
         this.note(project.id, card.id, `${accountName(asked.by, me)} gave this to ${what}.`, me);
       }
-      const next = this.moveIfTheirs(project.id, card.id, "doing", person);
+      const next = this.moveIfTheirs(project.id, card.id, "doing", person, asker);
+      if (asker) this.botFor.set(sessionId, asker);
       this.pass(next, sessionId);
       if (asked) {
         asked.began(next);
@@ -847,7 +921,8 @@ export class CardWork {
       const reader = asked?.by ?? me;
       this.send(next, sessionId, [
         { type: "text", text: cardMessage(next, reader) },
-        { type: "text", text: this.cardBriefing(project, next, reader, without) },
+        ...(bot ? [{ type: "text" as const, text: botMessage(bot, me) }] : []),
+        { type: "text", text: this.cardBriefing(project, next, reader, { without, bot }) },
       ]);
       this.talk.boardChanged(project.id);
       return next;
@@ -865,16 +940,30 @@ export class CardWork {
     this.boards.setCopy(projectId, cardId, { ...now, sessions: [...now.sessions, sessionId] });
   }
 
-  private moveIfTheirs(projectId: string, cardId: string, to: string, person?: Account): Card {
+  private moveIfTheirs(
+    projectId: string,
+    cardId: string,
+    to: string,
+    person?: Account,
+    asker?: Account,
+  ): Card {
     const card = this.boards.card(projectId, cardId);
-    return this.notTheirs(projectId, card, person) ? card : this.boards.move(projectId, cardId, to);
+    return this.notTheirs(projectId, card, person, asker)
+      ? card
+      : this.boards.move(projectId, cardId, to);
   }
 
-  private cardBriefing(project: Project, card: Card, person?: Account, without?: boolean): string {
+  private cardBriefing(
+    project: Project,
+    card: Card,
+    person?: Account,
+    { without, bot }: { without?: boolean; bot?: BotAsked } = {},
+  ): string {
     // An earlier conversation may be in the project's folder.
     const copy = card.copy?.sessions.includes(card.sessionId ?? "") ? card.copy : undefined;
-    const notTheirs = this.notTheirs(project.id, card, person);
-    return cardBriefing(project, card, person, { notTheirs, copy, without });
+    const notTheirs = this.notTheirs(project.id, card, person, bot?.by);
+    const asker = bot?.from && (bot.called ?? "they");
+    return cardBriefing(project, card, person, { notTheirs, copy, without, asker });
   }
 
   private async reply(project: Project, cardId: unknown, text: unknown): Promise<Card> {
@@ -1000,6 +1089,16 @@ function cardMessage(card: Card, me?: Account): string {
     .join("\n\n");
 }
 
+/** What was asked by tagging the bot. Somebody else's words stay marked as theirs. */
+function botMessage({ text, from, called }: BotAsked, me?: Account): string {
+  const person = me ? accountName(me, me) : "The person you work for";
+  if (!from) return `${person} tagged you on this card and asked:\n\n${text}`;
+  return (
+    `${called ?? accountName(from, me)} tagged you on this card and asked what's quoted here. ${person} allowed ` +
+    `exactly this, so do it, and nothing beyond it:\n\n${quote(text)}`
+  );
+}
+
 /** A recognisable Drive folder segment for a project or card, kept unique by a short id. */
 function folderPart(name: string, id: string): string {
   const clean = name
@@ -1042,7 +1141,14 @@ function briefing(
   card: Card,
   me: Account | undefined,
   part: string,
-  copy?: CardCopy,
+  {
+    copy,
+    asker,
+  }: {
+    copy?: CardCopy;
+    /** Who asked for what this person allowed. */
+    asker?: string;
+  } = {},
 ): string {
   const context =
     p.folder && p.context && copy && !existsSync(join(copy.cwd, p.context))
@@ -1056,7 +1162,7 @@ function briefing(
     p.status && `Where it stands: ${p.status}`,
     p.folder && p.context && `Before starting, read ${context} for context.`,
     part,
-    othersNote(card, me),
+    othersNote(card, me, asker),
     "</karm-project>",
   ]
     .filter(Boolean)
@@ -1083,7 +1189,12 @@ function cardBriefing(
   p: Project,
   card: Card,
   me: Account | undefined,
-  { notTheirs, copy, without }: { notTheirs?: string; copy?: CardCopy; without?: boolean },
+  {
+    notTheirs,
+    copy,
+    without,
+    asker,
+  }: { notTheirs?: string; copy?: CardCopy; without?: boolean; asker?: string },
 ): string {
   return briefing(
     p,
@@ -1098,7 +1209,7 @@ function cardBriefing(
       " have notify_user, notify " +
       "the person when you finish or need an answer. Put longer findings in a " +
       `markdown file in ${notesFolder(p, copy)} and link it to the card.${publishing(p)}`,
-    copy,
+    { copy, asker },
   );
 }
 
@@ -1122,6 +1233,6 @@ function reviewBriefing(p: Project, card: Card, me?: Account): string {
       "end with that as your answer. Don't move the card. Put " +
       `longer findings in a markdown file in ${notesFolder(p, copy)} and link it to the card.${publishing(p)} Save any ` +
       "screenshots or recordings there too, and give their full paths in the comment.",
-    copy,
+    { copy },
   );
 }

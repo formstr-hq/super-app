@@ -185,10 +185,13 @@ async function gitDirOf(copy: CardCopy): Promise<string> {
   return join(all, ours);
 }
 
-/** Is there anything in this folder's `.karm/` (docs.ts) besides its .gitignore? */
+/** In `.karm/` but nobody's notes: its .gitignore, and files the person attached (attachments.ts). */
+const NOT_NOTES = [".gitignore", "attachments"];
+
+/** Is there anything in this folder's `.karm/` (docs.ts) that would be missed? */
 function hasNotes(folder: string): boolean {
   try {
-    return readdirSync(join(folder, ".karm")).some((name) => name !== ".gitignore");
+    return readdirSync(join(folder, ".karm")).some((name) => !NOT_NOTES.includes(name));
   } catch {
     return false;
   }

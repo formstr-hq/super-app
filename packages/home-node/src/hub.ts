@@ -45,12 +45,16 @@ import type { RunAgent } from "@formstr/nostr-transport";
 
 import { AcceptedMessages } from "./acceptedMessages.js";
 import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
+import { hasPromptAttachments, savePromptAttachments } from "./attachments.js";
+import { accountName } from "./authors.js";
 import type { BoardStore } from "./boards.js";
 import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
+import { BotRequests } from "./botRequests.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import type { ConnectionStore } from "./connections.js";
 import type { Drive, DriveLogin } from "./driveFiles.js";
 import { DriveTools, NotAllowedHere, type Answer, type Question } from "./driveTools.js";
+import { ForOthers } from "./forOthers.js";
 import type { HomeFiles } from "./homeFiles.js";
 import { NotificationStore, type Notification, type NotificationInput } from "./notifications.js";
 import { isAllowedPagesTool, type StdioServer } from "./pagesTools.js";
@@ -235,6 +239,10 @@ export interface HubOptions {
   copies?: string;
   /** Where scheduled tasks are kept (`_karm/scheduled/*`). Default: remembered until Karm stops. */
   scheduledFile?: string;
+  /** Where what was asked of people's bots is kept. Default: remembered until Karm stops. */
+  botRequestsFile?: string;
+  /** Which conversations are for somebody else. In memory only if not given. */
+  forOthers?: ForOthers;
   /** Projects shared with other people (`_karm/share/*`), once the hub can announce changes. */
   /** How long an organization's changes wait before the person is notified. */
   waitingMs?: number;
@@ -298,6 +306,8 @@ export class AgentHub {
   private readonly tokens = new Map<string, string>();
   /** Conversations with the Pages tools we gave them. */
   private readonly withPages = new Set<string>();
+  /** Prompts are handled one at a time per conversation so files can't reorder them. */
+  private readonly promptQueues = new Map<string, Promise<void>>();
   /** What the hub asked a device (`_karm/drive/*`), waiting for its answer. */
   private readonly asked = new Map<string, { client: Client; done(msg: RpcMessage): void }>();
   private readonly drive?: DriveTools;
@@ -307,9 +317,12 @@ export class AgentHub {
   readonly team?: TeamBoards;
   /** Not there if their file can't be read. */
   readonly scheduled?: ScheduledTasks;
+  /** What was asked of the bots here, in organizations. */
+  readonly botRequests?: BotRequests;
   readonly notifications: NotificationStore;
   private readonly models: AgentModels;
   private readonly accepted: AcceptedMessages;
+  private readonly forOthers: ForOthers;
   /** Organizations' projects with changes that wait for the person. */
   private readonly waitingFor = new Map<
     string,
@@ -321,6 +334,7 @@ export class AgentHub {
     this.accepted = opts.accepted ?? new AcceptedMessages();
     this.models = opts.models ?? new AgentModels();
     this.notifications = opts.notifications ?? new NotificationStore();
+    this.forOthers = opts.forOthers ?? new ForOthers(undefined, opts.connections?.withheld());
     if (opts.drive)
       this.drive = new DriveTools(opts.drive, {
         folder: (sessionId) => this.sessions.get(sessionId)?.cwd ?? opts.workFolder(),
@@ -338,10 +352,11 @@ export class AgentHub {
             copies: opts.copies,
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
+            forOther: (sessionId) => this.forOthers.has(sessionId),
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
             unpublished: (projectId) => this.team?.unpublished?.(projectId),
             denied: (projectId) =>
-              this.team?.status(projectId)?.org ? this.team.denied(projectId) : undefined,
+              this.asksApp(projectId) ? this.team!.denied(projectId) : undefined,
             upToDate: (projectId, cardId) => this.team?.upToDate?.(projectId, cardId),
             uploadMedia: async (peer, grant, file) => {
               if (!opts.drive)
@@ -384,6 +399,51 @@ export class AgentHub {
       },
       (projectId, enough) => this.askApp(projectId, enough),
     );
+    const { team, cards } = this;
+    const { projects, boards } = opts;
+    if (!team || !cards || !projects || !boards) return;
+    const requests = new BotRequests({
+      file: opts.botRequestsFile,
+      cards,
+      project: (id) => {
+        const { name, shared } = projects.find(id);
+        return { name, account: projects.accountOf(id), bot: !!shared?.bot };
+      },
+      cardTitle: (projectId, cardId) => boards.card(projectId, cardId).title,
+      refresh: (projectId) => team.refreshBot(projectId),
+      notify: (ask) =>
+        this.notify({
+          title: ask.late
+            ? "Your bot got a request while this computer was off"
+            : `${accountName(ask.from)} asks your bot to do something`,
+          body: `Open Karm to allow it or not. Project: ${ask.project}`,
+          kind: "organization",
+          projectId: ask.projectId,
+          cardId: ask.cardId,
+        }).id,
+      clear: (notificationId) => {
+        this.clearNotification(notificationId);
+        // Nor is it shown later to a device that was away.
+        if (notificationId) this.notifications.remove(notificationId);
+      },
+      changed: () => this.announceBotAsks(),
+      log: opts.log,
+    });
+    this.botRequests = requests;
+    team.onBotRead = (projectId, read) => requests.heard(projectId, read);
+    team.onBot = (projectId, here) => requests.bot(projectId, here);
+  }
+
+  /** An organization's project where the person's app asks about each change, as their bot isn't in there. */
+  private asksApp(projectId: string): boolean {
+    const status = this.team?.status(projectId);
+    return !!status?.org && !status.bot;
+  }
+
+  private announceBotAsks(): void {
+    const asks = this.botRequests?.asks() ?? [];
+    for (const c of this.clients.values())
+      c.device.send({ jsonrpc: "2.0", method: "_karm/bot/asks", params: { asks } });
   }
 
   /** An agent's call to the Karm tools. Undefined if the token opens nothing. */
@@ -420,6 +480,10 @@ export class AgentHub {
       ...(this.drive && {
         drive: (name: string, args: Record<string, unknown>) => {
           if (!sessionId) throw new Error("This conversation isn't open in Karm.");
+          if (this.forOthers.has(sessionId))
+            throw new Error(
+              "The person's Drive stays closed here: this conversation is for somebody else, or Karm can't tell.",
+            );
           const call = new AbortController();
           const key = callKey(token, (msg as RpcMessage).id);
           this.calls.set(key, call);
@@ -680,6 +744,19 @@ export class AgentHub {
             error: { code: -32000, message: e.message },
           }),
       );
+    if (method.startsWith("_karm/bot/"))
+      return void (
+        this.botRequests?.request(method, msg.params ?? {}) ??
+        Promise.reject(new Error("There are no bots on this computer."))
+      ).then(
+        (result) => client.device.send({ jsonrpc: "2.0", id: msg.id, result }),
+        (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32000, message: e.message },
+          }),
+      );
     if (method.startsWith("_karm/scheduled/"))
       return void (
         this.scheduled?.request(method, msg.params ?? {}) ??
@@ -786,33 +863,85 @@ export class AgentHub {
       return;
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const forward = (params: any, tools?: ProjectTools) => {
+      const id = this.nextId("d");
+      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, tools });
+      run.link.send({ jsonrpc: "2.0", id, method, params });
+    };
     if (method === "session/prompt" && params?.sessionId) {
-      const s = this.session(params.sessionId, agentId);
-      const queued = s.prompts > 0;
-      const steer = msg.params?._meta?.karm?.steer === true;
-      if (messageId) {
-        this.accepted.add(messageId);
-        this.sayAccepted(client, messageId);
-      }
-      this.promptStarted(params.sessionId, params.prompt ?? [], client, messageId);
-      if (queued) {
-        // An agent runs one prompt at a time; this one goes as soon as it's free.
-        const id = this.nextId("d");
-        const pending: Pending = {
-          agent: agentId,
-          client,
-          clientId: msg.id!,
-          method,
-          params,
-        };
-        this.pending.set(id, pending);
-        if (steer) {
-          s.queued.unshift({ id, pending });
-          this.cancelTurn(params.sessionId, s);
-        } else {
-          s.queued.push({ id, pending });
-          this.announce();
+      const sessionId = params.sessionId as string;
+      const begin = (prompt: unknown[], requestParams: typeof params): boolean => {
+        const s = this.session(sessionId, agentId);
+        const queued = s.prompts > 0;
+        const steer = msg.params?._meta?.karm?.steer === true;
+        if (messageId) {
+          this.accepted.add(messageId);
+          this.sayAccepted(client, messageId);
         }
+        this.promptStarted(sessionId, prompt as Array<{ type: string }>, client, messageId);
+        if (queued) {
+          // An agent runs one prompt at a time; this one goes as soon as it's free.
+          const id = this.nextId("d");
+          const pending: Pending = {
+            agent: agentId,
+            client,
+            clientId: msg.id!,
+            method,
+            params: requestParams,
+          };
+          this.pending.set(id, pending);
+          if (steer) {
+            s.queued.unshift({ id, pending });
+            this.cancelTurn(sessionId, s);
+          } else {
+            s.queued.push({ id, pending });
+            this.announce();
+          }
+          return true;
+        }
+        return false;
+      };
+      const hasFiles = hasPromptAttachments(params.prompt);
+      const previous = this.promptQueues.get(sessionId);
+      if (!hasFiles && !previous) {
+        // Nothing waiting on files: the common path stays synchronous.
+        if (begin(params.prompt ?? [], params)) return;
+      } else {
+        const fail = (e: Error) =>
+          client.device.send({
+            jsonrpc: "2.0",
+            id: msg.id!,
+            error: { code: -32000, message: e.message },
+          });
+        const handle = async () => {
+          let prompt = (params.prompt ?? []) as unknown[];
+          if (hasPromptAttachments(prompt)) {
+            // Attachments belong on the computer the agent runs on; save them in
+            // this conversation's folder before it sees the message. Prompts for
+            // the same conversation wait here, so a later text can't overtake it.
+            const cwd = this.sessions.get(sessionId)?.cwd ?? this.opts.workFolder();
+            try {
+              prompt = await savePromptAttachments(cwd, prompt, messageId);
+            } catch (e) {
+              fail(e as Error);
+              return;
+            }
+            if (!this.clients.has(client.device.id)) return;
+          }
+          if (this.running.get(agentId) !== run) {
+            fail(new Error(`${run.spec.name} stopped`));
+            return;
+          }
+          const requestParams = { ...params, prompt };
+          if (begin(prompt, requestParams)) return;
+          forward(requestParams);
+        };
+        const work = (previous ?? Promise.resolve()).then(handle, handle).catch(() => {});
+        this.promptQueues.set(sessionId, work);
+        void work.finally(() => {
+          if (this.promptQueues.get(sessionId) === work) this.promptQueues.delete(sessionId);
+        });
         return;
       }
     }
@@ -822,12 +951,6 @@ export class AgentHub {
     }
     if (method === "session/new" || method === "session/resume") this.view(client, null);
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const forward = (params: any, tools?: ProjectTools) => {
-      const id = this.nextId("d");
-      this.pending.set(id, { agent: agentId, client, clientId: msg.id!, method, params, tools });
-      run.link.send({ jsonrpc: "2.0", id, method, params });
-    };
     // Only opening one hands out tools: for anything else there's no project to
     // look up, and the conversation would lose its board.
     if (method !== "session/new" && method !== "session/load" && method !== "session/resume")
@@ -901,7 +1024,8 @@ export class AgentHub {
     const { servers, token } = this.boardTools(init, projectId, agent, sessionId);
     const pages = projectId ? this.pagesTools(projectId) : undefined;
     if (sessionId) this.notePages(sessionId, !!pages);
-    const own = forOther ? [] : (this.opts.connections?.servers(projectId, sessionId) ?? []);
+    const closed = forOther || (!!sessionId && this.forOthers.has(sessionId));
+    const own = closed ? [] : (this.opts.connections?.servers(projectId, sessionId) ?? []);
     return { servers: [...servers, ...(pages ? [pages] : []), ...own], token, pages: !!pages };
   }
 
@@ -988,7 +1112,16 @@ export class AgentHub {
       throw new Error(answer.error?.message ?? "The agent couldn't start.");
     }
     // Also not when it's opened again later.
-    if (forOther) this.opts.connections?.withhold(sessionId);
+    if (forOther) {
+      try {
+        this.forOthers.add(sessionId);
+        // Also for an older Karm, if this computer goes back to one.
+        this.opts.connections?.withhold(sessionId);
+      } catch (e) {
+        if (tools.token) this.grants.delete(tools.token);
+        throw e;
+      }
+    } else this.forOthers.mine(sessionId);
     this.models.note(id, answer.result);
     const setup = (await this.applyDefaults(id, answer.result)) as SessionSetup;
     let working: string | undefined;
@@ -1380,7 +1513,7 @@ export class AgentHub {
     const project = this.opts.projects?.list().find((p) => p.id === projectId);
     const waits = () => !!this.team?.status(projectId)?.waiting;
     const before = this.waitingFor.get(projectId);
-    if (!project?.shared?.org || !waits()) {
+    if (!project || !this.asksApp(projectId) || !waits()) {
       clearTimeout(before?.timer);
       this.clearNotification(before?.notificationId);
       this.waitingFor.delete(projectId);
@@ -1862,6 +1995,7 @@ export class AgentHub {
         }
         if (ok && msg.result?.sessionId) {
           const projectId = this.projectFor("session/new", p.params);
+          this.forOthers.mine(msg.result.sessionId);
           this.belongsTo(projectId, msg.result.sessionId, p.tools);
         }
         break;

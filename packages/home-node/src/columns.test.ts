@@ -60,6 +60,7 @@ function setup() {
     close: async () => {},
     say: () => {},
     busy: () => false,
+    forOther: () => false,
     agentName: () => "Claude",
     isMember: async () => true,
     boardChanged: () => {},

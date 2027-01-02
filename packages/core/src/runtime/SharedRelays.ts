@@ -1,4 +1,4 @@
-import { matchFilter, type Event, type Filter } from "nostr-tools";
+import { finalizeEvent, matchFilter, type Event, type Filter } from "nostr-tools";
 import { Relay } from "nostr-tools/relay";
 
 import type { NostrRuntimeContract, SubscribeOptions } from "./contract";
@@ -103,6 +103,30 @@ const RETRY_MS = [10_000, 60_000, 300_000];
 const FINAL =
   /^(blocked|invalid|pow|restricted|replaced|duplicate|auth-required)|too (large|big|long)|created_at/i;
 
+/** What the library knows but keeps to itself. */
+interface Inside {
+  authPromise?: unknown;
+  openEventPublishes: Map<string, unknown>;
+}
+const inside = (relay: Relay) => relay as unknown as Inside;
+
+const TOO_FAST = /rate.?limit|too many messages/i;
+/** A relay has long handled something sent this long ago. */
+const HANDLED_MS = 3_000;
+/** The longest to wait before sending what a relay dropped again. */
+const AGAIN_MS = 10_000;
+const BUSY = "is getting too much from here right now";
+
+/** Some relays only give out certain kinds to whoever they're from, who has to sign in (NIP-42). */
+const SIGN_IN = /auth-required/i;
+const NOT_SIGNED_IN = "auth-required: not signed in for all of it";
+interface SignedIn {
+  /** Kinds it wanted a sign-in for. */
+  kinds: Set<number>;
+  /** Whether it took the sign-in, for each address. Some take only one on a connection. */
+  as: Map<string, Promise<boolean>>;
+}
+
 interface Link {
   relay?: Relay;
   opening?: Promise<Relay>;
@@ -174,6 +198,12 @@ export class SharedRelays implements NostrRuntimeContract {
   /** Which relay has, or is being sent, which event. */
   private readonly copies = new Set<string>();
   private own: { event: Event; at: number }[] = [];
+  private keys = new Map<string, Uint8Array>();
+  private readonly signedIn = new WeakMap<Relay, SignedIn>();
+  /** When it last said we're sending too fast. */
+  private readonly tooFast = new WeakMap<Relay, number>();
+  /** Then it's only asked if no other relay answers. Longer each time it says so again. */
+  private readonly busy = new WeakMap<Relay, { until: number; times: number }>();
   private current: RelaysStatus;
   private stopped = false;
 
@@ -194,7 +224,13 @@ export class SharedRelays implements NostrRuntimeContract {
     for (const link of this.links.values()) {
       link.failures = 0;
       link.restUntil = 0;
+      if (link.relay) this.busy.delete(link.relay);
     }
+  }
+
+  /** Keys of addresses we write under, for relays that only give what's there to its author. */
+  signInAs(keys: { pk: string; sk: Uint8Array }[]): void {
+    this.keys = new Map(keys.map(({ pk, sk }) => [pk, sk]));
   }
 
   /** The first of these that answers right now, in the order given. */
@@ -271,9 +307,14 @@ export class SharedRelays implements NostrRuntimeContract {
     const copied = this.isCopied(filter);
     const asked = this.known(relays);
     const urls = copied ? this.known([...relays, ...(this.options.main ?? [])]) : asked;
-    const answers = await Promise.all(
-      urls.map((url) => this.ask(url, filter, timeoutMs).catch(() => null)),
-    );
+    const askEach = (insist?: boolean) =>
+      Promise.all(urls.map((url) => this.ask(url, filter, timeoutMs, insist).catch(() => null)));
+    let answers = await askEach();
+    const isBusy = (url: string) => {
+      const { relay } = this.linkOf(url);
+      return !!relay && Date.now() < (this.busy.get(relay)?.until ?? 0);
+    };
+    if (answers.every((a) => a === null) && urls.some(isBusy)) answers = await askEach(true);
     const heard = unique(answers.flatMap((a) => a ?? []));
     if (heard.length) this.options.cache?.write(heard);
 
@@ -366,12 +407,22 @@ export class SharedRelays implements NostrRuntimeContract {
     const settled = (url: string) => {
       if (waiting.delete(url) && waiting.size === 0) options.onEose?.();
     };
-    const start = async (url: string) => {
+    const start = async (url: string, refused = false) => {
       if (over || this.stopped) return;
       try {
         const relay = await this.link(url);
+        const allowed = await this.maySee(relay, filters);
         if (over) return;
+        if (!allowed) {
+          settled(url);
+          const wait = this.saidTooFast(relay) ? REST_MS[0] : REST_MS[2];
+          this.later(wait, () => void start(url));
+          return;
+        }
+        // Nobody waits longer for it. The library would call it answered then, and not ask again.
+        this.later(ANSWER_MS, () => settled(url));
         const sub = relay.subscribe(filters, {
+          eoseTimeout: LONGEST_MS,
           onevent: (event) => {
             // Our own changes aren't news.
             if (seen.has(event.id) || this.own.some((o) => o.event.id === event.id)) return;
@@ -379,7 +430,11 @@ export class SharedRelays implements NostrRuntimeContract {
             options.onEvent?.(event);
           },
           oneose: () => settled(url),
-          onclose: () => {
+          onclose: (reason) => {
+            if (!over && !refused && SIGN_IN.test(reason)) {
+              this.wantsSignIn(relay, filters);
+              return void start(url, true);
+            }
             settled(url);
             if (!over) this.later(REST_MS[0], () => void start(url));
           },
@@ -439,8 +494,76 @@ export class SharedRelays implements NostrRuntimeContract {
     return [...new Map(urls.map((url) => [same(url), ours(url)])).values()];
   }
 
-  private async ask(url: string, filter: Filter, timeoutMs: number): Promise<Event[]> {
+  private async ask(
+    url: string,
+    filter: Filter,
+    timeoutMs: number,
+    insist = false,
+  ): Promise<Event[]> {
     const relay = await this.link(url);
+    if (!insist && Date.now() < (this.busy.get(relay)?.until ?? 0)) throw new Error(BUSY);
+    for (let refused = false; ; refused = true) {
+      if (!(await this.maySee(relay, [filter]))) throw new Error(NOT_SIGNED_IN);
+      try {
+        return await this.askOnce(url, relay, filter, timeoutMs);
+      } catch (e) {
+        if (refused || !SIGN_IN.test(reasonOf(e))) throw e;
+        this.wantsSignIn(relay, [filter]);
+      }
+    }
+  }
+
+  private saidTooFast = (relay: Relay) =>
+    Date.now() - (this.tooFast.get(relay) ?? 0) < ANSWER_MS + 1000;
+
+  private signInsOf(relay: Relay): SignedIn {
+    const known = this.signedIn.get(relay) ?? { kinds: new Set(), as: new Map() };
+    this.signedIn.set(relay, known);
+    return known;
+  }
+
+  private wantsSignIn(relay: Relay, filters: Filter[]): void {
+    const { kinds } = this.signInsOf(relay);
+    for (const kind of filters.flatMap((f) => f.kinds ?? [])) kinds.add(kind);
+  }
+
+  /**
+   * Signs in first if it has to. Once signed in as anyone, a relay leaves out
+   * what's from others without a word. That would look like there's nothing, so
+   * then it isn't asked at all.
+   */
+  private async maySee(relay: Relay, filters: Filter[]): Promise<boolean> {
+    const { kinds } = this.signInsOf(relay);
+    const closed = filters.filter((f) => f.kinds?.some((k) => kinds.has(k)));
+    if (closed.some((f) => !f.authors?.length)) return false;
+    const authors = new Set(closed.flatMap((f) => f.authors ?? []));
+    if ([...authors].some((pk) => !this.keys.has(pk))) return false;
+    const taken = await Promise.all([...authors].map((pk) => this.signIn(relay, pk)));
+    return taken.every(Boolean);
+  }
+
+  private signIn(relay: Relay, pk: string): Promise<boolean> {
+    const { as } = this.signInsOf(relay);
+    const before = as.get(pk);
+    if (before) return before;
+    const sk = this.keys.get(pk)!;
+    const taken = relay
+      .auth(async (event) => finalizeEvent(event, sk))
+      .then(
+        () => true,
+        (e) => {
+          // No answer isn't a no.
+          if (/timed out/.test(reasonOf(e))) as.delete(pk);
+          return false;
+        },
+      );
+    // The library signs in once for each connection, and gives that answer from then on.
+    inside(relay).authPromise = undefined;
+    as.set(pk, taken);
+    return taken;
+  }
+
+  private askOnce(url: string, relay: Relay, filter: Filter, timeoutMs: number): Promise<Event[]> {
     return new Promise((resolve, reject) => {
       const found: Event[] = [];
       let done = false;
@@ -449,11 +572,14 @@ export class SharedRelays implements NostrRuntimeContract {
         done = true;
         clearTimeout(timer);
         sub.close();
-        this.note(url, problem);
+        // Wanting a sign-in for some things doesn't make it a relay that's out of order.
+        if (!SIGN_IN.test(problem ?? "")) this.note(url, problem);
         if (problem === undefined) resolve(found);
         else reject(new Error(problem));
       };
       const giveUp = () => {
+        // It isn't dead, so what we're subscribed to there stays. Others answer meanwhile.
+        if (this.saidTooFast(relay)) return finish(BUSY);
         finish(SILENT);
         this.distrust(url, relay);
       };
@@ -516,7 +642,7 @@ export class SharedRelays implements NostrRuntimeContract {
       try {
         await relay.publish(event);
       } catch (e) {
-        if (/timed out/.test(reasonOf(e))) this.distrust(url, relay);
+        if (/timed out/.test(reasonOf(e)) && !this.saidTooFast(relay)) this.distrust(url, relay);
         throw e;
       }
     });
@@ -569,7 +695,7 @@ export class SharedRelays implements NostrRuntimeContract {
 
   private async open(url: string, link: Link): Promise<Relay> {
     const relay = new Relay(url);
-    relay.onnotice = () => {};
+    this.sendAgainIfTooFast(relay);
     try {
       await relay.connect({ timeout: CONNECT_MS });
       if (link.failures > 0) await answers(relay);
@@ -586,6 +712,53 @@ export class SharedRelays implements NostrRuntimeContract {
     link.failures = 0;
     this.note(url);
     return relay;
+  }
+
+  /**
+   * relay.formstr.app drops what comes too fast. It says so, but not what it
+   * dropped, so everything it hasn't answered goes again. Otherwise it looks dead.
+   */
+  private sendAgainIfTooFast(relay: Relay): void {
+    /** By subscription or event. Closing a subscription takes the place of asking. */
+    const sent = new Map<string, { type: string; message: string; at: number }>();
+    const send = relay.send.bind(relay);
+    const handled = (id: string) => {
+      const { type, at } = sent.get(id)!;
+      // Nothing answers this one.
+      if (type === "CLOSE") return Date.now() - at > HANDLED_MS;
+      if (type === "REQ") return relay.openSubs.get(id)?.eosed ?? true;
+      return !inside(relay).openEventPublishes.has(id);
+    };
+    const tidy = () => [...sent.keys()].filter(handled).forEach((id) => sent.delete(id));
+    relay.send = (message) => {
+      const [type, what] = JSON.parse(message) as [string, string | Event];
+      if (sent.size > 100) tidy();
+      sent.set(typeof what === "string" ? what : what.id, { type, message, at: Date.now() });
+      return send(message);
+    };
+    let waiting = false;
+    let tries = 0;
+    relay.onnotice = (notice) => {
+      if (!TOO_FAST.test(notice)) return;
+      const now = Date.now();
+      // What we send again counts too, so less and less often.
+      if (now - (this.tooFast.get(relay) ?? 0) > 2 * AGAIN_MS) tries = 0;
+      this.tooFast.set(relay, now);
+      const before = this.busy.get(relay);
+      if (!before || now >= before.until) {
+        const times = before && now - before.until < LONGEST_MS ? before.times + 1 : 0;
+        const until = now + REST_MS[Math.min(times, REST_MS.length - 1)];
+        this.busy.set(relay, { until, times });
+      }
+      if (waiting) return;
+      waiting = true;
+      const seconds = Number(/(\d+) ?s/.exec(notice)?.[1] ?? 1);
+      this.later(Math.min(seconds * 1000 * 2 ** tries++, AGAIN_MS) + 100, () => {
+        waiting = false;
+        tidy();
+        for (const { message } of sent.values()) send(message).catch(() => {});
+      });
+    };
   }
 
   private later(ms: number, what: () => void): void {

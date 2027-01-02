@@ -1,4 +1,5 @@
 import { CALENDAR_KINDS } from "@formstr/calendar-sdk";
+import { COPY } from "@formstr/concord/board";
 import { KANBAN_KINDS } from "@formstr/kanban-sdk";
 import { EventDB, defaultPrunePolicy } from "@formstr/local-relay";
 import { makeEvent } from "@formstr/local-relay/testkit";
@@ -54,6 +55,8 @@ describe("appPrunePolicy", () => {
     for (const kind of [14083, 34578, 32679]) {
       expect(isCovered(kind)).toBe(true);
     }
+    // As long as the cards they're copies of.
+    expect(appPrunePolicy().protectedKinds.has(COPY)).toBe(true);
   });
 
   it("keeps a long-untouched calendar list that the default policy would delete", () => {

@@ -1,6 +1,7 @@
 import { Box, Button, Switch, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 
+import { useAlerts } from "../../karm/chat/alerts";
 import {
   notificationPermission,
   readBackgroundNotificationsEnabled,
@@ -21,6 +22,7 @@ export function NotificationSettings() {
   const [background, setBackground] = useState(readBackgroundNotificationsEnabled());
   const [permission, setPermission] = useState<NotificationPermissionStatus>("default");
   const [busy, setBusy] = useState(false);
+  const { messages, calls, change } = useAlerts();
 
   useEffect(() => {
     let live = true;
@@ -66,15 +68,15 @@ export function NotificationSettings() {
       ? "This device can't show system alerts; notifications still appear inside Karm."
       : permission === "granted"
         ? isPhoneApp()
-          ? "Agent updates and requests on this device."
-          : "Agent updates and requests, on all your devices."
+          ? "Agent updates, messages and calls on this device."
+          : "Agent updates, messages and calls."
         : permission === "denied"
           ? "System alerts are blocked in this device's settings."
-          : "Allow Karm to show agent updates on this device.";
+          : "Allow Karm to show agent updates, messages and calls on this device.";
 
   const backgroundHint =
     permission === "granted"
-      ? "Keeps a connection open in the background. Uses more battery."
+      ? "Everything arrives at once, and calls ring. Uses more battery. Without it, the phone looks for new messages about every 15 minutes, and calls don’t ring."
       : "Needs system notifications allowed above first.";
 
   return (
@@ -99,13 +101,32 @@ export function NotificationSettings() {
           />
         </Box>
       </Row>
+      <Row
+        title="Chat messages"
+        hint="From your projects’ chats. A chat can also be muted by itself."
+      >
+        <Switch
+          checked={messages}
+          disabled={!enabled}
+          onChange={(e) => change({ messages: e.target.checked })}
+          inputProps={{ "aria-label": "Chat messages" }}
+        />
+      </Row>
+      <Row title="Calls" hint="Ring when someone starts a call in a project’s chat.">
+        <Switch
+          checked={calls}
+          disabled={!enabled}
+          onChange={(e) => change({ calls: e.target.checked })}
+          inputProps={{ "aria-label": "Calls" }}
+        />
+      </Row>
       {isPhoneApp() && (
-        <Row title="Notify me in the background" hint={backgroundHint}>
+        <Row title="Stay connected in the background" hint={backgroundHint}>
           <Switch
             checked={background}
             disabled={!enabled || permission !== "granted"}
             onChange={(e) => toggleBackground(e.target.checked)}
-            inputProps={{ "aria-label": "Notify me in the background" }}
+            inputProps={{ "aria-label": "Stay connected in the background" }}
           />
         </Row>
       )}

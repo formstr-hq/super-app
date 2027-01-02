@@ -243,7 +243,13 @@ export const requestReview = (
 export interface CardWrites {
   addCard: typeof addCard;
   updateCard: typeof updateCard;
-  commentOnCard: typeof commentOnCard;
+  /** `mentions`: bots it asks for something. Only where the person signs it. */
+  commentOnCard: (
+    projectId: string,
+    cardId: string,
+    text: string,
+    mentions?: string[],
+  ) => Promise<unknown>;
   linkToCard: typeof linkToCard;
   unlinkFromCard: typeof unlinkFromCard;
   deleteCard: typeof deleteCard;

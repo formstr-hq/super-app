@@ -138,6 +138,9 @@ describe("removing a copy", () => {
     await expect(removeCopy(copy)).rejects.toThrow(/notes/);
     expect(existsSync(join(copy.folder, ".karm/notes.md"))).toBe(true);
     rmSync(join(copy.folder, ".karm/notes.md"));
+    // What the person attached in a chat is still where they took it from.
+    mkdirSync(join(copy.folder, ".karm/attachments/m1"), { recursive: true });
+    writeFileSync(join(copy.folder, ".karm/attachments/m1/photo.png"), "x");
     await removeCopy(copy);
     expect(existsSync(copy.folder)).toBe(false);
   });

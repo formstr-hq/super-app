@@ -94,6 +94,94 @@ describe("AcpClient", () => {
     await client.close();
   });
 
+  it("sends images and files with a turn and reads them back from updates", async () => {
+    const { a, b } = duplexPair();
+    let sentPrompt: RpcParams | undefined;
+    const peer = new JsonRpcPeer(b, {
+      requests: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {} }),
+        "session/new": () => ({ sessionId: "s1" }),
+        "session/prompt": (params) => {
+          sentPrompt = params;
+          const u = (content: RpcParams) =>
+            peer.notify("session/update", {
+              sessionId: "s1",
+              update: { sessionUpdate: "user_message_chunk", content },
+            });
+          u({ type: "text", text: "look" });
+          u({ type: "image", data: "cG5n", mimeType: "image/png" });
+          u({
+            type: "resource_link",
+            uri: "file:///work/notes.txt",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            size: 12,
+          });
+          return { stopReason: "end_turn" };
+        },
+      },
+    });
+    const text: string[] = [];
+    const attachments: Array<{ name: string; kind: string; uri?: string; data?: string }> = [];
+    const client = new AcpClient(a, {
+      onUserChunk: (t) => text.push(t),
+      onUserAttachment: (attachment) => attachments.push(attachment),
+    });
+    await client.connect();
+    await client.prompt("look", undefined, "m1", undefined, [
+      {
+        id: "a1",
+        name: "shot.png",
+        mime: "image/png",
+        size: 3,
+        kind: "image",
+        data: "cG5n",
+      },
+      {
+        id: "a2",
+        name: "notes.txt",
+        mime: "text/plain",
+        size: 5,
+        kind: "file",
+        data: "aGVsbG8=",
+      },
+    ]);
+    expect(sentPrompt?.prompt).toEqual([
+      { type: "text", text: "look" },
+      { type: "image", data: "cG5n", mimeType: "image/png" },
+      {
+        type: "resource",
+        resource: {
+          uri: "file:///shot.png",
+          name: "shot.png",
+          mimeType: "image/png",
+          blob: "cG5n",
+        },
+      },
+      {
+        type: "resource",
+        resource: {
+          uri: "file:///notes.txt",
+          name: "notes.txt",
+          mimeType: "text/plain",
+          blob: "aGVsbG8=",
+        },
+      },
+    ]);
+    expect(text).toEqual(["look"]);
+    expect(attachments).toMatchObject([
+      { name: "Image", kind: "image", mime: "image/png", data: "cG5n" },
+      {
+        name: "notes.txt",
+        kind: "file",
+        mime: "text/plain",
+        size: 12,
+        uri: "file:///work/notes.txt",
+      },
+    ]);
+    await client.close();
+  });
+
   it("cancels a permission request when the UI declines", async () => {
     const { a, b } = duplexPair();
     fakeAgent(b);

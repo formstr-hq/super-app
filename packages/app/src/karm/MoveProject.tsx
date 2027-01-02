@@ -151,7 +151,9 @@ export function MoveProject({ project, onClose }: { project: Project; onClose: (
         <Typography>
           Everyone in {org.name} will see this project’s cards and comments, and can change its
           cards. Its folder, files and conversations stay on your computer. It can’t be moved back
-          yet.
+          yet.{" "}
+          {shared &&
+            "It starts a new chat there. Messages so far stay readable for those who were on it."}
         </Typography>
         {shared && !people && !problem && (
           <CircularProgress size={22} aria-label="Loading people" sx={{ mt: 2 }} />

@@ -1,3 +1,4 @@
+import type { Org } from "@formstr/concord";
 import {
   Box,
   Button,
@@ -25,6 +26,8 @@ import {
   useCardActivity,
   type ProjectCard,
 } from "./boards";
+import { useChatStore } from "./chat/chatStore";
+import { ProjectChat } from "./chat/ProjectChat";
 import { ColumnsContext, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { DeleteProject } from "./DeleteProject";
@@ -33,7 +36,7 @@ import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote, MoveProject, useMoveTargets } from "./MoveProject";
 import { OrgPeople } from "./OrgPeople";
-import { chooseOrg, useOrgs, useOrgsStore } from "./orgs";
+import { chooseOrg, letBotIn, useBots, useOrgs, useOrgsStore } from "./orgs";
 import { ownWrites } from "./orgSync";
 import { PeopleDialog } from "./PeopleDialog";
 import { ProjectBoard } from "./ProjectBoard";
@@ -146,7 +149,7 @@ function Kept({
   );
 }
 
-type View = "overview" | "board" | "docs";
+type View = "overview" | "board" | "docs" | "chat";
 
 /** What needs you first, then the board and docs in brief. */
 function Glance({
@@ -359,9 +362,11 @@ export function ProjectPage() {
     [id, orgId, coordinate, owner, removed],
   );
   const board = useBoard(id ?? "", own?.move);
+  const bots = useBots(removed ? undefined : orgId);
   const onComputer = useContext(CardWritesContext);
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
+  const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
   // In the address, so Back works and a card can be reopened.
   const go = ({ tab, card, doc }: { tab?: View; card?: string; doc?: string }) =>
     setParams({
@@ -407,7 +412,12 @@ export function ProjectPage() {
   // A computer with an older Karm has projects but no boards or docs.
   const older = !project.cards;
   const asked = params.get("tab");
-  const view: View = !older && (asked === "board" || asked === "docs") ? asked : "overview";
+  // Every shared project has one.
+  const room = project.shared && !project.shared.removed ? project.shared.coordinate : undefined;
+  const view: View =
+    !older && (asked === "board" || asked === "docs" || (asked === "chat" && room))
+      ? (asked as View)
+      : "overview";
   const cards = board.cards ?? [];
   const card = cards.find((c) => c.id === params.get("card"));
   const doc = params.get("doc");
@@ -468,14 +478,20 @@ export function ProjectPage() {
             label={project.cards?.review ? `Board · ${project.cards.review} to review` : "Board"}
           />
           <Tab value="docs" label="Docs" />
+          {room && <Tab value="chat" label={unread ? `Chat · ${unread} new` : "Chat"} />}
         </Tabs>
       )}
       <Problem text={problem ?? (older ? null : board.problem)} />
+      {view === "chat" && room && <ProjectChat room={room} account={project.account?.pubkey} />}
       {project.shared && !project.shared.org && !project.shared.removed && !moving && (
         <MovedNote key={project.id} coordinate={project.shared.coordinate} project={project} />
       )}
-      {project.shared && (
+      {project.shared && view !== "chat" && (
         <SharedNote project={project} shared={project.shared} onChecked={board.reload} />
+      )}
+
+      {org && project.shared && !project.shared.bot && !project.shared.removed && (
+        <LetBotIn org={org} projectId={project.id} />
       )}
 
       {view === "board" && !board.cards && !board.problem && (
@@ -605,6 +621,7 @@ export function ProjectPage() {
               : undefined
           }
           me={project.shared && project.account?.pubkey}
+          bots={bots}
           loadPeople={
             project.shared && !project.shared.removed ? () => peopleIn(project) : undefined
           }
@@ -640,6 +657,34 @@ export function ProjectPage() {
         <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
       </PublishingContext.Provider>
     </ColumnsContext.Provider>
+  );
+}
+
+/** Until the person's bot is in the organization, this app asks about everything their agents change there. */
+function LetBotIn({ org, projectId }: { org: Org; projectId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const letIn = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await letBotIn(org, projectId);
+    } catch (e) {
+      setProblem(message(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Box sx={{ my: 1 }}>
+      <Typography sx={{ fontSize: 14 }}>
+        Your bot doesn’t work on this project yet, so you’re asked about each thing your agents
+        change here.
+      </Typography>
+      <Button size="small" disabled={busy} onClick={() => void letIn()} sx={{ ml: -0.5 }}>
+        {busy ? "Adding your bot…" : "Add your bot"}
+      </Button>
+      <Problem text={problem} />
+    </Box>
   );
 }
 

@@ -57,9 +57,10 @@ export interface Project {
   account?: Account;
   /**
    * Shared with other people: its board's address and first key. Never sent with the project.
-   * In an organization, that has the keys, and `key` is empty.
+   * In an organization, that has the keys, and `key` is empty. With `bot`, this
+   * computer is in there as the account's bot; without, their app asks and signs.
    */
-  shared?: { coordinate: string; key: string; org?: string };
+  shared?: { coordinate: string; key: string; org?: string; bot?: boolean };
   /** Conversations someone chose to keep with the project. */
   conversations: KeptConversation[];
   createdAt: string;

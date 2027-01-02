@@ -7,10 +7,13 @@ import { projectNames } from "./AddToProject";
 import { useAgentStore } from "./agentStore";
 import { assignedTo } from "./assignees";
 import { useBoards, useCardActivity, type ProjectCard } from "./boards";
+import { useChatStore } from "./chat/chatStore";
+import { roomPath } from "./chat/rooms";
 import { readColumns } from "./columns";
 import { ago, folderName } from "./ConversationList";
 import { InvitationRows, useInvitations } from "./Invitations";
 import { KarmScreen } from "./KarmScreen";
+import { calledSecret } from "./meet/room";
 import { Section } from "./projectParts";
 import type { Project } from "./projects";
 import { ProjectsUnavailable } from "./ProjectsPage";
@@ -113,6 +116,7 @@ function Overview({ projects }: { projects: Project[] }) {
   const openConversation = useAgentStore((s) => s.openConversation);
   const activity = useCardActivity();
   const invitations = useInvitations(projects);
+  const chats = useChatStore((s) => s.chats);
 
   useEffect(() => {
     if (connected) void refreshSessions();
@@ -208,7 +212,9 @@ function Overview({ projects }: { projects: Project[] }) {
         />
       )),
   ];
+  const unread = chats.filter((c) => c.unread);
   const nothing =
+    !unread.length &&
     !invitations.found.length &&
     !asking.length &&
     !replied.length &&
@@ -245,6 +251,21 @@ function Overview({ projects }: { projects: Project[] }) {
         }
       >
         {replied.map((r) => conversation(r.sessionId, r.cwd, r.agent, r.title))}
+      </Group>
+      <Group title="New messages">
+        {unread.map((c) => (
+          <Row
+            key={c.key}
+            title={c.last && !calledSecret(c.last.text) ? c.last.text.slice(0, 140) : "Call"}
+            where={
+              <>
+                {c.key.startsWith("org:") ? `Everyone in ${c.name}` : c.name} · {c.unread} new
+              </>
+            }
+            when={c.last && new Date(c.last.at).toISOString()}
+            onOpen={() => navigate(roomPath(c, projects))}
+          />
+        ))}
       </Group>
       <Group title="To review">{toReview.map(card)}</Group>
       <Group title="Assigned to you">{assigned.map(card)}</Group>

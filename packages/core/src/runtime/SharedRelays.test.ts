@@ -37,9 +37,18 @@ async function relay(mode: Mode = "works") {
     events: [] as Event[],
     connections: 0,
     offered: 0,
+    asked: 0,
     got: [] as string[],
     most: Infinity,
+    /** Like relay.formstr.app: kind 1059 is only for its author, who signs in. */
+    signIn: false,
+    /** Like relay.nostr.net: one sign-in for each connection. */
+    signInOnce: false,
+    /** Like relay.formstr.app: drops what's more than this in half a second. */
+    atOnce: Infinity,
+    dropped: 0,
   };
+  let lately: number[] = [];
   const subs = new Map<string, { ws: WebSocket; filters: Filter[] }>();
   const server = new WebSocketServer({
     port: 0,
@@ -51,13 +60,31 @@ async function relay(mode: Mode = "works") {
   await new Promise((r) => server.once("listening", r));
   server.on("connection", (ws) => {
     state.connections++;
+    const as = new Set<string>();
+    const shut = (filters: Filter[], e: Event) =>
+      state.signIn && e.kind === 1059 && !as.has(e.pubkey) && matchFilters(filters, e);
+    if (state.signIn) ws.send(JSON.stringify(["AUTH", "challenge"]));
     ws.on("message", (data) => {
       const [type, a, ...rest] = JSON.parse(String(data));
+      lately = [...lately.filter((t) => t > Date.now() - 500), Date.now()];
+      if (lately.length > state.atOnce) {
+        state.dropped++;
+        const why = "rate-limited: too many messages, retry in 1s";
+        return ws.send(JSON.stringify(["NOTICE", why]));
+      }
       if (state.mode === "silent") return;
+      if (type === "AUTH") {
+        const ok = !(state.signInOnce && as.size) && a.kind === 22242;
+        if (ok) as.add(a.pubkey);
+        return ws.send(JSON.stringify(["OK", a.id, ok, ok ? "" : "error: already authenticated"]));
+      }
       if (type === "REQ") {
+        state.asked++;
+        if (state.signIn && !as.size && rest.some((f: Filter) => f.kinds?.includes(1059)))
+          return ws.send(JSON.stringify(["CLOSED", a, "ERROR: auth-required: sign in"]));
         if (state.mode === "closes") return ws.send(JSON.stringify(["CLOSED", a, "error: busy"]));
         subs.set(a, { ws, filters: rest });
-        const found = state.events.filter((e) => matchFilters(rest, e));
+        const found = state.events.filter((e) => matchFilters(rest, e) && !shut(rest, e));
         found.sort((x, y) => y.created_at - x.created_at);
         for (const e of found.slice(0, state.most)) ws.send(JSON.stringify(["EVENT", a, e]));
         ws.send(JSON.stringify(["EOSE", a]));
@@ -303,6 +330,138 @@ describe("SharedRelays", () => {
     await vi.waitFor(() => expect(heard).toHaveBeenCalledTimes(1));
     sub.unsub();
   });
+
+  describe("with a relay that wants a sign-in", () => {
+    const address = () => {
+      const sk = generateSecretKey();
+      const from = finalizeEvent({ kind: 1059, tags: [], content: "", created_at: clock++ }, sk);
+      return { sk, pk: from.pubkey, event: from };
+    };
+    const gated = async (...has: Event[]) => {
+      const a = await relay();
+      a.signIn = true;
+      a.events.push(...has);
+      return { a, relays: shared({ relays: [a.url] }) };
+    };
+    const from = (...all: { pk: string }[]) => ({ kinds: [1059], authors: all.map((x) => x.pk) });
+
+    it("signs in as every address, also ones it gets later, on one connection", async () => {
+      const [x, y, z] = [address(), address(), address()];
+      const { a, relays } = await gated(x.event, y.event, z.event);
+      relays.signInAs([x, y]);
+      expect(ids(await relays.querySync([a.url], from(x, y)))).toEqual(ids([x.event, y.event]));
+      relays.signInAs([x, y, z]);
+      expect(ids(await relays.querySync([a.url], from(z)))).toEqual([z.event.id]);
+      expect(a.connections).toBe(1);
+      expect(relays.status().relays[0].ok).toBe(true);
+    });
+
+    it("doesn't take what's left out without a word for nothing", async () => {
+      const [x, y] = [address(), address()];
+      const { a, relays } = await gated(x.event, y.event);
+      const b = await relay();
+      relays.signInAs([x]);
+      await relays.querySync([a.url], from(x));
+      await expect(relays.compare([from(x, y)]).then((c) => c.relays[0].problem)).resolves.toMatch(
+        /auth-required/,
+      );
+      await expect(relays.compare([{ kinds: [1059] }])).resolves.toMatchObject({
+        relays: [{ problem: expect.stringMatching(/auth-required/) }],
+      });
+      // Other kinds are for everyone.
+      const open = event();
+      a.events.push(open);
+      expect(ids(await relays.querySync([a.url, b.url], { kinds: [1] }))).toEqual([open.id]);
+    });
+
+    it("is honest about a relay that takes only one sign-in", async () => {
+      const [x, y] = [address(), address()];
+      const { a, relays } = await gated(x.event, y.event);
+      a.signInOnce = true;
+      relays.signInAs([x, y]);
+      expect(ids(await relays.querySync([a.url], from(x)))).toEqual([x.event.id]);
+      const { problem } = (await relays.compare([from(y)])).relays[0];
+      expect(problem).toMatch(/auth-required/);
+    });
+
+    it("stays subscribed, also after a drop", async () => {
+      const x = address();
+      const { a, relays } = await gated(x.event);
+      relays.signInAs([x]);
+      const got: string[] = [];
+      const sub = relays.subscribe([a.url], [from(x)], { onEvent: (e) => got.push(e.id) });
+      await vi.waitFor(() => expect(got).toEqual([x.event.id]));
+      const next = finalizeEvent({ kind: 1059, tags: [], content: "", created_at: clock++ }, x.sk);
+      a.events.push(next);
+      a.drop();
+      await vi.waitFor(() => expect(got).toContain(next.id), { timeout: 9000 });
+      sub.unsub();
+    }, 12_000);
+
+    it("doesn't keep asking for what it can't sign in for", async () => {
+      const { a, relays } = await gated();
+      const done = vi.fn();
+      relays.subscribe([a.url], [from(address())], { onEose: done });
+      await vi.waitFor(() => expect(done).toHaveBeenCalled());
+      expect(a.asked).toBe(1);
+    });
+  });
+
+  it("sends again what a relay dropped for coming too fast", async () => {
+    const a = await relay();
+    a.atOnce = 10;
+    const relays = shared({ relays: [a.url] });
+    const all = Array.from({ length: 12 }, (_, i) => event(100 + i));
+    a.events.push(...all);
+    const late = event(99);
+    const heard: string[] = [];
+    const answers = all.map((e) => relays.querySync([a.url], { kinds: [e.kind] }));
+    relays.subscribe([a.url], [{ kinds: [98] }], { onEvent: (e) => heard.push(e.id) });
+    const sent = relays.publish([a.url], late);
+    expect((await Promise.all(answers)).map(ids)).toEqual(all.map((e) => [e.id]));
+    await sent;
+    expect(a.dropped).toBeGreaterThan(0);
+    expect(a.connections).toBe(1);
+    expect(relays.status().relays[0].ok).toBe(true);
+    const other = shared({ relays: [a.url] });
+    const live = event(98);
+    await new Promise((r) => setTimeout(r, 1200));
+    await other.publish([a.url], live);
+    await vi.waitFor(() => expect(heard).toEqual([live.id]));
+  }, 20_000);
+
+  it("doesn't hold up reading, or hang up, while a relay is too busy with us", async () => {
+    const [a, b] = [await relay(), await relay()];
+    const relays = shared({ relays: [a.url, b.url] });
+    const there = event();
+    b.events.push(there);
+    const heard: string[] = [];
+    relays.subscribe([a.url], [{ kinds: [98] }], { onEvent: (e) => heard.push(e.id) });
+    await relays.querySync([a.url, b.url], { kinds: [1] });
+    a.atOnce = 0;
+    const start = Date.now();
+    for (let i = 0; i < 4; i++)
+      expect(ids(await relays.querySync([a.url, b.url], { kinds: [1] }))).toEqual([there.id]);
+    expect(Date.now() - start).toBeLessThan(5500);
+    a.atOnce = Infinity;
+    const live = event(98);
+    await shared({ relays: [a.url] }).publish([a.url], live);
+    await vi.waitFor(() => expect(heard).toEqual([live.id]));
+    expect(a.connections).toBe(2);
+  }, 12_000);
+
+  it("still asks a busy relay if no other answers", async () => {
+    const [a, b] = [await relay(), await relay("refuses")];
+    const relays = shared({ relays: [a.url, b.url] });
+    const there = event();
+    a.events.push(there);
+    await relays.querySync([a.url, b.url], { kinds: [2] });
+    a.atOnce = 1;
+    const both = [1, 3].map((k) => relays.querySync([a.url, b.url], { kinds: [k] }));
+    expect(ids((await Promise.all(both))[0])).toEqual([there.id]);
+    a.atOnce = Infinity;
+    expect(ids(await relays.querySync([a.url, b.url], { kinds: [1] }))).toEqual([there.id]);
+  }, 20_000);
 
   it("compares what each relay really has, however much, and says which couldn't be asked", async () => {
     const [a, b, c] = [await relay(), await relay(), await relay("refuses")];

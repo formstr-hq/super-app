@@ -7,7 +7,7 @@
  * Nothing on the board is trusted to say who wrote it: accounts come from the
  * signature, never from the text.
  */
-import { withLeavers } from "@formstr/concord/board";
+import { botsOn, readBoard, withoutLate } from "@formstr/concord/board";
 import {
   computeRank,
   personOf,
@@ -66,11 +66,14 @@ export function readCards(
     return { pubkey, name: names.get(pubkey) };
   };
 
+  const bots = new Set(botsOn(board).map((b) => b.pubkey));
   const said = new Map<string, CardComment[]>();
   for (const c of comments) {
     if (!c.content.trim()) continue;
     const [, kind, name, , at] = tagOf(c.rawTags, "karm-by") ?? [];
-    const by = kind === "agent" || kind === "karm" ? kind : "person";
+    // A bot has a name of its own, and can't pass for its person.
+    const isBot = !c.rotated && bots.has(c.pubkey);
+    const by = kind === "agent" || kind === "karm" ? kind : isBot ? "agent" : "person";
     const comment: CardComment = {
       id: c.id,
       by,
@@ -178,8 +181,7 @@ export function withChange({ board, ...before }: SharedBoard, change: Change): S
 }
 
 export async function fetchShared(board: KanbanBoard, sdk = teamSdk): Promise<SharedBoard> {
-  const all = await withLeavers(sdk, board);
-  const [raw, comments] = await Promise.all([sdk.fetchCards(all), sdk.fetchComments(all)]);
+  const { all, cards: raw, comments } = await readBoard(sdk, board);
   return { board, raw, comments, cards: readCards(all, raw, comments) };
 }
 
@@ -221,7 +223,8 @@ export function sharedWrites(
   };
   const change = async (id: string, draft: Parameters<typeof teamSdk.updateCard>[2]) => {
     const now = await current();
-    const card = await teamSdk.updateCard(now.board, find(now, id), {
+    const sdk = await withoutLate(teamSdk, now.board);
+    const card = await sdk.updateCard(now.board, find(now, id), {
       ...draft,
       extraTags: [...(draft.extraTags ?? []), signed],
     });
@@ -263,12 +266,13 @@ export function sharedWrites(
           ...(description === undefined ? [] : [["karm-text-by", ""]]),
         ],
       }),
-    async commentOnCard(_, id, said) {
+    async commentOnCard(_, id, said, mentions = []) {
       const content = text(said, "comment");
       const now = await current();
       const at = new Date().toISOString();
       const comment = await teamSdk.createComment(now.board, find(now, id).id, {
         content,
+        ...(mentions.length ? { mentions } : {}),
         extraTags: [["karm-by", "person", myName, myName, at]],
       });
       changed({ comment });
@@ -306,14 +310,16 @@ export function sharedWrites(
     },
     async deleteCard(_, id) {
       const now = await current();
-      changed({ card: await teamSdk.binCard(now.board, find(now, id)) });
+      const sdk = await withoutLate(teamSdk, now.board);
+      changed({ card: await sdk.binCard(now.board, find(now, id)) });
     },
     async move(id, column, index) {
       const now = await current();
       find(now, id);
       const live = now.raw.filter((c) => !c.binned);
       const last = live.filter((c) => c.status === column && c.id !== id).length;
-      const card = await teamSdk.moveCard(now.board, live, id, column, index ?? last);
+      const sdk = await withoutLate(teamSdk, now.board);
+      const card = await sdk.moveCard(now.board, live, id, column, index ?? last);
       changed({ card });
     },
   };
