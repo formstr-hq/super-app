@@ -10,8 +10,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 export const MAY = ["edit", "anything"] as const;
 export type May = (typeof MAY)[number];
 
+/** What a permission question is about. */
 export interface AskedCall {
+  title?: string;
   kind?: string;
+  rawInput?: Record<string, unknown>;
   locations?: Array<{ path?: unknown }> | null;
 }
 

@@ -4,6 +4,15 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@agentclientprotocol/codex-acp>@agentclientprotocol/sdk': '-'
+  '@agentclientprotocol/codex-acp>@openai/codex': '-'
+  '@agentclientprotocol/codex-acp>cross-spawn': '-'
+  '@agentclientprotocol/codex-acp>diff': '-'
+  '@agentclientprotocol/codex-acp>open': '-'
+  '@agentclientprotocol/codex-acp>vscode-jsonrpc': '-'
+  '@agentclientprotocol/codex-acp>zod': '-'
+
 patchedDependencies:
   nostr-signer-capacitor-plugin@0.0.5:
     hash: 6f0f91230543402179494464ac568fe80cfaf68f55ef50343fa81c67f6d3225d
@@ -278,6 +287,9 @@ importers:
 
   packages/home-node:
     dependencies:
+      '@agentclientprotocol/codex-acp':
+        specifier: 2.18.0
+        version: 2.18.0
       '@formstr/concord':
         specifier: workspace:*
         version: link:../concord
@@ -360,6 +372,10 @@ packages:
 
   '@adobe/css-tools@4.5.0':
     resolution: {integrity: sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==}
+
+  '@agentclientprotocol/codex-acp@2.18.0':
+    resolution: {integrity: sha512-OXeyd7mG8ZOIGGiW+ZwoW6G6Exm1VC/+UH9gVGKa/PwH50fY4e3zTCccPgpFhYVDs1CbfC7cJIQTdE+M0FyPNg==}
+    hasBin: true
 
   '@agentclientprotocol/sdk@0.17.0':
     resolution: {integrity: sha512-inBMYAEd9t4E+ULZK2os9kmLG5jbPvMLbPvY71XDDem1YteW/uDwkahg6OwsGR3tvvgVhYbRJ9mJCp2VXqG4xQ==}
@@ -4835,6 +4851,8 @@ packages:
 snapshots:
 
   '@adobe/css-tools@4.5.0': {}
+
+  '@agentclientprotocol/codex-acp@2.18.0': {}
 
   '@agentclientprotocol/sdk@0.17.0(zod@3.25.76)':
     dependencies:

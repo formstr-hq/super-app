@@ -18,6 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@agentclientprotocol/codex-acp": "2.18.0",
     "@formstr/concord": "workspace:*",
     "@formstr/core": "workspace:*",
     "@formstr/drive-sdk": "file:vendor/formstr-drive-sdk-0.2.2.tgz",

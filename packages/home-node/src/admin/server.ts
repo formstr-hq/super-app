@@ -14,6 +14,7 @@ import {
   updateWhitelist,
   type ResolvedConfig,
 } from "../config.js";
+import type { OutdatedAgent } from "../harnesses.js";
 import { resolveAdminHosts, toUrl } from "../net.js";
 import type { Owner } from "../owner.js";
 import type { HomeNodeState } from "../state.js";
@@ -36,6 +37,8 @@ export interface AdminDeps {
   ) => object | null | undefined | Promise<object>;
   /** The accounts on this computer and any pending add waiting for a yes here. */
   owner?: Owner;
+  /** Installed agents that are too old for Karm. */
+  outdated?: OutdatedAgent[];
   /** Extra routes (e.g. pairing), tried before the built-in ones. Return true if handled. */
   extraRoutes?: (req: IncomingMessage, res: ServerResponse, url: URL) => boolean;
 }
@@ -69,6 +72,8 @@ function buildStatus(deps: AdminDeps) {
           ...cfg.raw.agentDefaults?.[h.id],
         },
       })),
+      /** Installed agents that are too old for Karm. */
+      outdated: deps.outdated ?? [],
       /** Where to add your own agents (`agents` in this file). */
       configPath: cfg.path,
     },

@@ -67,6 +67,10 @@ async function checkPrograms(dir, tmp) {
   );
   console.log("ok: karm-claude answers");
 
+  // Codex's adapter is inside the home node's program.
+  await runs(join(dir, "karm-home-node"), ["codex-acp", "--version"], /codex-acp \d+\./);
+  console.log("ok: karm-home-node has Codex's adapter");
+
   // Its own config, talking to nobody: no public relays, no fixed ports.
   const config = join(tmp, "home-node.json");
   writeFileSync(

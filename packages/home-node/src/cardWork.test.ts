@@ -261,6 +261,27 @@ describe("cards worked on by agents", () => {
     expect(t.sent("session/new")[1].params.mcpServers).toMatchObject([{ name: "karm" }]);
   });
 
+  it("nor do they when the agent is Codex, which names them in the tool call", async () => {
+    const t = setup();
+    await t.request("session/new", { cwd: ".", _meta: { karm: { project: t.p.projectId } } });
+    const ask = (id: number, title: string, rawInput: object, mcp: boolean) => {
+      const toolCall = { toolCallId: `c${id}`, kind: "execute" };
+      const update = { sessionUpdate: "tool_call", ...toolCall, title, rawInput };
+      t.say({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s1", update } });
+      const options = [{ optionId: "ok", name: "Allow", kind: "allow_once" }];
+      const _meta = mcp ? { is_mcp_tool_approval: true } : {};
+      const params = { sessionId: "s1", toolCall, options, _meta };
+      t.say({ jsonrpc: "2.0", id, method: "session/request_permission", params });
+    };
+    const asked = () => t.inbox.filter((m) => m.method === "session/request_permission").length;
+    ask(1, "karm: move_card", { server: "karm", tool: "move_card" }, true);
+    expect(asked()).toBe(0);
+    ask(2, "karm: move_card", { server: "karm", tool: "move_card" }, false); // not about a tool
+    expect(asked()).toBe(1);
+    ask(3, "other: move_card", { server: "other", tool: "move_card" }, true);
+    expect(asked()).toBe(2);
+  });
+
   describe("reviews", () => {
     const FIX = { text: "Fix what the review found." };
     /** A card Claude has worked on, waiting in Review. */

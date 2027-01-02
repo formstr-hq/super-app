@@ -116,6 +116,17 @@ describe("DevicesPage", () => {
     expect(screen.getByText("Connected, checking that messages arrive…")).toBeTruthy();
   });
 
+  it("says when an installed agent is too old to use", async () => {
+    const s = relayStatus();
+    const outdated = [{ name: "Codex", version: "0.99.3", needs: "0.166.0" }];
+    const old = { ...s, node: { ...s.node, outdated } };
+    connectToOwnNode.mockResolvedValue(old);
+    adminApi.mockResolvedValue(old);
+    render(<DevicesPage />);
+    expect(await screen.findByText("Codex is too old")).toBeInTheDocument();
+    expect(screen.getByText(/needs 0\.166\.0 or newer.*has 0\.99\.3/)).toBeInTheDocument();
+  });
+
   it("shows the accounts on this computer", async () => {
     connectToOwnNode.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
     adminApi.mockResolvedValue(status({ owner: [OWNER_NPUB, OTHER_NPUB] }));
