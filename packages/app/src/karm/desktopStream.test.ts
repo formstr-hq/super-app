@@ -115,3 +115,13 @@ it("says where it's playing, and when the player is stuck", async () => {
     vi.useRealTimers();
   }
 });
+
+it("asks for less at once by way of a server, and leaves reading ahead to that", async () => {
+  await openStream(source);
+  await openStream({ ...source, atOnce: 10 });
+  expect(calls("play_begin").map((c) => c.atOnce)).toEqual([null, 10]);
+  const { ask } = calls("play_begin")[1] as { ask: { onmessage(a: Ask): void } };
+  ask.onmessage({ n: 1, start: 0, end: 9 });
+  await vi.waitFor(() => expect(calls("play_answer")).toHaveLength(1));
+  expect(read.mock.calls).toEqual([[0, 9]]);
+});

@@ -33,7 +33,8 @@ import {
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { message, Problem } from "./projectParts";
 import { useTaskComputers } from "./scheduled";
-import { mediaOf } from "./viewFile";
+import { ServerChoice } from "./ServerChoice";
+import { mediaOf, rememberViewServer, useViewServers } from "./viewFile";
 
 export function fileSize(n: number): string {
   if (n < 1000) return `${n} bytes`;
@@ -115,6 +116,7 @@ export function FilesPage() {
   const [listing, setListing] = useState<{ npub: string; at?: string; found: HomeListing }>();
   const [problem, setProblem] = useState<string | null>(null);
   const { going, asking } = useDownload();
+  const through = useViewServers((s) => (npub ? s[npub] : undefined));
   const [viewing, setViewing] = useState<Going | null>(null);
 
   useEffect(() => {
@@ -303,6 +305,19 @@ export function FilesPage() {
           {shown.entries.length === 0 && (
             <Typography sx={{ ...quiet, fontSize: 14, py: 2 }}>Nothing to show here.</Typography>
           )}
+          {through && (
+            <Typography sx={{ ...quiet, mt: 1.5 }}>
+              When this device can’t reach {computer.name} directly, photos, videos and sounds go by
+              way of {through.replace("https://", "")}.{" "}
+              <Button
+                size="small"
+                sx={{ p: 0, minWidth: 0, verticalAlign: "baseline" }}
+                onClick={() => rememberViewServer(computer.npub, null)}
+              >
+                Ask me each time
+              </Button>
+            </Typography>
+          )}
           {shown.truncated && (
             <Typography sx={{ ...quiet, mt: 1.5 }}>Only the first 500 are shown.</Typography>
           )}
@@ -351,14 +366,7 @@ function CopyDialog({
   onClose: () => void;
   onAgree: (server: string) => void;
 }) {
-  const { servers, selectedServer, loadServers } = useBlossomServers();
-  const [server, setServer] = useState(selectedServer);
-  useEffect(() => {
-    void loadServers();
-  }, [loadServers]);
-  const urls = [...new Set([server, ...servers.map((s) => s.url)])].filter((u) =>
-    u.startsWith("https://"),
-  );
+  const [server, setServer] = useState(useBlossomServers.getState().selectedServer);
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="xs">
       <DialogTitle sx={{ fontSize: 17 }}>Send it by way of a server?</DialogTitle>
@@ -372,20 +380,7 @@ function CopyDialog({
           The server sees its size, not its name or what’s in it. The computer asks the server to
           delete the copy when you have it, or within about an hour.
         </Typography>
-        <TextField
-          select
-          fullWidth
-          size="small"
-          label="Server"
-          value={server}
-          onChange={(e) => setServer(e.target.value)}
-        >
-          {urls.map((url) => (
-            <MenuItem key={url} value={url}>
-              {url.replace("https://", "")}
-            </MenuItem>
-          ))}
-        </TextField>
+        <ServerChoice server={server} onChange={setServer} />
       </DialogContent>
       <DialogActions>
         <Button color="inherit" onClick={onClose}>

@@ -46,14 +46,15 @@ const read = (blob: Blob) =>
     r.readAsArrayBuffer(blob);
   });
 
-async function setUp(reachable: boolean) {
+async function setUp(reachable: boolean, size = 1_500_000) {
   const home = mkdtempSync(join(tmpdir(), "karm-app-files-"));
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
-  const film = randomBytes(1_500_000);
+  const film = randomBytes(size);
   mkdirSync(join(home, "Films"));
   writeFileSync(join(home, "Films/holiday.mp4"), film);
 
   const store = new Map<string, Uint8Array>();
+  const uploads: string[] = [];
   const blossom = await serve((req, res) => {
     const blob = store.get(req.url!.slice(1));
     if (blob) res.end(Buffer.from(blob));
@@ -68,8 +69,10 @@ async function setUp(reachable: boolean) {
     folders: () => [],
     addresses: () => [reachable ? node : "http://127.0.0.1:1"],
     transport: {
-      upload: async ({ bytes }: { bytes: Uint8Array }) =>
-        void store.set(createHash("sha256").update(bytes).digest("hex"), bytes),
+      upload: async ({ bytes, authorization }: { bytes: Uint8Array; authorization: string }) => {
+        uploads.push(authorization);
+        store.set(createHash("sha256").update(bytes).digest("hex"), bytes);
+      },
       delete: async ({ hash }: { hash: string }) => void store.delete(hash),
     } as unknown as BlossomTransport,
   }));
@@ -85,7 +88,7 @@ async function setUp(reachable: boolean) {
   const { computer } = await connected(undefined, files);
   const app = await import("../src/karm/homeFiles");
   const viewer = await import("../src/karm/viewFile");
-  return { app, viewer, npub: computer.npub, film, store, files, home };
+  return { app, viewer, npub: computer.npub, film, store, uploads, files, home };
 }
 
 it("browses, and fetches a file straight from the computer", async () => {
@@ -163,4 +166,54 @@ it("says so when the computer isn't nearby, and sends nothing anywhere", async (
     viewer.viewHomeFile(npub, "~/Films/holiday.mp4", { kind: "video", type: "video/mp4" }),
   ).rejects.toThrow(viewer.NotNearby);
   expect(store.size).toBe(0);
+}, 20_000);
+
+it("plays from afar by way of a server, staying a little ahead, and leaves nothing on it", async () => {
+  const { viewer, npub, film, store, uploads, files } = await setUp(false, 12_000_000);
+  const before = relay.received.length;
+  const server = "https://b.example";
+  const file = await viewer.openHomeFile(npub, "~/Films/holiday.mp4", "video/mp4", server);
+  const M = file.source.atOnce!;
+  const part = async (n: number) =>
+    Buffer.compare(
+      Buffer.from(await file.source.read(n * M, Math.min((n + 1) * M, film.length) - 1)),
+      film.subarray(n * M, (n + 1) * M),
+    );
+  // A look at the start and the end, as players do, fetches just that.
+  expect(await part(0)).toBe(0);
+  expect(await part(11)).toBe(0);
+  expect(uploads).toHaveLength(2);
+  for (let n = 0; n < 6; n++) expect(await part(n)).toBe(0);
+  await until(() => uploads.length >= 8);
+  expect(uploads.length).toBeLessThan(12);
+  expect(new Set(uploads).size).toBeLessThan(uploads.length); // signed together
+  // The computer forgot it: goes on by itself.
+  (files as unknown as { views: Map<string, unknown> }).views.clear();
+  for (let n = 6; n < 12; n++) expect(await part(n)).toBe(0);
+  expect(relay.received.length - before).toBeLessThan(60);
+  const left = [...store.keys()].length;
+  file.close();
+  await until(() => store.size < left);
+}, 20_000);
+
+it("says it's the server when that doesn't work", async () => {
+  const { viewer, npub, store } = await setUp(false);
+  store.set = () => store; // takes it, and loses it
+  const media = { kind: "image", type: "image/png" } as const;
+  await expect(
+    viewer.viewHomeFile(npub, "~/Films/holiday.mp4", media, "https://b.example"),
+  ).rejects.toThrow(viewer.ServerTrouble);
+}, 20_000);
+
+it("doesn't go on by way of a server with a file that changed", async () => {
+  const { viewer, npub, home } = await setUp(false, 12_000_000);
+  const server = "https://b.example";
+  const file = await viewer.openHomeFile(npub, "~/Films/holiday.mp4", "video/mp4", server);
+  const M = file.source.atOnce!;
+  await file.source.read(0, M - 1);
+  writeFileSync(join(home, "Films/holiday.mp4"), randomBytes(12_000_000));
+  await expect(file.source.read(5 * M, 6 * M - 1)).rejects.toThrow(viewer.FileChanged);
+  await file.source.read(0, M - 1); // still here from before
+  expect(file.trouble()).toBeInstanceOf(viewer.FileChanged);
+  file.close();
 }, 20_000);

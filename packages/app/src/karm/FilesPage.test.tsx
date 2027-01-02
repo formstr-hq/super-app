@@ -31,6 +31,7 @@ beforeEach(() => {
   }));
   download.mockReset();
   view.mockReset();
+  viewer.rememberViewServer("n", null);
   useSettingsStore.setState({
     homeNodes: [{ npub: "n", name: "studio-pc", relays: [], cwd: "." }],
     activeHomeNodeNpub: "n",
@@ -113,7 +114,12 @@ it("shows a photo, and lets go of it when closed", async () => {
   show();
   await press("Open cat.JPG");
   expect((await screen.findByAltText("cat.JPG")).getAttribute("src")).toBe("blob:cat");
-  expect(view).toHaveBeenCalledWith("n", "~/cat.JPG", { kind: "image", type: "image/jpeg" });
+  expect(view).toHaveBeenCalledWith(
+    "n",
+    "~/cat.JPG",
+    { kind: "image", type: "image/jpeg" },
+    undefined,
+  );
   expect(download).not.toHaveBeenCalled();
   await press("Close");
   await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
@@ -137,7 +143,51 @@ it("offers the download when a photo can't be shown", async () => {
   download.mockResolvedValue("Downloads");
   show();
   await press("Open cat.JPG");
-  expect((await screen.findByRole("alert")).textContent).toMatch(/same network/);
+  await screen.findByText(/can’t reach the computer directly/);
   await press("Download");
   expect(await screen.findByText("cat.JPG is in Downloads.")).toBeTruthy();
+});
+
+it("shows it by way of a server only after a yes, and asks again unless told not to", async () => {
+  const showing = { url: "blob:cat", release: vi.fn(), trouble: () => null };
+  view.mockImplementation(async (_n, _p, _m, server) => {
+    if (!server) throw new viewer.NotNearby();
+    return showing;
+  });
+  show();
+  await press("Open cat.JPG");
+  await press("Show it");
+  await screen.findByAltText("cat.JPG");
+  expect(view.mock.calls.map((c) => !!c[3])).toEqual([false, true]);
+  await press("Close");
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await press("Open cat.JPG");
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await press("Show it");
+  await screen.findByAltText("cat.JPG");
+  await press("Close");
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  await press("Open cat.JPG");
+  await screen.findByAltText("cat.JPG");
+  expect(screen.queryByText("Show it")).toBeNull();
+  await press("Close");
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await press("Ask me each time");
+  await press("Open cat.JPG");
+  await screen.findByText("Show it");
+});
+
+it("lets you try another server", async () => {
+  view
+    .mockRejectedValueOnce(new viewer.NotNearby())
+    .mockRejectedValueOnce(new viewer.ServerTrouble("b.example didn't take the file."))
+    .mockResolvedValue({ url: "blob:cat", release: vi.fn(), trouble: () => null });
+  show();
+  await press("Open cat.JPG");
+  await press("Show it");
+  expect((await screen.findByRole("alert")).textContent).toMatch(/didn't take/);
+  await press("Try this server");
+  await screen.findByAltText("cat.JPG");
 });
