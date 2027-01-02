@@ -1,5 +1,18 @@
 @import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap");
 
+/* Keep the app and dialogs clear of the signer approval notice when it shows. */
+#root {
+  padding-top: var(--signer-approval-space, 0px);
+}
+.MuiDialog-root {
+  top: var(--signer-approval-space, 0px) !important;
+}
+.MuiDrawer-root .MuiDrawer-paper {
+  top: var(--signer-approval-space, 0px) !important;
+  height: calc(100% - var(--signer-approval-space, 0px)) !important;
+  max-height: calc(100% - var(--signer-approval-space, 0px)) !important;
+}
+
 /* ── Scrollbar ─────────────────────────────────────────────── */
 ::-webkit-scrollbar {
   width: 6px;

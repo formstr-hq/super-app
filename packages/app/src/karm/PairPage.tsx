@@ -212,7 +212,7 @@ export function PairPage() {
   const page = (children: React.ReactNode) => (
     <Box
       sx={{
-        minHeight: "100dvh",
+        minHeight: "calc(100dvh - var(--signer-approval-space, 0px))",
         display: "flex",
         flexDirection: "column",
         maxWidth: 480,
@@ -295,7 +295,7 @@ export function PairPage() {
       return (
         <Box
           sx={{
-            height: "100dvh",
+            height: "calc(100dvh - var(--signer-approval-space, 0px))",
             display: "flex",
             flexDirection: "column",
             bgcolor: "#121413",
