@@ -42,7 +42,7 @@ import { CardMediaList } from "./CardMedia";
 import { CardPlace, EpicCards } from "./CardPlace";
 import { ColumnsContext, isFinished } from "./columns";
 import { ago } from "./ConversationList";
-import { GroupingContext } from "./epics";
+import { GroupingContext, letGo } from "./epics";
 import { Markdown } from "./Markdown";
 import { ActivityLabel } from "./ProjectBoard";
 import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
@@ -256,7 +256,8 @@ export function ProjectCardDialog({
   const columns = useContext(ColumnsContext);
   const finished = isFinished(columns, card.column);
   const isEpic = card.kind === "epic";
-  const { groups, partly } = useContext(GroupingContext);
+  const grouping = useContext(GroupingContext);
+  const { groups, partly } = grouping;
   const progress = groups.progress(card.id);
   const allDone = isEpic && !partly && progress.total > 0 && progress.done === progress.total;
   const findings = hasFindings(card);
@@ -465,7 +466,7 @@ export function ProjectCardDialog({
             onSave={(description) => updateCard(project.id, card.id, { description })}
           />
 
-          {isEpic && <EpicCards epic={card} busy={busy} onChange={place} />}
+          {isEpic && <EpicCards projectId={project.id} epic={card} busy={busy} onChange={place} />}
 
           <Section
             title="Links"
@@ -646,7 +647,10 @@ export function ProjectCardDialog({
                 variant="contained"
                 onClick={() => {
                   setDeleting(false);
-                  void attempt(() => deleteCard(project.id, card.id)).then((ok) => ok && onClose());
+                  void attempt(async () => {
+                    await letGo(grouping, card.id);
+                    await deleteCard(project.id, card.id);
+                  }).then((ok) => ok && onClose());
                 }}
               >
                 Delete

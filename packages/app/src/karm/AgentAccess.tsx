@@ -68,6 +68,8 @@ export function AgentAccessDialog({
           A conversation always has the board of its own project. This is about your other projects:
           agents can read their cards, and add and change some. Before an agent changes one that
           other people see, you’re asked.
+          {new Set(projects.flatMap((p) => p.account?.pubkey ?? [])).size > 1 &&
+            " Projects of different accounts are never mixed in one conversation."}
         </Typography>
         <Problem text={problem} />
         {access && (

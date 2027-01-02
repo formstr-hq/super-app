@@ -50,6 +50,22 @@ describe("how cards belong together", () => {
     ]);
   });
 
+  it("has what a card waits for before it, also by way of cards elsewhere, and survives loops", () => {
+    const g = new Groups([
+      on(
+        "p",
+        card("e", { kind: "epic" }),
+        card("c", { parent: "e", after: ["far"] }),
+        card("b", { parent: "e", after: ["a", "gone"] }),
+        card("a", { parent: "e" }),
+        card("l", { parent: "e", after: ["m"] }),
+        card("m", { parent: "e", after: ["l"] }),
+      ),
+      on("q", card("far", { after: ["b"] })),
+    ]);
+    expect(g.work("e").map((f) => f.card.id)).toEqual(["a", "b", "c", "m", "l"]);
+  });
+
   it("refuses what can't be: epics in epics, loops, strangers", () => {
     const g = new Groups([
       on(
@@ -273,6 +289,11 @@ async function setup() {
       _meta: { karm: { agent: "claude", ...(projectId ? { project: projectId } : {}) } },
     });
     const sessionId = res!.result.sessionId as string;
+    return { sessionId, use: latest() };
+  };
+  const lastSession = () => `s${n}`;
+  /** The tools of the conversation that was started last. */
+  const latest = () => {
     const servers = received.filter((m) => m.method === "session/new").at(-1)!.params.mcpServers;
     const token = servers[0].headers[0].value.replace("Bearer ", "");
     const use = async (name: string, args: object = {}) => {
@@ -285,7 +306,7 @@ async function setup() {
       const { result } = (await hub.mcp(token, msg)) as any;
       return { text: result.content[0].text as string, isError: result.isError as boolean };
     };
-    return { sessionId, use };
+    return use;
   };
   const question = () => inbox.filter((m) => m.method === "session/request_permission").at(-1)!;
   const answer = async (optionId: string) => {
@@ -306,6 +327,8 @@ async function setup() {
     forOthers,
     hub,
     ids,
+    lastSession,
+    latest,
     open,
     projects,
     question,
@@ -417,9 +440,93 @@ describe("an agent and the person's other projects", () => {
 
   it("can name a project from a conversation that isn't in one", async () => {
     const t = await setup();
+    t.access.change({ projectId: t.ids.job, open: false });
     const { use } = await t.open();
     expect((await use("add_card", { title: "x" })).text).toMatch(/Say which project/);
     expect((await use("add_card", { title: "x", project: "Notes" })).isError).toBe(false);
+  });
+
+  it("mixes no accounts, also where nothing says which one it's for", async () => {
+    const t = await setup();
+    const own = t.projects.save({ name: "Garden" }).id;
+    const secret = t.boards.add(t.ids.job, { title: "Secret" });
+    for (const from of [undefined, own]) {
+      const { use } = await t.open(from);
+      expect((await use("list_projects")).text.match(/^- \w+/gm)).toEqual(["- Garden"]);
+      for (const project of ["Job", "Notes"])
+        expect((await use("list_cards", { project })).text).toMatch(/Those of another account/);
+      expect((await use("get_card", { card_id: secret.id })).text).not.toContain("Secret");
+    }
+  });
+});
+
+describe("an agent reviewing a card", () => {
+  async function reviewing() {
+    const t = await setup();
+    const epic = t.boards.add(t.ids.notes, { title: "Mail", kind: "epic", description: "Brief" });
+    t.boards.add(t.ids.notes, { title: "Diary", parent: epic.id });
+    const work = t.boards.add(t.ids.karm, { title: "Server", parent: epic.id });
+    const next = t.boards.add(t.ids.karm, { title: "Screens" });
+    t.boards.move(t.ids.karm, work.id, "review");
+    const asked = { projectId: t.ids.karm, cardId: work.id, agent: "claude" };
+    expect((await t.request("_karm/board/review", asked))?.error).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 30));
+    return { t, epic, work, next, call: t.latest(), sessionId: t.lastSession() };
+  }
+
+  it("reads that board and the card's epic, and nothing else", async () => {
+    const { t, epic, work, call } = await reviewing();
+    expect((await call("list_projects")).text.match(/^- \w+/gm)).toEqual(["- Karm", "- Notes"]);
+    expect((await call("list_cards")).text).toContain("Screens");
+    expect((await call("get_card", { card_id: work.id })).text).toContain('the epic: "Mail"');
+    expect((await call("get_card", { card_id: epic.id })).text).toContain("Brief");
+    const seen = [
+      await call("list_cards", { project: "Notes" }),
+      await call("list_cards", { epic: epic.id }),
+      await call("list_cards", { project: "Pages" }),
+    ];
+    expect(seen.map((s) => s.isError)).toEqual([false, false, true]);
+    const prompt = t.received.filter((m) => m.method === "session/prompt").at(-1)!.params.prompt;
+    expect(JSON.stringify(prompt)).toContain("Brief");
+    expect(JSON.stringify([seen, prompt])).not.toContain("Diary");
+  });
+
+  it("only says what it found, on that card, wherever else its conversation is added", async () => {
+    const { t, epic, work, next, call, sessionId } = await reviewing();
+    const check = async () => {
+      const before = JSON.stringify([t.ids.karm, t.ids.notes].map((p) => t.boards.get(p)));
+      for (const [tool, args] of [
+        ["add_card", { title: "x" }],
+        ["add_card", { title: "x", project: "Notes" }],
+        ["add_cards", { cards: [{ title: "x" }] }],
+        ["update_card", { card_id: work.id, title: "x" }],
+        ["update_card", { card_id: next.id, title: "x" }],
+        ["move_card", { card_id: work.id, column: "doing" }],
+        ["move_card", { card_id: next.id, column: "doing" }],
+        ["take_card", { card_id: next.id }],
+        ["link_to_card", { card_id: next.id, target: "https://formstr.app" }],
+        ["comment_on_card", { card_id: next.id, text: "x" }],
+        ["comment_on_card", { card_id: epic.id, text: "x" }],
+      ] as const) {
+        const res = await call(tool, args);
+        expect(res, `${tool} ${JSON.stringify(args)}`).toMatchObject({ isError: true });
+        expect(res.text).toMatch(/You're reviewing a card/);
+      }
+      expect(JSON.stringify([t.ids.karm, t.ids.notes].map((p) => t.boards.get(p)))).toBe(before);
+    };
+    await check();
+    t.projects.keep(t.ids.pages, { sessionId, title: "Review" });
+    expect(t.projects.keeping(sessionId)?.id).toBe(t.ids.pages);
+    await check();
+    expect(t.asked()).toBe(0);
+    expect((await call("comment_on_card", { card_id: work.id, text: "Fine" })).isError).toBe(false);
+    const link = { card_id: work.id, target: "https://formstr.app" };
+    expect((await call("link_to_card", link)).isError).toBe(false);
+    expect(t.boards.card(t.ids.karm, work.id)).toMatchObject({ links: [{}] });
+    expect(t.boards.card(t.ids.karm, work.id).comments.at(-1)).toMatchObject({
+      text: "Fine",
+      review: sessionId,
+    });
   });
 });
 

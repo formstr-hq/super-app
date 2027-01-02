@@ -75,8 +75,27 @@ export class Groups {
     return all?.length === 1 ? all[0] : undefined;
   }
 
+  /** In the order they can be done. */
   children(id: string): Found[] {
-    return this.inside.get(id) ?? [];
+    return this.inOrder(this.inside.get(id) ?? []);
+  }
+
+  /** What a card waits for comes before it; otherwise they stay as they are. */
+  inOrder(list: Found[]): Found[] {
+    const left = new Set(list);
+    const out: Found[] = [];
+    const seen = new Set<Found>();
+    const put = (f: Found) => {
+      if (seen.has(f)) return;
+      seen.add(f);
+      for (const id of f.card.after ?? []) {
+        const first = this.find(id);
+        if (first) put(first);
+      }
+      if (left.has(f)) out.push(f);
+    };
+    list.forEach(put);
+    return out;
   }
 
   epics(): Found[] {

@@ -14,7 +14,7 @@ import { together } from "./AskPanel";
 import type { Ask } from "./askStore";
 import type { ProjectCard } from "./boards";
 import { COLUMNS } from "./columns";
-import { Groups, GroupingContext, type Found } from "./epics";
+import { Groups, GroupingContext, letGo, type Found, type Grouping } from "./epics";
 import { describeRequest, readRequest } from "./orgRequests";
 import { placeInAll, ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
@@ -139,6 +139,119 @@ describe("a card in an epic", () => {
     expect(screen.queryByRole("combobox", { name: "Column" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Close epic" }));
     await waitFor(() => expect(onMove).toHaveBeenCalledWith("done"));
+  });
+});
+
+describe("an epic that other cards are about", () => {
+  const writes = () => ({ addCard: vi.fn(async () => {}), updateCard: vi.fn(async () => {}) });
+  const show = (more: Partial<Grouping>, c = cards[0]) => {
+    const value = { groups, can: true, partly: false, open, ...more } as Grouping;
+    return render(
+      <MemoryRouter>
+        <GroupingContext.Provider value={value}>
+          <ProjectCardDialog
+            project={project("p", "Karm")}
+            card={c}
+            onMove={vi.fn(async () => {})}
+            onOpenDoc={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </GroupingContext.Provider>
+      </MemoryRouter>,
+    );
+  };
+
+  it("gets a card in the project you choose, by that project's own way of saving", async () => {
+    const [karm, nail] = [writes(), writes()];
+    const places = [
+      { projectId: "p", name: "Karm", writes: karm as never },
+      { projectId: "q", name: "Nail", writes: nail as never },
+    ];
+    show({ places });
+    fireEvent.click(screen.getByRole("button", { name: "Add card" }));
+    fireEvent.change(screen.getByLabelText(/What needs doing/), { target: { value: "Spam" } });
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Project" }));
+    fireEvent.click(screen.getByRole("option", { name: "Nail" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Add card" }).at(-1)!);
+    await waitFor(() =>
+      expect(nail.addCard).toHaveBeenCalledWith("q", {
+        id: expect.any(String),
+        title: "Spam",
+        description: "",
+        parent: "Mail",
+      }),
+    );
+    expect(karm.addCard).not.toHaveBeenCalled();
+  });
+
+  it("lets go of its cards before it's deleted, on every board", async () => {
+    const order: unknown[] = [];
+    const place = (projectId: string) => ({
+      projectId,
+      name: projectId,
+      writes: { updateCard: async (...what: unknown[]) => void order.push(what) } as never,
+    });
+    vi.spyOn(store, "karmRequest").mockImplementation(async (what) => {
+      if (what === "board/delete") order.push(what);
+      return {} as never;
+    });
+    show({ places: [place("p"), place("q")] });
+    fireEvent.click(screen.getByRole("button", { name: "Delete card" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(order).toEqual([
+        ["p", "Server", { parent: null }],
+        ["p", "Inbox", { parent: null }],
+        ["q", "Screens", { parent: null }],
+        "board/delete",
+      ]),
+    );
+    order.length = 0;
+    await letGo({ groups, places: [place("p")] } as unknown as Grouping, "Screens");
+    expect(order).toEqual([["p", "Inbox", { after: ["Server"] }]]);
+  });
+
+  it("isn't called done where only one project can be seen", () => {
+    const done = new Groups([
+      {
+        projectId: "p",
+        name: "Karm",
+        cards: [cards[0], card("Server", { parent: "Mail", column: "done" })],
+        columns: [...COLUMNS],
+      },
+    ]);
+    show({ groups: done }).unmount();
+    show({ groups: done, partly: true, alone: true });
+    expect(screen.queryByRole("button", { name: "All done, close epic" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Close epic" })).toBeTruthy();
+    expect(screen.getByText(/Only this project’s cards can be seen here/)).toBeTruthy();
+  });
+
+  it("has its cards in the order they can be done", () => {
+    const list = [
+      card("E", { kind: "epic" }),
+      card("Second", { parent: "E", after: ["First"] }),
+      card("First", { parent: "E" }),
+    ];
+    const g = new Groups([{ projectId: "p", name: "Karm", cards: list, columns: [...COLUMNS] }]);
+    expect(g.work("E").map((f) => f.card.id)).toEqual(["First", "Second"]);
+  });
+
+  it("can be chosen on a new card before the board has anything in an epic", () => {
+    const look = vi.fn();
+    const value = { groups, can: true, partly: false, open, look };
+    render(
+      <MemoryRouter>
+        <GroupingContext.Provider value={value}>
+          <ProjectBoard projectId="r" cards={[]} onMove={vi.fn()} onOpen={vi.fn()} />
+        </GroupingContext.Provider>
+      </MemoryRouter>,
+    );
+    expect(look).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole("button", { name: /Add card/i })[0]);
+    expect(look).toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: /Epic/ }));
+    expect(screen.getByRole("option", { name: "Mail · Karm" })).toBeTruthy();
   });
 });
 

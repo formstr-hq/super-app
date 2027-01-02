@@ -7,7 +7,7 @@
  */
 import { createContext } from "react";
 
-import type { ProjectCard } from "./boards";
+import type { CardWrites, ProjectCard } from "./boards";
 import { isFinished, type Column } from "./columns";
 
 export const MAX_AFTER = 20;
@@ -52,7 +52,26 @@ export class Groups {
   }
   all = (): Found[] => [...this.byId.values()].flat();
   epics = (): Found[] => this.all().filter((f) => f.card.kind === "epic");
-  children = (id: string): Found[] => this.inside.get(id) ?? [];
+  /** In the order they can be done. */
+  children = (id: string): Found[] => this.inOrder(this.inside.get(id) ?? []);
+
+  /** What a card waits for comes before it; otherwise they stay as they are. */
+  inOrder(list: Found[]): Found[] {
+    const left = new Set(list);
+    const out: Found[] = [];
+    const seen = new Set<Found>();
+    const put = (f: Found) => {
+      if (seen.has(f)) return;
+      seen.add(f);
+      for (const id of f.card.after ?? []) {
+        const first = this.find(id);
+        if (first) put(first);
+      }
+      if (left.has(f)) out.push(f);
+    };
+    list.forEach(put);
+    return out;
+  }
 
   /** The cards with the work in them, however deep. */
   work(id: string, seen = new Set([id])): Found[] {
@@ -96,7 +115,43 @@ export interface Grouping {
   can: boolean;
   /** Boards of other projects that couldn't be read or are still coming. */
   partly: boolean;
+  /** Only this one board can be read here, so nobody can tell what's on others. */
+  alone?: boolean;
   open(found: Found): void;
+  /** Read the other projects' boards, if that hasn't been done yet. */
+  look?(): void;
+  /** Where cards can be added and changed from here. Only the board itself if it's missing. */
+  places?: Place[];
+}
+/** A project, and how its cards are changed. */
+export interface Place {
+  projectId: string;
+  name: string;
+  writes: Pick<CardWrites, "addCard" | "updateCard">;
+}
+
+/** Said where there may be cards this device can't see. */
+export const missing = ({ partly, alone }: Pick<Grouping, "partly" | "alone">): string | false =>
+  alone
+    ? "Only this project’s cards can be seen here. There may be more in others."
+    : partly && "Some projects couldn’t be read, so there may be more.";
+
+/**
+ * Before a card is deleted: take the cards out that were in it, and let the ones
+ * that wait for it go on. Those on boards that can't be seen from here keep the
+ * link, and say that the card isn't there.
+ */
+export async function letGo({ groups, places = [] }: Grouping, id: string): Promise<void> {
+  for (const { projectId, card } of groups.all()) {
+    const inIt = card.parent === id;
+    const waits = !!card.after?.includes(id);
+    const writes = places.find((p) => p.projectId === projectId)?.writes;
+    if (!writes || card.id === id || (!inIt && !waits)) continue;
+    await writes.updateCard(projectId, card.id, {
+      ...(inIt ? { parent: null } : {}),
+      ...(waits ? { after: card.after!.filter((x) => x !== id) } : {}),
+    });
+  }
 }
 export const GroupingContext = createContext<Grouping>({
   groups: new Groups(),

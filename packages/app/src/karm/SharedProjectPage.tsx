@@ -10,7 +10,7 @@ import { useChatStore } from "./chat/chatStore";
 import { ProjectChat } from "./chat/ProjectChat";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { DeleteProject, useWaysToDelete } from "./DeleteProject";
-import { Groups, GroupingContext, type Found } from "./epics";
+import { Groups, GroupingContext, type Found, type Grouping } from "./epics";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote } from "./MoveProject";
@@ -156,12 +156,14 @@ function BoardPage({
       : null;
 
   // Only this board is here, so cards on others are left out, and it says so.
-  const grouping = {
+  const grouping: Grouping = {
     groups: new Groups(
       opened ? [{ projectId: id, name: opened.board.title, cards: opened.cards, columns }] : [],
     ),
     can: !!opened,
-    partly: false,
+    partly: true,
+    alone: true,
+    places: opened && writes ? [{ projectId: id, name: opened.board.title, writes }] : [],
     open: (f: Found) => setParams({ card: f.card.id }),
   };
 

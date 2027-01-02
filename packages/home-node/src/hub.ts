@@ -54,6 +54,7 @@ import {
   isKarmTool,
   MCP_NAME,
   newToken,
+  onlyCard,
   type AgentBoard,
   type AgentTools,
 } from "./boardTools.js";
@@ -473,17 +474,30 @@ export class AgentHub {
       this.calls.get(callKey(token, params?.requestId))?.abort();
     const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
     // Looked up each time: the person may add the conversation to a project, or take it out, any time.
-    const projectId = grant.projectId ?? (sessionId ? this.cards?.boardFor(sessionId) : undefined);
+    // A review stays with the card it's about.
+    const review = sessionId ? this.cards?.reviewOf(sessionId) : undefined;
+    const projectId =
+      grant.projectId ??
+      review?.projectId ??
+      (sessionId ? this.cards?.boardFor(sessionId) : undefined);
     // Somebody else's work here stays in the project it was started in.
     const own = !!sessionId && !this.forOthers.has(sessionId);
-    const reach = own ? this.usable(projectId) : projectId ? [projectId] : [];
-    const at = (id: string) => this.cards!.agentBoard(id, grant.agent, sessionId, reach);
+    const home = projectId ? [projectId] : [];
+    const usable = own ? this.usable(projectId) : home;
+    // A reviewer reads its card's board, and the epic that card is in. Nothing else.
+    const epic = review && this.cards!.epicElsewhere(review.projectId, review.cardId, usable);
+    const reach = review ? home : usable;
+    const at = (id: string) => this.cards!.agentBoard(id, grant.agent, sessionId, reach, epic);
+    const others = (): AgentBoard[] =>
+      epic
+        ? [onlyCard(at(epic.projectId), epic.card.id)]
+        : reach.filter((id) => id !== projectId).map(at);
     const board = projectId && this.cards ? at(projectId) : undefined;
     const tools: AgentTools = {
       ...(board ? { board } : {}),
       ...(own && this.cards
         ? {
-            others: () => reach.filter((id) => id !== projectId).map(at),
+            others,
             mayChange: (other: AgentBoard, what: string) =>
               this.mayChange(sessionId, projectId, other, what),
           }
@@ -520,23 +534,21 @@ export class AgentHub {
   /**
    * The projects a conversation of the person's own can use: the one it's in, and
    * others that are open to agents. Another account's stay out, as its work isn't
-   * to be mixed with this one's.
+   * to be mixed with this one's. Where nothing says which account it's for, and
+   * there are several, those of all of them stay out.
    */
   private usable(projectId: string | undefined): string[] {
     const store = this.opts.projects;
     if (!store) return [];
-    const home = projectId ? store.find(projectId) : undefined;
-    const mine = (p: Project) => {
-      if (!home?.account || !p.account) return true;
-      return p.account.pubkey === home.account.pubkey;
-    };
-    const others = store
-      .list()
+    const open = store.list().filter((p) => p.id !== projectId && this.access.open(p.id));
+    const accounts = new Set(open.flatMap((p) => (p.account ? [p.account.pubkey] : [])));
+    const account =
+      (projectId && store.find(projectId).account?.pubkey) ||
+      (accounts.size === 1 ? [...accounts][0] : undefined);
+    const others = open
       .filter(
         (p) =>
-          p.id !== projectId &&
-          this.access.open(p.id) &&
-          mine(p) &&
+          (!p.account || p.account.pubkey === account) &&
           // One whose account was taken off this computer can't be written to as anyone.
           (!p.account || !!store.accountOf(p.id)) &&
           !this.team?.status(p.id)?.removed,
@@ -556,10 +568,8 @@ export class AgentHub {
     what: string,
   ): Promise<void> {
     const to = board.projectId;
-    if (this.cards?.reviews(sessionId))
-      throw new Error(
-        "You're reviewing a card. Say what you found on that card, and leave other projects alone.",
-      );
+    // Reviewers can't change it at all, so there's nothing to ask (cardWork.ts).
+    if (this.cards?.reviewOf(sessionId)) return;
     if (!board.shared() || this.asksApp(to)) return;
     if (from && this.access.allowed(from, to)) return;
     const key = `${sessionId} ${to}`;

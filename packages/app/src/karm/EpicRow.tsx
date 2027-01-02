@@ -13,7 +13,7 @@ import { Plus } from "lucide-react";
 import { useContext, useState } from "react";
 
 import { CardWritesContext, type ProjectCard } from "./boards";
-import { GroupingContext, type Found } from "./epics";
+import { GroupingContext, missing, type Found } from "./epics";
 import { notSaved, Problem } from "./projectParts";
 
 /** The epics with cards on this board, and its own empty ones. */
@@ -40,7 +40,8 @@ export function EpicRow({
   onChoose: (id: string | null) => void;
   onOpen: (found: Found) => void;
 }) {
-  const { groups, can, partly } = useContext(GroupingContext);
+  const grouping = useContext(GroupingContext);
+  const { groups, can } = grouping;
   const [adding, setAdding] = useState(false);
   const [withClosed, setWithClosed] = useState(false);
   if (!can && !epics.length) return null;
@@ -121,7 +122,7 @@ export function EpicRow({
           <Typography sx={{ fontSize: 13, color: "text.secondary" }}>
             {elsewhere > 0 &&
               `${elsewhere} more ${elsewhere === 1 ? "card is" : "cards are"} in other projects. `}
-            {partly && "Some projects couldn’t be read, so there may be more."}
+            {missing(grouping)}
           </Typography>
           <Button size="small" onClick={() => onOpen(now)}>
             Open epic

@@ -122,7 +122,8 @@ class Desk {
       named.length
         ? `Several projects are called "${wanted}". Use the id from list_projects.`
         : `There's no project "${wanted}" that this conversation can use. list_projects has the ones it can. ` +
-            "The person can open others to agents under Projects in Karm.",
+            "The person can open others to agents under Projects in Karm. Those of another account only open in " +
+            "conversations that are in one of its projects.",
     );
   }
 
@@ -149,6 +150,12 @@ class Desk {
   nameOf = (projectId: string): string =>
     this.all().find((b) => b.projectId === projectId)?.name ?? "another project";
 }
+
+/** A board with one card on it, to read. */
+export const onlyCard = (b: AgentBoard, id: string): AgentBoard => ({
+  ...b,
+  cards: () => b.cards().filter((c) => c.id === id),
+});
 
 interface Tool {
   name: string;
@@ -285,7 +292,8 @@ function listCards(desk: Desk, a: Args): string {
   const loose = sections.get("") ?? [];
   sections.delete("");
   const out: string[] = [];
-  for (const [id, cards] of sections) {
+  for (const [id, unordered] of sections) {
+    const cards = groups.inOrder(unordered);
     const epic = groups.find(id);
     const where =
       epic && epic.projectId !== b.projectId ? ` · in ${oneLine(desk.nameOf(epic.projectId))}` : "";

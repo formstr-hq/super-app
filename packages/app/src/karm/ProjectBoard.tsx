@@ -16,7 +16,7 @@ import {
   useTheme,
 } from "@mui/material";
 import { Columns3, MessageSquare, Paperclip, Plus, Trash2 } from "lucide-react";
-import { useContext, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 
 import { AssigneeStack } from "../components/kanban/AssigneeAvatar";
 import { BoardView } from "../components/kanban/BoardView";
@@ -26,7 +26,7 @@ import { CardWritesContext, useCardActivity, type CardActivity, type ProjectCard
 import { ColumnsContext, inOrder, isFinished, type Column } from "./columns";
 import { ColumnsDialog } from "./ColumnsDialog";
 import { EpicRow, useEpicsOn } from "./EpicRow";
-import { GroupingContext } from "./epics";
+import { GroupingContext, letGo } from "./epics";
 import { notSaved, Problem } from "./projectParts";
 import { PublishingContext, PublishStatus } from "./PublishStatus";
 
@@ -146,19 +146,23 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
   );
 }
 
-function NewCardDialog({
+export function NewCardDialog({
   projectId,
   column,
   epic: chosenEpic,
   onClose,
 }: {
   projectId: string;
-  column: string;
+  /** Left out when it's about an epic: then it asks which project, and it starts in To do. */
+  column?: string;
   /** The one whose cards are being looked at. */
   epic?: string;
   onClose: () => void;
 }) {
-  const { groups, can } = useContext(GroupingContext);
+  const { groups, can, places = [], look } = useContext(GroupingContext);
+  // Epics on other boards can be chosen too.
+  useEffect(() => look?.(), [look]);
+  const [where, setWhere] = useState(projectId);
   const epics = can ? groups.epics().filter((f) => !f.finished || f.card.id === chosenEpic) : [];
   const [parent, setParent] = useState(chosenEpic ?? "");
   const { addCard, away } = useContext(CardWritesContext);
@@ -171,11 +175,13 @@ function NewCardDialog({
     setSaving(true);
     setProblem(null);
     try {
-      await addCard(projectId, {
+      // Somewhere else may have other rules on who signs.
+      const add = places.find((p) => p.projectId === where)?.writes.addCard ?? addCard;
+      await add(where, {
         id,
         title,
         description,
-        column,
+        ...(column ? { column } : {}),
         ...(parent ? { parent } : {}),
       });
       onClose();
@@ -210,7 +216,21 @@ function NewCardDialog({
             minRows={3}
             maxRows={12}
           />
-          {epics.length > 0 && (
+          {!column && places.length > 1 && (
+            <TextField
+              select
+              label="Project"
+              value={where}
+              onChange={(e) => setWhere(e.target.value)}
+            >
+              {places.map((p) => (
+                <MenuItem key={p.projectId} value={p.projectId}>
+                  {p.name}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
+          {column && epics.length > 0 && (
             <TextField
               select
               label="Epic (optional)"
@@ -269,7 +289,8 @@ export function ProjectBoard({
     () => (["review", "doing", "todo"] as const).find((id) => has(all, id)) ?? "todo",
   );
   const epics = useEpicsOn(projectId, all);
-  const { open } = useContext(GroupingContext);
+  const grouping = useContext(GroupingContext);
+  const { open } = grouping;
   const [chosenEpic, setEpic] = useState<string | null>(null);
   // It can be deleted meanwhile.
   const epic = epics.some((f) => f.card.id === chosenEpic) ? chosenEpic : null;
@@ -294,6 +315,7 @@ export function ProjectBoard({
     setDeleting(true);
     setDeleteError(null);
     try {
+      await letGo(grouping, card.id);
       await deleteCard(projectId, card.id);
       setToDelete(null);
     } catch (e) {

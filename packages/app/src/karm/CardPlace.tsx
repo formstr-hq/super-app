@@ -14,7 +14,8 @@ import { useContext, useState } from "react";
 
 import type { PlaceChange, ProjectCard } from "./boards";
 import { columnName, ColumnsContext } from "./columns";
-import { GroupingContext, MAX_AFTER, type Found } from "./epics";
+import { GroupingContext, MAX_AFTER, missing, type Found } from "./epics";
+import { NewCardDialog } from "./ProjectBoard";
 import { SearchField, Section } from "./projectParts";
 import { matches } from "./projects";
 
@@ -116,7 +117,9 @@ export function CardPlace({
           </Link>
         ) : (
           card.parent && (
-            <Typography sx={{ fontSize: 14 }}>Part of an epic you can’t open here</Typography>
+            <Typography sx={{ fontSize: 14 }}>
+              Part of an epic that you can’t open here, or that was deleted
+            </Typography>
           )
         )}
         {can && (
@@ -150,7 +153,7 @@ export function CardPlace({
         <Box sx={{ flex: 1, minWidth: 0 }}>
           {after.map((id) => {
             const f = groups.find(id);
-            const title = f ? f.card.title : "A card you can’t open here";
+            const title = f ? f.card.title : "A card that you can’t open here, or that was deleted";
             return (
               <Box key={id} sx={{ display: "flex", alignItems: "center", gap: 0.5, minHeight: 32 }}>
                 {f ? (
@@ -219,21 +222,34 @@ export function CardPlace({
 
 /** In an open epic: its cards by project. */
 export function EpicCards({
+  projectId,
   epic,
   busy,
   onChange,
 }: {
+  projectId: string;
   epic: ProjectCard;
   busy: boolean;
   onChange: (change: PlaceChange) => void;
 }) {
-  const { groups, can, partly, open } = useContext(GroupingContext);
+  const grouping = useContext(GroupingContext);
+  const { groups, can, partly, alone, open } = grouping;
+  const [adding, setAdding] = useState(false);
   const columns = useContext(ColumnsContext);
   const cards = groups.work(epic.id);
   const { done, total } = groups.progress(epic.id);
   const projects = [...new Map(cards.map((f) => [f.projectId, f.project]))];
   return (
-    <Section title={total ? `Cards · ${done} of ${total} finished` : "Cards"}>
+    <Section
+      title={total ? `Cards · ${done} of ${total} finished` : "Cards"}
+      action={
+        can && (
+          <Button size="small" onClick={() => setAdding(true)}>
+            Add card
+          </Button>
+        )
+      }
+    >
       {projects.map(([id, name]) => (
         <Box key={id} sx={{ mb: 1 }}>
           {projects.length > 1 && (
@@ -272,23 +288,25 @@ export function EpicCards({
       ))}
       {!total && (
         <Typography color="text.secondary" sx={{ fontSize: 14 }}>
-          None yet. Choose this epic on a card, or give the epic to an agent to plan it.
+          None yet. Add one, choose this epic on a card, or give the epic to an agent to plan it.
         </Typography>
       )}
       <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.5 }}>
-        {partly
-          ? "Some projects couldn’t be read, so there may be more."
-          : total > 0 && "Only cards in projects you can open here are counted."}
+        {missing(grouping) ||
+          (total > 0 && "Only cards in projects you can open here are counted.")}
       </Typography>
       {can && !total && (
         <Button
           size="small"
           color="inherit"
-          disabled={busy || partly}
+          disabled={busy || (partly && !alone)}
           onClick={() => onChange({ kind: null })}
         >
           Make it an ordinary card
         </Button>
+      )}
+      {adding && (
+        <NewCardDialog projectId={projectId} epic={epic.id} onClose={() => setAdding(false)} />
       )}
     </Section>
   );
