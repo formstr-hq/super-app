@@ -21,7 +21,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use tauri::{ipc::Channel, State};
 
-/// As much as the service worker asks for at once.
+/// As much as the service worker asks for at once. By way of a server it's less.
 const AT_ONCE: u64 = 4 * 1024 * 1024;
 /// The window tries again by itself before this.
 const ANSWER: Duration = Duration::from_secs(60);
@@ -48,6 +48,7 @@ pub struct Ask {
 struct Stream {
   size: u64,
   mime: String,
+  at_once: u64,
   ask: Box<dyn Fn(Ask) -> bool + Send + Sync>,
   next: AtomicU64,
   waiting: Mutex<HashMap<u64, Sender<Option<Vec<u8>>>>>,
@@ -220,6 +221,7 @@ impl Playing {
     id: String,
     size: u64,
     mime: &str,
+    at_once: Option<u64>,
     ask: impl Fn(Ask) -> bool + Send + Sync + 'static,
   ) -> Result<String, String> {
     if id.len() < 32 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -230,6 +232,7 @@ impl Playing {
     let stream = Arc::new(Stream {
       size,
       mime: safe_type(mime),
+      at_once: at_once.unwrap_or(AT_ONCE).clamp(1, AT_ONCE),
       ask: Box::new(ask),
       next: AtomicU64::new(0),
       waiting: Mutex::default(),
@@ -359,7 +362,7 @@ fn send(socket: &mut TcpStream, stream: &Stream, head: &str, start: u64, end: u6
     if !stream.hold(socket, began, at) {
       return socket.shutdown(Shutdown::Both);
     }
-    let to = end.min(at + AT_ONCE - 1);
+    let to = end.min(at + stream.at_once - 1);
     // Before it's sent: the player may hang up and ask for the rest of it.
     stream.got_to(at, to + 1);
     let Some(bytes) = stream.read(at, to) else {
@@ -387,9 +390,10 @@ pub fn play_begin(
   id: String,
   size: u64,
   mime: String,
+  at_once: Option<u64>,
   ask: Channel<Ask>,
 ) -> Result<String, String> {
-  playing.begin(id, size, &mime, move |what| ask.send(what).is_ok())
+  playing.begin(id, size, &mime, at_once, move |what| ask.send(what).is_ok())
 }
 
 #[tauri::command]
@@ -434,7 +438,7 @@ mod tests {
     let playing = Arc::new(Playing::default());
     let (film, window) = (Arc::new(film), playing.clone());
     let url = playing
-      .begin(ID.into(), film.len() as u64, "video/mp4", move |a| {
+      .begin(ID.into(), film.len() as u64, "video/mp4", None, move |a| {
         let (film, window) = (film.clone(), window.clone());
         std::thread::spawn(move || {
           let part = film[a.start as usize..=a.end as usize].to_vec();
@@ -495,10 +499,23 @@ mod tests {
   }
 
   #[test]
+  fn asks_for_less_at_once_when_told_to() {
+    let playing = Playing::default();
+    let (tell, asked) = channel();
+    let url = playing
+      .begin(ID.into(), 9_000_000, "video/mp4", Some(1_000_000), move |a| {
+        tell.send((a.start, a.end)).is_ok() && false
+      })
+      .unwrap();
+    assert!(get(&url, "GET", "").0.starts_with("HTTP/1.1 502"));
+    assert_eq!(asked.recv().unwrap(), (0, 999_999));
+  }
+
+  #[test]
   fn needs_the_id_and_stops_when_closed() {
     let (playing, url) = start(true);
     assert!(get(&url.replace("0b7c", "0b7d"), "GET", "").0.starts_with("HTTP/1.1 404"));
-    assert!(playing.begin("short".into(), 1, "video/mp4", |_| true).is_err());
+    assert!(playing.begin("short".into(), 1, "video/mp4", None, |_| true).is_err());
     playing.end(ID);
     assert!(get(&url, "GET", "").0.starts_with("HTTP/1.1 404"));
   }
@@ -512,7 +529,7 @@ mod tests {
   #[test]
   fn closing_lets_go_of_a_player_that_waits() {
     let playing = Playing::default();
-    let url = playing.begin(ID.into(), 100, "video/mp4", |_| true).unwrap();
+    let url = playing.begin(ID.into(), 100, "video/mp4", None, |_| true).unwrap();
     let waiting = std::thread::spawn(move || {
       let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
       let mut socket = TcpStream::connect(host).unwrap();
@@ -640,7 +657,7 @@ mod tests {
   #[test]
   fn skipping_forgets_what_was_learned() {
     let playing = Playing::default();
-    playing.begin(ID.into(), 1000 * MB, "video/mp4", |_| true).unwrap();
+    playing.begin(ID.into(), 1000 * MB, "video/mp4", None, |_| true).unwrap();
     let stream = playing.streams.lock().unwrap()[ID].clone();
     *stream.reach.lock().unwrap() = ran_out(20 * MB, QUIET);
     playing.at(ID, 1.0, Some(1000.0), true);

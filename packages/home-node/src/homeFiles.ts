@@ -13,14 +13,16 @@
  * - as an encrypted copy on a Blossom server, which is deleted again.
  *
  * To look at a photo or play a video without downloading it, the file is fetched
- * in numbered pieces instead (`view`), in any order and as often as needed.
+ * in numbered pieces instead (`view`), in any order and as often as needed. A
+ * device that can't reach this computer gets the same pieces by way of a Blossom
+ * server (`pieces`), a few at a time, each deleted once it's been fetched.
  *
  * What's shown is the home folder, the work folder and projects' folders,
  * without hidden files and those that usually hold secrets. A paired device can
  * have an agent read those anyway; this keeps them from being opened or copied
  * to a server by accident.
  */
-import { createCipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { constants, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -51,6 +53,9 @@ const PIECE = 1024 * 1024;
 /** Looking at a file ends when nothing was fetched for this long (a paused video). */
 const VIEW_MS = 60 * 60_000;
 const MAX_VIEWS = 20;
+/** How many pieces may be asked for at once by way of a server. */
+const MAX_PIECES = 4;
+const UPLOAD_MS = 60_000;
 /** A copy on a server is deleted after this long, also if the device never said it's done. */
 const COPY_MS = 60 * 60_000;
 /** Give up on deleting a copy the server keeps refusing to delete. */
@@ -90,6 +95,8 @@ interface View {
   size: number;
   mtimeMs: number;
   until: number;
+  /** Signs its copies on servers. Made for this one viewing. */
+  secret?: Uint8Array;
 }
 
 interface Rules {
@@ -103,7 +110,7 @@ interface Rules {
 interface Copy {
   hash: string;
   server: string;
-  /** Made for this one copy, so servers can't tell whose it is. Hex. */
+  /** Made for this one copy or viewing, so servers can't tell whose it is. Hex. */
   secret: string;
   at: number;
 }
@@ -187,6 +194,8 @@ export class HomeFiles {
         return this.offer(params.path);
       case "_karm/files/view":
         return this.view(params.path);
+      case "_karm/files/pieces":
+        return this.pieces(params);
       case "_karm/files/copy":
         return this.copy(params.path, params.server);
       case "_karm/files/done":
@@ -281,10 +290,72 @@ export class HomeFiles {
     };
   }
 
+  /**
+   * Put some pieces of a file that's being looked at on a server. One signature covers them
+   * all. `got` are earlier ones the device has, which are deleted.
+   */
+  async pieces(
+    params: Record<string, unknown>,
+  ): Promise<{ hashes: string[] } | { gone: true } | { changed: true }> {
+    const { id, numbers, got } = params;
+    const view = this.views.get(String(id));
+    if (!view || view.until < Date.now()) return { gone: true };
+    const server = serverUrl(params.server);
+    const last = Math.ceil(view.size / PIECE) - 1;
+    if (
+      !Array.isArray(numbers) ||
+      !numbers.length ||
+      numbers.length > MAX_PIECES ||
+      !numbers.every((n) => Number.isInteger(n) && n >= 0 && n <= last)
+    )
+      throw new Error("Those pieces aren't in the file.");
+    this.keep(String(id), view);
+    view.secret ??= generateSecretKey();
+    const secret = Buffer.from(view.secret).toString("hex");
+    if (Array.isArray(got))
+      for (const c of this.copies.filter((c) => c.secret === secret && got.includes(c.hash)))
+        void this.remove(c);
+
+    const sealed = await Promise.all(numbers.map((n: number) => this.readPiece(view, n))).catch(
+      (e: Error) => this.opts.log?.(`showing a file stopped: ${e.message}`),
+    );
+    // Or moved or deleted. Like the 410 when it's fetched directly.
+    if (!sealed) return { changed: true };
+    const hashes = sealed.map((bytes) => createHash("sha256").update(bytes).digest("hex"));
+    const authorization = await createBlossomAuthorization(
+      signerOf(view.secret),
+      "upload",
+      hashes,
+      "Upload encrypted file",
+      3600,
+      () => Math.floor(Date.now() / 1000),
+    );
+    const copies = hashes.map((hash): Copy => ({ hash, server, secret, at: Date.now() }));
+    // Before they're sent, as in copy().
+    this.save([...this.copies, ...copies]);
+    const sent = await Promise.allSettled(
+      sealed.map((bytes) =>
+        this.transport.upload({
+          ...{ server, bytes: new Uint8Array(bytes), authorization },
+          signal: AbortSignal.timeout(UPLOAD_MS),
+        }),
+      ),
+    );
+    const refused = sent.find((s) => s.status === "rejected");
+    // The device may have closed it meanwhile.
+    if (refused || this.views.get(String(id)) !== view)
+      copies.forEach((c, i) => {
+        const s = sent[i];
+        if (s.status === "rejected" && saidNo(s.reason)) this.forget(c);
+        else void this.remove(c);
+      });
+    if (refused) throw notTaken(server, refused.reason as Error);
+    return this.views.get(String(id)) === view ? { hashes } : { gone: true };
+  }
+
   /** Put an encrypted copy on a server, for a device that can't reach this computer directly. */
   async copy(input: unknown, server: unknown) {
-    if (typeof server !== "string" || !/^https:\/\/[^\s/]+/.test(server))
-      throw new Error("Choose a storage server first.");
+    const to = serverUrl(server);
     const { path, size, mtimeMs } = await this.file(input);
     if (size > MAX_COPY)
       throw new Error("Files over 100 MB can only be downloaded on the same network.");
@@ -299,7 +370,7 @@ export class HomeFiles {
     const secret = generateSecretKey();
     const copy: Copy = {
       hash: sealed.blobHash,
-      server: server.replace(/\/+$/, ""),
+      server: to,
       secret: Buffer.from(secret).toString("hex"),
       at: Date.now(),
     };
@@ -314,11 +385,10 @@ export class HomeFiles {
         authorizationExpiresIn: 3600,
       });
     } catch (e) {
-      void this.remove(copy);
-      const why = (e as { failures?: Array<{ error?: Error }> }).failures?.[0]?.error?.message;
-      throw new Error(
-        `${new URL(copy.server).host} didn't take the file${why ? ` (${why})` : ""}. Try another server.`,
-      );
+      const why = (e as { failures?: Array<{ error?: Error }> }).failures?.[0]?.error;
+      if (saidNo(why)) this.forget(copy);
+      else void this.remove(copy);
+      throw notTaken(to, why);
     }
     return {
       ...{ id: copy.hash, key: sealed.encryptionKey, size: sealed.size },
@@ -329,8 +399,12 @@ export class HomeFiles {
   /** The device has the file, or gave up. */
   async done(id: string): Promise<void> {
     this.offers.delete(id);
+    const viewed = this.views.get(id)?.secret;
     this.views.delete(id);
-    await Promise.all(this.copies.filter((c) => c.hash === id).map((c) => this.remove(c)));
+    const secret = viewed && Buffer.from(viewed).toString("hex");
+    await Promise.all(
+      this.copies.filter((c) => c.hash === id || c.secret === secret).map((c) => this.remove(c)),
+    );
   }
 
   /**
@@ -383,10 +457,25 @@ export class HomeFiles {
     return true;
   };
 
-  private async sendPiece(id: string, view: View, n: number, res: ServerResponse) {
+  /** It's in use: the hour starts again, and it's the last to make room for others. */
+  private keep(id: string, view: View): void {
     view.until = Date.now() + VIEW_MS;
     this.views.delete(id);
     this.views.set(id, view);
+  }
+
+  private async sendPiece(id: string, view: View, n: number, res: ServerResponse) {
+    this.keep(id, view);
+    const sealed = await this.readPiece(view, n);
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": sealed.length,
+    });
+    res.end(sealed);
+  }
+
+  /** A piece, encrypted. */
+  private async readPiece(view: View, n: number): Promise<Buffer> {
     const plain = Buffer.alloc(Math.min(PIECE, view.size - n * PIECE));
     const file = await this.openSame(view.path, view.size, view.mtimeMs);
     try {
@@ -399,12 +488,7 @@ export class HomeFiles {
     } finally {
       await file.close();
     }
-    const sealed = sealPiece(plain, view.key, n);
-    res.writeHead(200, {
-      "Content-Type": "application/octet-stream",
-      "Content-Length": sealed.length,
-    });
-    res.end(sealed);
+    return sealPiece(plain, view.key, n);
   }
 
   private async send(offer: Offer, res: ServerResponse, headers: Record<string, string | number>) {
@@ -551,6 +635,10 @@ export class HomeFiles {
       copy.at = Math.min(copy.at, Date.now() - COPY_MS - 1);
       if (Date.now() - copy.at < GIVE_UP_MS) return this.save(this.copies);
     }
+    this.forget(copy);
+  }
+
+  private forget(copy: Copy): void {
     this.save(this.copies.filter((c) => c !== copy));
   }
 }
@@ -573,6 +661,23 @@ async function same(file: FileHandle, size: number, mtimeMs: number): Promise<vo
   if (!now.isFile() || now.size !== size || now.mtimeMs !== mtimeMs)
     throw new Error("The file changed while it was being sent. Try again.");
 }
+
+/** The server refused it, so there's nothing there to delete. */
+const saidNo = (e: unknown): boolean => {
+  const status = (e as { status?: number } | undefined)?.status ?? 0;
+  return status >= 400 && status < 500;
+};
+
+function serverUrl(server: unknown): string {
+  if (typeof server !== "string" || !/^https:\/\/[^\s/]+/.test(server))
+    throw new Error("Choose a storage server first.");
+  return server.replace(/\/+$/, "");
+}
+
+const notTaken = (server: string, why?: Error) =>
+  new Error(
+    `${new URL(server).host} didn't take the file${why?.message ? ` (${why.message})` : ""}. Try another server.`,
+  );
 
 const signerOf = (secret: Uint8Array) => ({
   getPublicKey: async () => getPublicKey(secret),

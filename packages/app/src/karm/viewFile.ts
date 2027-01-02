@@ -4,9 +4,13 @@
  *
  * The computer hands out the file in numbered pieces, each encrypted with its
  * own key (`view` in home-node/src/homeFiles.ts). Only the pieces that are
- * played are fetched, straight from the computer. The key comes through the
- * tunnel, and nothing of the file goes over relays or a server.
+ * played are fetched, straight from the computer. If this device can't reach
+ * it, and you agreed, the computer puts a few pieces at a time on a Blossom
+ * server, staying a little ahead, and deletes them once they're here. The key
+ * comes through the tunnel, and nothing of the file goes over relays.
  */
+import { create } from "zustand";
+
 import { ask, direct } from "./homeFiles";
 import { canStream, openStream, type MediaPlayback, type MediaSource } from "./mediaStream";
 
@@ -28,7 +32,7 @@ export function mediaOf(name: string): { kind: MediaKind; type: string } | null 
   return type ? { kind: type.split("/")[0] as MediaKind, type } : null;
 }
 
-/** The computer can't be reached directly, so the file can't be shown here yet. */
+/** The computer can't be reached directly: ask before going by way of a server. */
 export class NotNearby extends Error {
   constructor() {
     super("This device can’t reach the computer directly.");
@@ -42,6 +46,26 @@ export class FileChanged extends Error {
   }
 }
 
+/** The server didn't do its part; another one may. */
+export class ServerTrouble extends Error {}
+
+const LS_SERVERS = "karm:view-through";
+const readServers = (): Record<string, string> => {
+  try {
+    return (JSON.parse(localStorage.getItem(LS_SERVERS) ?? "{}") as Record<string, string>) ?? {};
+  } catch {
+    return {};
+  }
+};
+/** Computers whose files may be shown by way of a server without asking, and which server. */
+export const useViewServers = create<Record<string, string>>(readServers);
+export function rememberViewServer(npub: string, server: string | null): void {
+  const { [npub]: _, ...rest } = useViewServers.getState();
+  const next = server ? { ...rest, [npub]: server } : rest;
+  localStorage.setItem(LS_SERVERS, JSON.stringify(next));
+  useViewServers.setState(next, true);
+}
+
 interface Viewing {
   id: string;
   key: string;
@@ -53,8 +77,11 @@ interface Viewing {
 
 /** What has to be in memory at once: photos, and videos where they can't be streamed. */
 const MAX_WHOLE = 100 * 1024 * 1024;
-const KEEP_PIECES = 12;
+const KEEP_PIECES = 16;
 const AT_ONCE = 4;
+/** By way of a server: pieces to be ahead of what's played, and when to ask for more. */
+const AHEAD = 6;
+const ASK_MORE = 3;
 const PIECE_MS = 25_000;
 const SALT = 32;
 
@@ -78,24 +105,25 @@ async function openPiece(sealed: Uint8Array<ArrayBuffer>, key: CryptoKey, n: num
 
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
 
-/** A file on a computer that can be read from any point. */
-export async function openHomeFile(npub: string, path: string, type: string) {
+/** A file on a computer that can be read from any point. With a `server`, also from afar. */
+export async function openHomeFile(npub: string, path: string, type: string, server?: string) {
   let over = false;
+  /** Without a base it goes by way of the server. */
+  let now: { view: Viewing; base: string | null; key: CryptoKey } | undefined;
   let trouble: Error | null = null;
-  let now: { view: Viewing; base: string; key: CryptoKey } | undefined;
   let renewing: Promise<unknown> | null = null;
   const finish = (id: string) => void ask(npub, "done", { id }).catch(() => {});
 
   const start = async () => {
     const view = await ask<Viewing>(npub, "view", { path });
     const base = await direct(view.addresses, view.id);
-    if (!base || over) {
+    if (over || (!base && !server)) {
       finish(view.id);
-      throw base ? new Error("Closed.") : new NotNearby();
+      throw over ? new Error("Closed.") : new NotNearby();
     }
     if (now && (now.view.size !== view.size || now.view.changedAt !== view.changedAt)) {
       finish(view.id);
-      throw (trouble = new FileChanged());
+      throw new FileChanged();
     }
     const raw = fromHex(view.key);
     const key = await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveKey"]);
@@ -106,21 +134,78 @@ export async function openHomeFile(npub: string, path: string, type: string) {
   /** The computer restarted, got another address, or forgot us after a long pause. */
   const renew = () => (renewing ??= start().finally(() => (renewing = null)));
 
+  /** Asked for in the same moment: put on the server together, with one signature. */
+  let wanted: Array<{
+    n: number;
+    view: Viewing;
+    take(hash: string | null): void;
+    fail(e: unknown): void;
+  }> = [];
+  /** On the server, and already here. */
+  let got: string[] = [];
+  const sendWanted = () => {
+    // Opened anew since: these have to be asked for again, with the new key.
+    for (const w of wanted) if (w.view !== now!.view) w.take(null);
+    const all = wanted.filter((w) => w.view === now!.view);
+    wanted = [];
+    for (let i = 0; i < all.length; i += AT_ONCE) {
+      const some = all.slice(i, i + AT_ONCE);
+      const params = { id: now!.view.id, server, numbers: some.map((w) => w.n), got };
+      got = [];
+      ask<{ hashes?: string[]; changed?: true }>(npub, "pieces", params).then(
+        ({ hashes, changed }) =>
+          some.forEach((w, j) =>
+            changed ? w.fail(new FileChanged()) : w.take(hashes?.[j] ?? null),
+          ),
+        (e) => some.forEach((w) => w.fail(e)),
+      );
+    }
+  };
+  /** A piece by way of the server. Null: the computer doesn't know this viewing any more. */
+  const throughServer = async (
+    n: number,
+    view: Viewing,
+  ): Promise<Uint8Array<ArrayBuffer> | null> => {
+    const hash = await new Promise<string | null>((take, fail) => {
+      if (!wanted.length) setTimeout(sendWanted);
+      wanted.push({ n, view, take, fail });
+    });
+    if (!hash) return null;
+    const res = await fetch(`${server}/${hash}`, { signal: AbortSignal.timeout(PIECE_MS) }).catch(
+      () => null,
+    );
+    const bytes = res?.ok ? await res.arrayBuffer().catch(() => null) : null;
+    got.push(hash);
+    if (!bytes)
+      throw new ServerTrouble(`${new URL(server!).host} didn’t give the file back. Try another.`);
+    return new Uint8Array(bytes);
+  };
+
   const fetchPiece = async (n: number, again = true): Promise<Uint8Array> => {
     if (over) throw new Error("Closed.");
     await renewing;
     const { view, base, key } = now!;
-    const res = await fetch(`${base}/${view.id}/${n}`, {
-      signal: AbortSignal.timeout(PIECE_MS),
-    }).catch(() => null);
-    if (res?.status === 410) throw (trouble = new FileChanged());
-    if (!res?.ok) {
-      if (!again) throw new Error("The computer can’t be reached right now.");
-      // Another piece may have renewed it already.
-      if (now!.view === view) await renew();
-      return fetchPiece(n, false);
-    }
-    return openPiece(new Uint8Array(await res.arrayBuffer()), key, n);
+    let sealed: Uint8Array<ArrayBuffer> | null = null;
+    if (base) {
+      const res = await fetch(`${base}/${view.id}/${n}`, {
+        signal: AbortSignal.timeout(PIECE_MS),
+      }).catch(() => null);
+      if (res?.status === 410) throw new FileChanged();
+      if (res?.ok)
+        sealed = await res.arrayBuffer().then(
+          (b) => new Uint8Array(b),
+          () => null,
+        );
+    } else
+      sealed = await throughServer(n, view).catch((e: Error) => {
+        // What the computer says about the server comes as an ordinary error.
+        throw /another server/.test(e.message) ? new ServerTrouble(e.message) : e;
+      });
+    if (sealed) return openPiece(sealed, key, n);
+    if (!again) throw new Error("The computer can’t be reached right now.");
+    // Another piece may have renewed it already. By now it may have to go by way of the server.
+    if (now!.view === view) await renew();
+    return fetchPiece(n, false);
   };
 
   const pieces = new Map<number, Promise<Uint8Array>>();
@@ -128,7 +213,15 @@ export async function openHomeFile(npub: string, path: string, type: string) {
     const got = pieces.get(n) ?? fetchPiece(n);
     pieces.delete(n);
     pieces.set(n, got);
-    got.catch(() => pieces.get(n) === got && pieces.delete(n));
+    got.then(
+      () => {
+        if (!(trouble instanceof FileChanged)) trouble = null;
+      },
+      (e: Error) => {
+        if (!over && !(trouble instanceof FileChanged)) trouble = e;
+        if (pieces.get(n) === got) pieces.delete(n);
+      },
+    );
     for (const old of pieces.keys()) {
       if (pieces.size <= KEEP_PIECES) break;
       pieces.delete(old);
@@ -136,9 +229,19 @@ export async function openHomeFile(npub: string, path: string, type: string) {
     return got;
   };
 
+  const lastPiece = Math.ceil(size / pieceSize) - 1;
+  const readAhead = (from: number) => {
+    const more = Math.min(from + ASK_MORE, lastPiece);
+    if (from > lastPiece || pieces.has(more)) return;
+    for (let n = from; n <= Math.min(from + AHEAD - 1, lastPiece); n++)
+      if (!pieces.has(n)) void piece(n).catch(() => {});
+  };
+
+  let lastRead = -2;
   const source: MediaSource = {
     size,
     type,
+    ...(now!.base ? {} : { atOnce: pieceSize }),
     async read(start, end) {
       const first = Math.floor(start / pieceSize);
       const last = Math.floor(end / pieceSize);
@@ -155,12 +258,16 @@ export async function openHomeFile(npub: string, path: string, type: string) {
           out.set(part, Math.max(0, at - start));
         });
       }
+      // Not before it's here, and not when jumping around: that would hold up what's waited for.
+      if (!now!.base && !over && (first === lastRead || first === lastRead + 1))
+        readAhead(last + 1);
+      lastRead = last;
       return out;
     },
   };
   return {
     source,
-    /** What went wrong, if opening it again by itself wouldn't be right. */
+    /** Why the last piece that failed did. */
     trouble: () => trouble,
     close() {
       if (over) return;
@@ -172,6 +279,7 @@ export async function openHomeFile(npub: string, path: string, type: string) {
 }
 
 export interface Showing extends MediaPlayback {
+  /** What went wrong with fetching it, if that's why it stopped. */
   trouble(): Error | null;
 }
 
@@ -180,13 +288,16 @@ export async function viewHomeFile(
   npub: string,
   path: string,
   media: { kind: MediaKind; type: string },
+  server?: string,
 ): Promise<Showing> {
-  const file = await openHomeFile(npub, path, media.type);
+  const file = await openHomeFile(npub, path, media.type, server);
   const { trouble } = file;
   try {
     const { size } = file.source;
     if (!size) throw new Error("This file is empty.");
     if (media.kind !== "image" && canStream()) {
+      // If it can't be fetched, the browser would only say it can't play it.
+      await file.source.read(0, 0);
       const stream = await openStream(file.source).catch(() => null);
       if (stream)
         return {
