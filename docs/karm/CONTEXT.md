@@ -452,6 +452,16 @@ device sync remain the later architecture steps.
   **Browser on a phone**: signer apps through the clipboard (Android), and an extension only if one is found.
 - Remote signers (NIP-46) work everywhere. QR pairing uses the same three relays as Nail.
 
+### Waiting for signer approval (2 Jan 2027)
+
+- While a browser extension, remote signer (NIP-46) or signer app (NIP-55) is waiting for the person to approve a
+  signing, encryption or decryption request, a persistent fixed bar at the top of the app says so and where to
+  approve it (`SignerApprovalNotice.tsx`, `auth/signerApproval.ts`). It is mounted at the root next to
+  `AuthDialogs`, so it survives scrolling, shows on `/pair`, and sits above dialogs and phone card sheets.
+- It waits a second before showing, so quick auto-approved requests don't flash or shift the page. After 15 seconds
+  it says the signer may be offline and offers Hide (a newer request shows it again). It also covers external
+  sign-in prompts (extension, signer app, bunker link). Local keys sign without approval and show nothing.
+
 ### Updates (branch `feat/karm-updates`, 23 Dec)
 
 Founder: the app finds, downloads and installs updates by itself; on by default, can be turned off

@@ -32,6 +32,8 @@ const { signerState, emit, mgr, signerPool, sessions } = vi.hoisted(() => {
     active: string | null;
     unlocked: boolean;
     listeners: Array<(e: any) => void>;
+    /** Override the active signer's signEvent in a test, e.g. to hold it pending. */
+    signEvent?: () => Promise<unknown>;
   } = { accounts: [], active: null, unlocked: false, listeners: [] };
   const emit = (e: any) => signerState.listeners.forEach((cb) => cb(e));
   const mgr = {
@@ -69,7 +71,10 @@ vi.mock("../auth/appSigner", () => ({
       signerState.accounts.find((a) => a.pubkey === signerState.active) ?? null,
     getActiveSigner: () =>
       signerState.unlocked
-        ? { getPublicKey: async () => signerState.active, signEvent: async () => ({}) }
+        ? {
+            getPublicKey: async () => signerState.active,
+            signEvent: async () => (signerState.signEvent ? signerState.signEvent() : {}),
+          }
         : null,
     onChange: (cb: (e: any) => void) => {
       signerState.listeners.push(cb);
@@ -174,7 +179,9 @@ vi.mock("@formstr/agent/services/profile", () => ({
 
 import * as profileService from "@formstr/agent/services/profile";
 
+import { resetSignerApprovals, SHOW_AFTER_MS, useSignerApproval } from "../auth/signerApproval";
 import { setSignOutHandler } from "../karm/signOut";
+
 import { useAuthStore } from "./authStore";
 
 beforeEach(() => {
@@ -182,6 +189,8 @@ beforeEach(() => {
   signerState.active = null;
   signerState.unlocked = false;
   signerState.listeners = [];
+  delete signerState.signEvent;
+  resetSignerApprovals();
   localStorage.clear();
   sessions.started.length = 0;
   sessions.closed.length = 0;
@@ -537,5 +546,102 @@ describe("kind-0 profile in authStore", () => {
 
     expect(publish).toHaveBeenCalledTimes(1);
     expect(useAuthStore.getState().profile?.name).toBe("Asha");
+  });
+});
+
+describe("signer approval wiring in authStore", () => {
+  const deferred = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => (resolve = res));
+    return { promise, resolve };
+  };
+
+  it("tracks a waiting external signer request and clears it on sign-out", async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = deferred<unknown>();
+      signerState.signEvent = () => answer.promise;
+      await useAuthStore.getState().init();
+      await useAuthStore.getState().loginWithExtension();
+      const adapted = mgr.setActiveSigner.mock.calls.at(-1)![0] as {
+        signEvent: (e: unknown) => Promise<unknown>;
+      };
+
+      const signed = adapted.signEvent({ kind: 1, created_at: 0, tags: [], content: "" });
+      expect(useSignerApproval.getState().pending).toBe(0);
+      await vi.advanceTimersByTimeAsync(SHOW_AFTER_MS);
+      expect(useSignerApproval.getState()).toEqual({ pending: 1, kind: "extension", slow: false });
+      answer.resolve({});
+      await signed;
+      expect(useSignerApproval.getState().pending).toBe(0);
+
+      const next = deferred<unknown>();
+      signerState.signEvent = () => next.promise;
+      const stuck = adapted.signEvent({ kind: 1, created_at: 0, tags: [], content: "" });
+      await vi.advanceTimersByTimeAsync(SHOW_AFTER_MS);
+      expect(useSignerApproval.getState().pending).toBe(1);
+      await useAuthStore.getState().logout();
+      expect(useSignerApproval.getState().pending).toBe(0);
+      next.resolve({});
+      await stuck;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not track a local key signing", async () => {
+    vi.useFakeTimers();
+    try {
+      signerState.accounts = [
+        { pubkey: "aPk", npub: "npub-aPk", method: "ncryptsec", ncryptsec: "ncryptsec1x" },
+      ];
+      signerState.active = "aPk";
+      signerState.unlocked = true;
+      const answer = deferred<unknown>();
+      signerState.signEvent = () => answer.promise;
+      await useAuthStore.getState().init();
+      const adapted = mgr.setActiveSigner.mock.calls.at(-1)![0] as {
+        signEvent: (e: unknown) => Promise<unknown>;
+      };
+      const signed = adapted.signEvent({ kind: 1, created_at: 0, tags: [], content: "" });
+      await vi.advanceTimersByTimeAsync(SHOW_AFTER_MS);
+      expect(useSignerApproval.getState().pending).toBe(0);
+      answer.resolve({});
+      await signed;
+      expect(useSignerApproval.getState().pending).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tracks waiting for the extension while signing in", async () => {
+    vi.useFakeTimers();
+    try {
+      const { appSigner } = await import("../auth/appSigner");
+      let finish!: () => void;
+      vi.mocked(appSigner.loginWithExtension).mockImplementationOnce(
+        () =>
+          new Promise<any>((resolve) => {
+            finish = () => {
+              const acc = { pubkey: "extPk", npub: "npub-ext", method: "extension" as const };
+              signerState.accounts = [acc];
+              signerState.active = "extPk";
+              signerState.unlocked = true;
+              emit({ type: "login", account: acc });
+              resolve(acc);
+            };
+          }),
+      );
+      await useAuthStore.getState().init();
+      const login = useAuthStore.getState().loginWithExtension();
+      expect(useSignerApproval.getState().pending).toBe(0);
+      await vi.advanceTimersByTimeAsync(SHOW_AFTER_MS);
+      expect(useSignerApproval.getState()).toEqual({ pending: 1, kind: "extension", slow: false });
+      finish();
+      await login;
+      expect(useSignerApproval.getState().pending).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

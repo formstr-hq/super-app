@@ -13,6 +13,11 @@ import {
 } from "../auth/legacySession";
 import { mapMethod } from "../auth/methodMap";
 import { lockKey, unlockKey } from "../auth/recoveryKey";
+import {
+  resetSignerApprovals,
+  trackSignerApproval,
+  trackSignerApprovals,
+} from "../auth/signerApproval";
 import { toNostrSigner } from "../auth/toNostrSigner";
 import { notifySignedOut } from "../karm/signOut";
 import { retargetLiveSync } from "../lib/live/controller";
@@ -105,6 +110,8 @@ export const useAuthStore = create<AuthStore>((set, get) => {
 
   /** Push appSigner's current account/signer state into the store + signerManager. */
   function sync(): void {
+    // Requests left on the previous signer must not keep the app-wide notice up.
+    resetSignerApprovals();
     const active = appSigner.getActiveAccount();
     const activeSigner = appSigner.getActiveSigner();
     const wasActive = lastActive;
@@ -135,7 +142,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
       }
       const method = mapMethod(active.method);
       if (activeSigner) {
-        const adapted = toNostrSigner(activeSigner);
+        const adapted = trackSignerApprovals(toNostrSigner(activeSigner), method);
         signerManager.setActiveSigner(adapted, method, active.pubkey);
         const waiters = pendingResolvers;
         pendingResolvers = [];
@@ -249,7 +256,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     },
 
     async loginWithExtension() {
-      await appSigner.loginWithExtension();
+      await trackSignerApproval("extension", () => appSigner.loginWithExtension());
     },
 
     async createAccount(recoveryKey: string, password: string, name = "") {
@@ -294,7 +301,9 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     },
 
     async loginWithBunkerUri(uri: string) {
-      await appSigner.loginWithBunkerUri(uri, { pool: signerPool });
+      await trackSignerApproval("remote", () =>
+        appSigner.loginWithBunkerUri(uri, { pool: signerPool }),
+      );
     },
 
     async loginWithNostrConnect(opts) {
@@ -306,7 +315,7 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     },
 
     async loginWithNip55Web() {
-      await appSigner.loginWithNip55Web();
+      await trackSignerApproval("signer-app", () => appSigner.loginWithNip55Web());
     },
 
     async listAndroidSignerApps() {
@@ -314,7 +323,9 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     },
 
     async loginWithAndroidSigner(packageName?: string) {
-      await appSigner.loginWithAndroidSigner({ packageName });
+      await trackSignerApproval("signer-app", () =>
+        appSigner.loginWithAndroidSigner({ packageName }),
+      );
     },
 
     async switchAccount(pubkey: string) {
