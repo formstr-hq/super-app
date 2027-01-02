@@ -84,7 +84,8 @@ async function setUp(reachable: boolean) {
     })) as typeof fetch);
   const { computer } = await connected(undefined, files);
   const app = await import("../src/karm/homeFiles");
-  return { app, npub: computer.npub, film, store };
+  const viewer = await import("../src/karm/viewFile");
+  return { app, viewer, npub: computer.npub, film, store, files, home };
 }
 
 it("browses, and fetches a file straight from the computer", async () => {
@@ -125,4 +126,41 @@ it("saves nothing if the copy was tampered with", async () => {
     app.downloadHomeFile(npub, "~/Films/holiday.mp4", { server: "https://b.example" }),
   ).rejects.toThrow(/Nothing was saved/);
   expect(blobs).toHaveLength(0);
+}, 20_000);
+
+it("reads any part of a video straight from the computer, also after Karm restarted there", async () => {
+  const { viewer, npub, film, files } = await setUp(true);
+  const before = relay.received.length;
+  const file = await viewer.openHomeFile(npub, "~/Films/holiday.mp4", "video/mp4");
+  const part = async (from: number, to: number) =>
+    Buffer.compare(Buffer.from(await file.source.read(from, to)), film.subarray(from, to + 1));
+  expect(await part(1_400_000, film.length - 1)).toBe(0);
+  expect(relay.received.length - before).toBeLessThan(12);
+  (files as unknown as { views: Map<string, unknown> }).views.clear();
+  expect(await part(1_048_000, 1_049_000)).toBe(0);
+  expect(await part(0, film.length - 1)).toBe(0);
+  file.close();
+  await expect(file.source.read(0, 1)).rejects.toThrow("Closed");
+  await until(() => (files as unknown as { views: Map<string, unknown> }).views.size === 0);
+}, 20_000);
+
+it("never mixes in a file that changed", async () => {
+  const { viewer, npub, film, files, home } = await setUp(true);
+  const file = await viewer.openHomeFile(npub, "~/Films/holiday.mp4", "video/mp4");
+  await file.source.read(0, 10);
+  writeFileSync(join(home, "Films/holiday.mp4"), Buffer.concat([film, film]));
+  await expect(file.source.read(1_400_000, 1_400_010)).rejects.toThrow(/changed/);
+  (files as unknown as { views: Map<string, unknown> }).views.clear();
+  await expect(file.source.read(1_400_000, 1_400_010)).rejects.toThrow(/changed/);
+  await expect(file.source.read(1_400_000, 1_400_010)).rejects.toThrow(/changed/);
+  expect(file.trouble()).toBeInstanceOf(viewer.FileChanged);
+  file.close();
+}, 20_000);
+
+it("says so when the computer isn't nearby, and sends nothing anywhere", async () => {
+  const { viewer, npub, store } = await setUp(false);
+  await expect(
+    viewer.viewHomeFile(npub, "~/Films/holiday.mp4", { kind: "video", type: "video/mp4" }),
+  ).rejects.toThrow(viewer.NotNearby);
+  expect(store.size).toBe(0);
 }, 20_000);

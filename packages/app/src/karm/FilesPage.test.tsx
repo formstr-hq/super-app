@@ -7,9 +7,11 @@ import { useSettingsStore } from "../stores/settingsStore";
 import * as store from "./agentStore";
 import { fileSize, FilesPage } from "./FilesPage";
 import * as files from "./homeFiles";
+import * as viewer from "./viewFile";
 
 const list = vi.spyOn(files, "listHomeFiles");
 const download = vi.spyOn(files, "downloadHomeFile");
+const view = vi.spyOn(viewer, "viewHomeFile");
 
 beforeEach(() => {
   list.mockReset().mockImplementation(async (_npub, path = "~") => ({
@@ -19,6 +21,8 @@ beforeEach(() => {
       path === "~"
         ? [
             { name: "Films", path: "~/Films", folder: true },
+            { name: "cat.JPG", path: "~/cat.JPG", folder: false, size: 10 },
+            { name: "trip.mp4", path: "~/trip.mp4", folder: false, size: 10 },
             { name: "cv.pdf", path: "~/cv.pdf", folder: false, size: 2400 },
           ]
         : [],
@@ -26,6 +30,7 @@ beforeEach(() => {
     shortcuts: [{ name: "Home", path: "~" }],
   }));
   download.mockReset();
+  view.mockReset();
   useSettingsStore.setState({
     homeNodes: [{ npub: "n", name: "studio-pc", relays: [], cwd: "." }],
     activeHomeNodeNpub: "n",
@@ -100,4 +105,39 @@ it("writes sizes people read", () => {
   expect([0, 999, 1500, 999_999, 5e9].map(fileSize)).toEqual([
     ...["0 bytes", "999 bytes", "1.5 KB", "1.0 MB", "5.0 GB"],
   ]);
+});
+
+it("shows a photo, and lets go of it when closed", async () => {
+  const release = vi.fn();
+  view.mockResolvedValue({ url: "blob:cat", release, trouble: () => null });
+  show();
+  await press("Open cat.JPG");
+  expect((await screen.findByAltText("cat.JPG")).getAttribute("src")).toBe("blob:cat");
+  expect(view).toHaveBeenCalledWith("n", "~/cat.JPG", { kind: "image", type: "image/jpeg" });
+  expect(download).not.toHaveBeenCalled();
+  await press("Close");
+  await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+});
+
+it("says so when a video changed while playing, rather than going on with the new one", async () => {
+  const release = vi.fn();
+  view.mockResolvedValue({ url: "blob:trip", release, trouble: () => new viewer.FileChanged() });
+  show();
+  await press("Open trip.mp4");
+  const video = await screen.findByLabelText("trip.mp4", { selector: "video" });
+  Object.defineProperty(video, "readyState", { value: 4 });
+  fireEvent.error(video);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/file changed/);
+  expect(view).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it("offers the download when a photo can't be shown", async () => {
+  view.mockRejectedValue(new viewer.NotNearby());
+  download.mockResolvedValue("Downloads");
+  show();
+  await press("Open cat.JPG");
+  expect((await screen.findByRole("alert")).textContent).toMatch(/same network/);
+  await press("Download");
+  expect(await screen.findByText("cat.JPG is in Downloads.")).toBeTruthy();
 });

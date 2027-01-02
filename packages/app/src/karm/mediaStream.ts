@@ -12,8 +12,11 @@ import {
   readFileRange,
   type BlobFile,
 } from "@formstr/drive-sdk";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { DriveFileRef } from "./boards";
+import { isDesktopApp } from "./platform";
+import { base64 } from "./saveFile";
 
 const transport = createFetchBlossomTransport();
 
@@ -54,14 +57,7 @@ async function probeRangeSupport(drive: DriveFileRef): Promise<boolean> {
 }
 
 export function canStreamMedia(drive: DriveFileRef): boolean {
-  return (
-    !!drive.blobHash &&
-    !!drive.chunkSize &&
-    typeof navigator !== "undefined" &&
-    "serviceWorker" in navigator &&
-    typeof window !== "undefined" &&
-    window.isSecureContext
-  );
+  return !!drive.blobHash && !!drive.chunkSize && canStream();
 }
 
 async function waitForServiceWorkerController(): Promise<ServiceWorker> {
@@ -108,19 +104,174 @@ async function readRange(drive: DriveFileRef, start: number, end: number): Promi
   return readFileRange(blobOf(drive), start, end, { transport });
 }
 
+/** Something that can be played from any point. */
+export interface MediaSource {
+  size: number;
+  type: string;
+  /** The bytes from start up to and including end. */
+  read(start: number, end: number): Promise<Uint8Array>;
+}
+
 /** Stream a Drive recording with Range requests, decrypting only what is played. */
-export async function openMediaSession(
-  drive: DriveFileRef,
-  sessionId?: string,
-): Promise<MediaPlayback> {
-  const controller = await waitForServiceWorkerController();
+export const openMediaSession = (drive: DriveFileRef, sessionId?: string): Promise<MediaPlayback> =>
+  openStream(
+    {
+      size: drive.size,
+      type: drive.type,
+      read: (start, end) => readRange(drive, start, end),
+    },
+    sessionId,
+  );
+
+/** Whether something can be played here while it's still being fetched. */
+export const canStream = (): boolean =>
+  typeof window !== "undefined" &&
+  (isDesktopApp() || ("serviceWorker" in navigator && window.isSecureContext));
+
+const READ_AHEAD_BYTES = 4 * 1024 * 1024;
+
+/** Reads what the player asks for, and a bit further while it plays on. */
+function readingAhead(source: MediaSource) {
+  let ahead: { start: number; end: number; promise: Promise<Uint8Array> } | null = null;
+  let lastServedEnd = -1;
+  let released = false;
+  const prefetchFrom = (start: number) => {
+    if (released || start >= source.size) {
+      ahead = null;
+      return;
+    }
+    const end = Math.min(start + READ_AHEAD_BYTES - 1, source.size - 1);
+    const promise = source.read(start, end);
+    const entry = { start, end, promise };
+    ahead = entry;
+    promise.catch(() => {
+      if (ahead === entry) ahead = null;
+    });
+  };
+
+  return {
+    async read(start: number, end: number): Promise<Uint8Array> {
+      const hit = ahead && ahead.start === start && ahead.end >= end ? ahead : null;
+      let bytes: Uint8Array;
+      if (hit) {
+        try {
+          bytes = (await hit.promise).subarray(0, end - start + 1);
+        } catch {
+          bytes = await source.read(start, end);
+        }
+      } else {
+        bytes = await source.read(start, end);
+      }
+      const sequential = start === lastServedEnd + 1;
+      lastServedEnd = end;
+      if (sequential) prefetchFrom(end + 1);
+      else ahead = null;
+      return bytes;
+    },
+    stop() {
+      released = true;
+      ahead = null;
+    },
+  };
+}
+
+const LOOK_MS = 500;
+
+/**
+ * Tells the desktop app where its player is, because that would read all of the file
+ * right away (see playing.rs).
+ *
+ * Also wakes the player up. WebKitGTK may wait for the whole file, both to begin and
+ * after running out, although it has enough to go on.
+ */
+function followPlayer(id: string, url: string) {
+  let before = -1;
+  let told = "";
+  let begun = false;
+  let arrived = false;
+  const look = () => {
+    const el = [...document.querySelectorAll<HTMLMediaElement>("video, audio")].find(
+      (e) => e.src === url,
+    );
+    if (!el) return;
+    const at = el.currentTime;
+    // It says paused until it has enough to begin by itself.
+    const beginning = el.autoplay && el.paused && at === 0 && el.readyState < 4;
+    let stuck = at === before && !el.ended && (!el.paused || el.seeking || beginning);
+    before = at;
+    if (!el.paused) begun = true;
+    if (!stuck) arrived = false;
+    // Only begins it once: after that it may be paused on purpose.
+    const wake = beginning ? !begun && el.readyState >= 2 : arrived && !el.seeking;
+    if (stuck && wake) {
+      begun = true;
+      arrived = false;
+      stuck = false;
+      // Playing alone doesn't do it when it isn't paused.
+      el.pause();
+      void el.play().catch(() => {});
+    }
+    const duration = Number.isFinite(el.duration) ? el.duration : null;
+    const now = `${at} ${duration} ${stuck}`;
+    if (now === told && !stuck) return;
+    told = now;
+    void invoke("play_at", { id, at, duration, stuck }).catch(() => {});
+  };
+  const timer = setInterval(look, LOOK_MS);
+  return {
+    arrived: () => void (arrived = true),
+    stop: () => clearInterval(timer),
+  };
+}
+
+/**
+ * The desktop app has no service worker, so the app itself gives the player an
+ * address on this computer, and asks here for each part (src-tauri/src/playing.rs).
+ */
+async function openDesktopStream(source: MediaSource, id: string): Promise<MediaPlayback> {
+  const reader = readingAhead(source);
+  let released = false;
+  const ask = new Channel<{ n: number; start: number; end: number }>();
+  ask.onmessage = ({ n, start, end }) => {
+    if (released) return;
+    void reader
+      .read(start, end)
+      .then(base64, () => null)
+      .then(async (data) => {
+        if (released) return;
+        await invoke("play_answer", { id, n, data });
+        if (data !== null) follow.arrived();
+      })
+      .catch(() => {});
+  };
+  const mime = source.type || "application/octet-stream";
+  const url = await invoke<string>("play_begin", { id, size: source.size, mime, ask });
+  const follow = followPlayer(id, url);
+  return {
+    url,
+    streamId: id,
+    release() {
+      if (released) return;
+      released = true;
+      follow.stop();
+      reader.stop();
+      void invoke("play_end", { id }).catch(() => {});
+    },
+  };
+}
+
+export async function openStream(source: MediaSource, sessionId?: string): Promise<MediaPlayback> {
   const id = sessionId ?? crypto.randomUUID();
+  if (isDesktopApp()) return openDesktopStream(source, id);
+  const controller = await waitForServiceWorkerController();
   const channel = new MessageChannel();
   const port = channel.port1;
+  const reader = readingAhead(source);
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
+    reader.stop();
     try {
       port.postMessage({ type: "media-end" });
     } catch {
@@ -130,43 +281,12 @@ export async function openMediaSession(
     port.close();
   };
 
-  const READ_AHEAD_BYTES = 4 * 1024 * 1024;
-  let ahead: { start: number; end: number; promise: Promise<Uint8Array> } | null = null;
-  let lastServedEnd = -1;
-  const prefetchFrom = (start: number) => {
-    if (released || start >= drive.size) {
-      ahead = null;
-      return;
-    }
-    const end = Math.min(start + READ_AHEAD_BYTES - 1, drive.size - 1);
-    const promise = readRange(drive, start, end);
-    const entry = { start, end, promise };
-    ahead = entry;
-    promise.catch(() => {
-      if (ahead === entry) ahead = null;
-    });
-  };
-
   port.onmessage = (event) => {
     const msg = event.data;
     if (!msg || msg.type !== "range") return;
     void (async () => {
       try {
-        const hit = ahead && ahead.start === msg.start && ahead.end >= msg.end ? ahead : null;
-        let bytes: Uint8Array;
-        if (hit) {
-          try {
-            bytes = (await hit.promise).subarray(0, msg.end - msg.start + 1);
-          } catch {
-            bytes = await readRange(drive, msg.start, msg.end);
-          }
-        } else {
-          bytes = await readRange(drive, msg.start, msg.end);
-        }
-        const sequential = msg.start === lastServedEnd + 1;
-        lastServedEnd = msg.end;
-        if (sequential) prefetchFrom(msg.end + 1);
-        else ahead = null;
+        const bytes = await reader.read(msg.start, msg.end);
         const buffer = bytes.buffer.slice(
           bytes.byteOffset,
           bytes.byteOffset + bytes.byteLength,
@@ -199,8 +319,8 @@ export async function openMediaSession(
       {
         type: "media-start",
         id,
-        size: drive.size,
-        mimeType: drive.type || "application/octet-stream",
+        size: source.size,
+        mimeType: source.type || "application/octet-stream",
       },
       [channel.port2],
     );

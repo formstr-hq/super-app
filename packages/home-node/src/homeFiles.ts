@@ -12,12 +12,15 @@
  *   reach it. A backup route or a mesh is one more address for the same thing;
  * - as an encrypted copy on a Blossom server, which is deleted again.
  *
+ * To look at a photo or play a video without downloading it, the file is fetched
+ * in numbered pieces instead (`view`), in any order and as often as needed.
+ *
  * What's shown is the home folder, the work folder and projects' folders,
  * without hidden files and those that usually hold secrets. A paired device can
  * have an agent read those anyway; this keeps them from being opened or copied
  * to a server by accident.
  */
-import { randomBytes } from "node:crypto";
+import { createCipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { constants, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -43,6 +46,11 @@ const CHUNK = 256 * 1024;
 /** A file made ready has to be fetched within this long. */
 const OFFER_MS = 10 * 60_000;
 const MAX_OFFERS = 50;
+/** What's being looked at is fetched in pieces this big. */
+const PIECE = 1024 * 1024;
+/** Looking at a file ends when nothing was fetched for this long (a paused video). */
+const VIEW_MS = 60 * 60_000;
+const MAX_VIEWS = 20;
 /** A copy on a server is deleted after this long, also if the device never said it's done. */
 const COPY_MS = 60 * 60_000;
 /** Give up on deleting a copy the server keeps refusing to delete. */
@@ -70,6 +78,14 @@ export interface HomeListing {
 
 interface Offer {
   key: string;
+  path: string;
+  size: number;
+  mtimeMs: number;
+  until: number;
+}
+
+interface View {
+  key: Buffer;
   path: string;
   size: number;
   mtimeMs: number;
@@ -136,6 +152,8 @@ const inside = (root: string, path: string) => {
 
 export class HomeFiles {
   private readonly offers = new Map<string, Offer>();
+  /** Least recently used first. */
+  private readonly views = new Map<string, View>();
   private copies: Copy[] = [];
   private readonly home: string;
   private readonly transport: BlossomTransport;
@@ -167,6 +185,8 @@ export class HomeFiles {
         return this.list(params.path);
       case "_karm/files/offer":
         return this.offer(params.path);
+      case "_karm/files/view":
+        return this.view(params.path);
       case "_karm/files/copy":
         return this.copy(params.path, params.server);
       case "_karm/files/done":
@@ -243,6 +263,24 @@ export class HomeFiles {
     };
   }
 
+  /** Let a file be looked at: fetched from this computer in pieces, until `done`. */
+  async view(input: unknown) {
+    const { path, size, mtimeMs } = await this.file(input);
+    for (const [id, v] of this.views) if (v.until < Date.now()) this.views.delete(id);
+    // A device that left without a word doesn't keep others from looking.
+    for (const id of this.views.keys()) {
+      if (this.views.size < MAX_VIEWS) break;
+      this.views.delete(id);
+    }
+    const id = randomBytes(32).toString("hex");
+    const key = randomBytes(32);
+    this.views.set(id, { key, path, size, mtimeMs, until: Date.now() + VIEW_MS });
+    return {
+      ...{ id, key: key.toString("hex"), size, changedAt: mtimeMs, pieceSize: PIECE },
+      addresses: this.opts.addresses(),
+    };
+  }
+
   /** Put an encrypted copy on a server, for a device that can't reach this computer directly. */
   async copy(input: unknown, server: unknown) {
     if (typeof server !== "string" || !/^https:\/\/[^\s/]+/.test(server))
@@ -291,12 +329,16 @@ export class HomeFiles {
   /** The device has the file, or gave up. */
   async done(id: string): Promise<void> {
     this.offers.delete(id);
+    this.views.delete(id);
     await Promise.all(this.copies.filter((c) => c.hash === id).map((c) => this.remove(c)));
   }
 
-  /** `GET /files/<id>`: the encrypted file. HEAD says whether this is the right computer. */
+  /**
+   * `GET /files/<id>`: the encrypted file, or `/files/<id>/<n>`: a piece of one that's
+   * being looked at. HEAD without a number says whether this is the right computer.
+   */
   serve = (req: IncomingMessage, res: ServerResponse): boolean => {
-    const id = /^\/files\/([0-9a-f]{64})$/.exec(req.url ?? "")?.[1];
+    const [, id, piece] = /^\/files\/([0-9a-f]{64})(?:\/(\d{1,9}))?$/.exec(req.url ?? "") ?? [];
     if (!id) return false;
     // Any page may ask: without the address there's nothing to find, and without the key nothing to read.
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -306,7 +348,20 @@ export class HomeFiles {
       res.writeHead(204, { "Access-Control-Allow-Methods": "GET, HEAD" }).end();
       return true;
     }
-    const offer = this.offers.get(id);
+    const view = this.views.get(id);
+    if (view && view.until >= Date.now()) {
+      if (req.method === "HEAD" && piece === undefined) res.writeHead(200).end();
+      else if (req.method === "GET" && piece !== undefined && +piece * PIECE < view.size)
+        void this.sendPiece(id, view, +piece, res).catch((e: Error) => {
+          this.opts.log?.(`a piece wasn't sent: ${e.message}`);
+          // Gone: the file was changed, moved or deleted.
+          if (!res.headersSent) res.writeHead(410).end();
+          else res.destroy();
+        });
+      else res.writeHead(404).end();
+      return true;
+    }
+    const offer = piece === undefined ? this.offers.get(id) : undefined;
     if ((req.method !== "GET" && req.method !== "HEAD") || !offer || offer.until < Date.now()) {
       res.writeHead(404).end();
       return true;
@@ -327,6 +382,30 @@ export class HomeFiles {
     });
     return true;
   };
+
+  private async sendPiece(id: string, view: View, n: number, res: ServerResponse) {
+    view.until = Date.now() + VIEW_MS;
+    this.views.delete(id);
+    this.views.set(id, view);
+    const plain = Buffer.alloc(Math.min(PIECE, view.size - n * PIECE));
+    const file = await this.openSame(view.path, view.size, view.mtimeMs);
+    try {
+      for (let got = 0; got < plain.length; ) {
+        const { bytesRead } = await file.read(plain, got, plain.length - got, n * PIECE + got);
+        if (!bytesRead) throw new Error("the file got shorter");
+        got += bytesRead;
+      }
+      await same(file, view.size, view.mtimeMs);
+    } finally {
+      await file.close();
+    }
+    const sealed = sealPiece(plain, view.key, n);
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": sealed.length,
+    });
+    res.end(sealed);
+  }
 
   private async send(offer: Offer, res: ServerResponse, headers: Record<string, string | number>) {
     const file = await this.openSame(offer.path, offer.size, offer.mtimeMs);
@@ -474,6 +553,19 @@ export class HomeFiles {
     }
     this.save(this.copies.filter((c) => c !== copy));
   }
+}
+
+/**
+ * `salt (32) | AES-256-GCM ciphertext | tag (16)`. Every piece sent gets its own key, made
+ * from a new salt and its number: the same piece can be sent again, also if the file
+ * changed unnoticed, and can't be passed off as another one. The app opens it in viewFile.ts.
+ */
+function sealPiece(plain: Buffer, key: Buffer, n: number): Buffer {
+  const salt = randomBytes(32);
+  const own = Buffer.from(hkdfSync("sha256", key, salt, `karm-file-piece:${n}`, 32));
+  // A key is used once, so the nonce can be fixed.
+  const cipher = createCipheriv("aes-256-gcm", own, Buffer.alloc(12));
+  return Buffer.concat([salt, cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
 }
 
 async function same(file: FileHandle, size: number, mtimeMs: number): Promise<void> {

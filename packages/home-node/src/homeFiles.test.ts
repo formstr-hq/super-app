@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   mkdirSync,
@@ -168,6 +168,63 @@ it("answers nothing without the right address", async () => {
   expect((await fetch(`${base}/files/../home/cv.pdf`)).status).toBe(426);
   await files.done(offer.id);
   expect((await fetch(`${base}/files/${offer.id}`)).status).toBe(404);
+});
+
+type View = Awaited<ReturnType<HomeFiles["view"]>>;
+const pieceUrl = (v: View, n: number | string) => `${v.addresses[0]}/files/${v.id}/${n}`;
+async function fetchPiece(v: View, n: number, as = n) {
+  const res = await fetch(pieceUrl(v, n));
+  if (!res.ok) throw new Error(String(res.status));
+  const sealed = Buffer.from(await res.arrayBuffer());
+  const key = hkdfSync(
+    "sha256",
+    Buffer.from(v.key, "hex"),
+    sealed.subarray(0, 32),
+    `karm-file-piece:${as}`,
+    32,
+  );
+  const d = createDecipheriv("aes-256-gcm", Buffer.from(key), Buffer.alloc(12));
+  d.setAuthTag(sealed.subarray(-16));
+  return { sealed, plain: Buffer.concat([d.update(sealed.subarray(32, -16)), d.final()]) };
+}
+
+it("gives pieces of a file being looked at, in any order, again and again", async () => {
+  const bytes = randomBytes(2_500_000);
+  writeFileSync(join(home, "film.mp4"), bytes);
+  const view = await files.view("~/film.mp4");
+  const M = view.pieceSize;
+  expect((await fetch(`${view.addresses[0]}/files/${view.id}`, { method: "HEAD" })).status).toBe(
+    200,
+  );
+  const last = await fetchPiece(view, 2);
+  expect(last.plain.equals(bytes.subarray(2 * M))).toBe(true);
+  const once = await fetchPiece(view, 0);
+  const twice = await fetchPiece(view, 0);
+  expect(twice.plain.equals(bytes.subarray(0, M))).toBe(true);
+  // Never the same key twice.
+  expect(once.sealed.subarray(0, 32).equals(twice.sealed.subarray(0, 32))).toBe(false);
+  await expect(fetchPiece(view, 1, 0)).rejects.toThrow(); // one can't pass for another
+  for (const n of [3, 999999999, "x", "-1"])
+    expect((await fetch(pieceUrl(view, n))).ok, String(n)).toBe(false);
+  await files.done(view.id);
+  await expect(fetchPiece(view, 0)).rejects.toThrow("404");
+});
+
+it("stops showing a file that changed, was replaced by a private one, or was left open", async () => {
+  const path = join(home, "a.png");
+  writeFileSync(path, "one");
+  const view = await files.view("~/a.png");
+  rmSync(path);
+  symlinkSync(join(home, ".env"), path);
+  await expect(fetchPiece(view, 0)).rejects.toThrow("410");
+  await expect(files.view("~/.env")).rejects.toThrow(/doesn't show/);
+  const pdf = await files.view("~/cv.pdf");
+  appendFileSync(join(home, "cv.pdf"), "more");
+  await expect(fetchPiece(pdf, 0)).rejects.toThrow("410");
+  const left = await files.view("~/cv.pdf");
+  const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
+  await expect(fetchPiece(left, 0)).rejects.toThrow("404");
+  later.mockRestore();
 });
 
 function blossom() {

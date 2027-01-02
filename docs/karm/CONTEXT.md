@@ -900,6 +900,16 @@ app, so nobody downloads anything**, even if that means only English.
   "Connection 4" can add Tor without changing this. None of them is needed at home or for files under 100 MB.
 - **A web page on https** can't open the direct address, so it always goes by way of a server.
 - **An address works once.** A second time, a file changed in between would be encrypted with the same key and nonces.
+- **Looking without downloading** (`FileViewer.tsx`, `viewFile.ts`, branch `feat/karm-view-media`, 2 Jan): photos, videos and
+  sounds open in Karm. The file is fetched in pieces of 1 MB (`/files/<id>/<n>`), only those that are played, in any order.
+  Each piece sent has its own key, from a new salt, so it can be sent again safely. Ends on closing, or after an hour unused.
+  For now only directly, not by way of a server. Next: the same pieces through Blossom when away.
+- **Playing in the desktop app** (`src-tauri/src/playing.rs`): there are no service workers on `tauri://`, and WebKitGTK's player
+  only reads from http. So the app gives the player an address on 127.0.0.1 with a random id, and asks the window for each
+  part. Gone when closed. WebKitGTK would read the whole file at once, so an answer stops 16 MB or 20 s ahead of what's
+  played, whichever is more. `followPlayer` says where it's playing, and the place in the file is guessed from that; when the
+  player runs out at the limit (not for lack of network), the guess is corrected and it gets 20 s more at the rate measured.
+  WebKitGTK may also wait for the whole file to begin or go on, so `followPlayer` wakes it. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
 - **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
   don't get it.
 - **What's shown:** the home folder, work folder and projects' folders, without hidden files, usual names of keys and

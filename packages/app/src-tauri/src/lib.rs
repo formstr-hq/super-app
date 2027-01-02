@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 mod notifications;
 #[cfg(desktop)]
+mod playing;
+#[cfg(desktop)]
 mod saving;
 #[cfg(desktop)]
 mod updates;
@@ -83,6 +85,7 @@ pub fn run() {
     .plugin(tauri_plugin_notification::init())
     .manage(updates::Updates::default())
     .manage(saving::Saving::default())
+    .manage(playing::Playing::default())
     .invoke_handler(tauri::generate_handler![
       home_node_info,
       updates::update_info,
@@ -96,7 +99,11 @@ pub fn run() {
       saving::save_begin,
       saving::save_write,
       saving::save_finish,
-      saving::save_cancel
+      saving::save_cancel,
+      playing::play_begin,
+      playing::play_answer,
+      playing::play_at,
+      playing::play_end
     ]);
   #[cfg(not(desktop))]
   let builder = builder.invoke_handler(tauri::generate_handler![home_node_info]);
