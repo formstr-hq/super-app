@@ -153,6 +153,7 @@ it("never mixes in a file that changed", async () => {
   (files as unknown as { views: Map<string, unknown> }).views.clear();
   await expect(file.source.read(1_400_000, 1_400_010)).rejects.toThrow(/changed/);
   await expect(file.source.read(1_400_000, 1_400_010)).rejects.toThrow(/changed/);
+  expect(file.trouble()).toBeInstanceOf(viewer.FileChanged);
   file.close();
 }, 20_000);
 

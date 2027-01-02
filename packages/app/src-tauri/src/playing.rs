@@ -1,0 +1,380 @@
+//! Playing videos and sounds while they're still being fetched.
+//!
+//! In a browser the service worker does this (public/sw.js), but there are none on
+//! `tauri://`, and WebKitGTK's player only reads from http. So the player gets an
+//! address on this computer, and the window is asked for each part that's played.
+//! The address has a random id, and stops working when the file is closed.
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+use tauri::{ipc::Channel, State};
+
+/// As much as the service worker asks for at once.
+const AT_ONCE: u64 = 4 * 1024 * 1024;
+/// The window tries again by itself before this.
+const ANSWER: Duration = Duration::from_secs(60);
+const MAX_REQUEST: u64 = 16 * 1024;
+
+/// "Give me the bytes from start up to and including end."
+#[derive(Clone, Serialize)]
+pub struct Ask {
+  n: u64,
+  start: u64,
+  end: u64,
+}
+
+struct Stream {
+  size: u64,
+  mime: String,
+  ask: Box<dyn Fn(Ask) -> bool + Send + Sync>,
+  next: AtomicU64,
+  waiting: Mutex<HashMap<u64, Sender<Option<Vec<u8>>>>>,
+  over: AtomicBool,
+  open: Mutex<HashMap<u64, TcpStream>>,
+}
+
+impl Stream {
+  fn read(&self, start: u64, end: u64) -> Option<Vec<u8>> {
+    let n = self.next.fetch_add(1, Ordering::Relaxed);
+    let (tell, answer) = channel();
+    self.waiting.lock().unwrap().insert(n, tell);
+    // Checked after it's in the list, so that closing can't miss it.
+    let asked = !self.over.load(Ordering::SeqCst) && (self.ask)(Ask { n, start, end });
+    let bytes = if asked { answer.recv_timeout(ANSWER).ok().flatten() } else { None };
+    self.waiting.lock().unwrap().remove(&n);
+    bytes.filter(|b| b.len() as u64 == end - start + 1)
+  }
+
+  fn close(&self) {
+    self.over.store(true, Ordering::SeqCst);
+    self.waiting.lock().unwrap().clear();
+    for (_, socket) in self.open.lock().unwrap().drain() {
+      let _ = socket.shutdown(Shutdown::Both);
+    }
+  }
+}
+
+type Streams = Arc<Mutex<HashMap<String, Arc<Stream>>>>;
+
+#[derive(Default)]
+pub struct Playing {
+  streams: Streams,
+  port: Mutex<Option<u16>>,
+}
+
+impl Playing {
+  /// Only listens once something is played.
+  fn port(&self) -> io::Result<u16> {
+    let mut port = self.port.lock().unwrap();
+    if let Some(port) = *port {
+      return Ok(port);
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let found = listener.local_addr()?.port();
+    let streams = self.streams.clone();
+    std::thread::Builder::new().name("karm-playing".into()).spawn(move || {
+      for socket in listener.incoming() {
+        let Ok(socket) = socket else {
+          // Out of sockets, say: don't spin.
+          std::thread::sleep(Duration::from_millis(100));
+          continue;
+        };
+        let streams = streams.clone();
+        let _ = std::thread::Builder::new().spawn(move || {
+          // Errors here are the player hanging up, which it does whenever you skip.
+          let _ = serve(socket, &streams);
+        });
+      }
+    })?;
+    *port = Some(found);
+    Ok(found)
+  }
+
+  fn begin(
+    &self,
+    id: String,
+    size: u64,
+    mime: &str,
+    ask: impl Fn(Ask) -> bool + Send + Sync + 'static,
+  ) -> Result<String, String> {
+    if id.len() < 32 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+      return Err("This can't be played.".into());
+    }
+    let port = self.port().map_err(|e| e.to_string())?;
+    let url = format!("http://127.0.0.1:{port}/{id}");
+    let stream = Arc::new(Stream {
+      size,
+      mime: safe_type(mime),
+      ask: Box::new(ask),
+      next: AtomicU64::new(0),
+      waiting: Mutex::default(),
+      over: AtomicBool::new(false),
+      open: Mutex::default(),
+    });
+    let old = self.streams.lock().unwrap().insert(id, stream);
+    if let Some(old) = old {
+      old.close();
+    }
+    Ok(url)
+  }
+
+  fn end(&self, id: &str) {
+    let stream = self.streams.lock().unwrap().remove(id);
+    if let Some(stream) = stream {
+      stream.close();
+    }
+  }
+
+  fn answer(&self, id: &str, n: u64, bytes: Option<Vec<u8>>) {
+    let stream = self.streams.lock().unwrap().get(id).cloned();
+    let waiting = stream.and_then(|s| s.waiting.lock().unwrap().remove(&n));
+    if let Some(waiting) = waiting {
+      let _ = waiting.send(bytes);
+    }
+  }
+}
+
+/// The type may come from someone else's card: nothing that could be a page or a script.
+fn safe_type(mime: &str) -> String {
+  let fine = (mime.starts_with("video/") || mime.starts_with("audio/"))
+    && mime.len() < 100
+    && mime.chars().all(|c| c.is_ascii_graphic() || c == ' ');
+  if fine { mime.into() } else { "application/octet-stream".into() }
+}
+
+/// "bytes=5-", "bytes=5-9" or "bytes=-5", within the file. None if it's something else.
+fn parse_range(text: &str, size: u64) -> Option<(u64, u64)> {
+  let (from, to) = text.trim().strip_prefix("bytes=")?.split_once('-')?;
+  let last = size.checked_sub(1)?;
+  let (start, end) = if from.is_empty() {
+    (size.saturating_sub(to.parse().ok()?), last)
+  } else if to.is_empty() {
+    (from.parse().ok()?, last)
+  } else {
+    (from.parse().ok()?, to.parse::<u64>().ok()?.min(last))
+  };
+  (start <= end).then_some((start, end))
+}
+
+fn refuse(mut socket: TcpStream, status: &str, more: &str) -> io::Result<()> {
+  write!(socket, "HTTP/1.1 {status}\r\n{more}Content-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+fn serve(mut socket: TcpStream, streams: &Streams) -> io::Result<()> {
+  socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+  let mut lines = BufReader::new(socket.try_clone()?.take(MAX_REQUEST)).lines();
+  let first = lines.next().unwrap_or_else(|| Ok(String::new()))?;
+  let mut range = None;
+  loop {
+    // Ended before the empty line: cut off, or too long.
+    let Some(line) = lines.next() else { return refuse(socket, "400 Bad Request", "") };
+    let line = line?;
+    if line.is_empty() {
+      break;
+    }
+    if let Some((name, value)) = line.split_once(':') {
+      if name.eq_ignore_ascii_case("range") {
+        range = Some(value.trim().to_string());
+      }
+    }
+  }
+  let mut words = first.split(' ');
+  let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+  if method != "GET" && method != "HEAD" {
+    return refuse(socket, "405 Method Not Allowed", "");
+  }
+  let stream = streams.lock().unwrap().get(path.trim_start_matches('/')).cloned();
+  let Some(stream) = stream else { return refuse(socket, "404 Not Found", "") };
+
+  let size = stream.size;
+  let (status, start, end) = match &range {
+    None => ("200 OK", 0, size.saturating_sub(1)),
+    Some(text) => match parse_range(text, size) {
+      Some((start, end)) => ("206 Partial Content", start, end),
+      None => {
+        let more = format!("Content-Range: bytes */{size}\r\n");
+        return refuse(socket, "416 Range Not Satisfiable", &more);
+      }
+    },
+  };
+  let length = if size == 0 { 0 } else { end - start + 1 };
+  let mut head = format!(
+    "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\n\
+     Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n",
+    stream.mime
+  );
+  if range.is_some() {
+    head += &format!("Content-Range: bytes {start}-{end}/{size}\r\n");
+  }
+  head += "\r\n";
+  if method == "HEAD" || length == 0 {
+    return socket.write_all(head.as_bytes());
+  }
+
+  let me = stream.next.fetch_add(1, Ordering::Relaxed);
+  stream.open.lock().unwrap().insert(me, socket.try_clone()?);
+  let sent = send(&mut socket, &stream, &head, start, end);
+  stream.open.lock().unwrap().remove(&me);
+  sent
+}
+
+/// When the player has enough for now it stops reading, and this waits in `write_all`.
+fn send(socket: &mut TcpStream, stream: &Stream, head: &str, start: u64, end: u64) -> io::Result<()> {
+  let mut at = start;
+  while at <= end {
+    let to = end.min(at + AT_ONCE - 1);
+    let Some(bytes) = stream.read(at, to) else {
+      if at == start {
+        return refuse(socket.try_clone()?, "502 Bad Gateway", "");
+      }
+      // Shorter than promised, so the player knows it isn't the end.
+      return socket.shutdown(Shutdown::Both);
+    };
+    if at == start {
+      socket.write_all(head.as_bytes())?;
+    }
+    socket.write_all(&bytes)?;
+    at = to + 1;
+  }
+  Ok(())
+}
+
+// Beginning and ending run one after the other, so that an id can be used again.
+#[tauri::command]
+pub fn play_begin(
+  playing: State<'_, Playing>,
+  id: String,
+  size: u64,
+  mime: String,
+  ask: Channel<Ask>,
+) -> Result<String, String> {
+  playing.begin(id, size, &mime, move |what| ask.send(what).is_ok())
+}
+
+#[tauri::command]
+pub fn play_end(playing: State<'_, Playing>, id: String) {
+  playing.end(&id);
+}
+
+/// No data means that it couldn't be fetched.
+#[tauri::command(async)]
+pub fn play_answer(playing: State<'_, Playing>, id: String, n: u64, data: Option<String>) {
+  playing.answer(&id, n, data.and_then(|d| STANDARD.decode(d).ok()));
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  const ID: &str = "0b7c6f3e-5d1f-4c0e-9f55-2f6f0c1f7a11";
+
+  fn film() -> Vec<u8> {
+    (0..9_000_000u32).map(|n| (n % 251) as u8).collect()
+  }
+
+  /// Something playing, with a stand-in for the window.
+  fn start(works: bool) -> (Arc<Playing>, String) {
+    let playing = Arc::new(Playing::default());
+    let (film, window) = (Arc::new(film()), playing.clone());
+    let url = playing
+      .begin(ID.into(), film.len() as u64, "video/mp4", move |a| {
+        let (film, window) = (film.clone(), window.clone());
+        std::thread::spawn(move || {
+          let part = film[a.start as usize..=a.end as usize].to_vec();
+          window.answer(ID, a.n, works.then_some(part));
+        });
+        true
+      })
+      .unwrap();
+    (playing, url)
+  }
+
+  fn get(url: &str, method: &str, more: &str) -> (String, Vec<u8>) {
+    let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let mut socket = TcpStream::connect(host).unwrap();
+    write!(socket, "{method} /{path} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n").unwrap();
+    let mut all = Vec::new();
+    socket.read_to_end(&mut all).unwrap();
+    let at = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    (String::from_utf8(all[..at].to_vec()).unwrap(), all[at + 4..].to_vec())
+  }
+
+  #[test]
+  fn reads_ranges() {
+    assert_eq!(parse_range("bytes=0-", 10), Some((0, 9)));
+    assert_eq!(parse_range("bytes=3-5", 10), Some((3, 5)));
+    assert_eq!(parse_range("bytes=3-50", 10), Some((3, 9)));
+    assert_eq!(parse_range("bytes=-4", 10), Some((6, 9)));
+    assert_eq!(parse_range("bytes=-40", 10), Some((0, 9)));
+    for bad in ["bytes=10-", "bytes=5-3", "bytes=-0", "bytes=-", "bytes=a-b", "lines=1-2", ""] {
+      assert_eq!(parse_range(bad, 10), None, "{bad}");
+    }
+    assert_eq!(parse_range("bytes=0-", 0), None);
+  }
+
+  #[test]
+  fn only_calls_it_a_video_or_sound() {
+    assert_eq!(safe_type("audio/mpeg"), "audio/mpeg");
+    for bad in ["text/html", "video/mp4\r\nSet-Cookie: a", ""] {
+      assert_eq!(safe_type(bad), "application/octet-stream");
+    }
+  }
+
+  #[test]
+  fn sends_all_of_it_or_any_part() {
+    let (_playing, url) = start(true);
+    let film = film();
+    let (head, body) = get(&url, "GET", "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(body == film);
+    let (head, body) = get(&url, "GET", "range: bytes=4194300-8500000\r\n");
+    assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+    assert!(head.contains("Content-Range: bytes 4194300-8500000/9000000"), "{head}");
+    assert!(body == film[4_194_300..=8_500_000]);
+    let (head, body) = get(&url, "HEAD", "");
+    assert!(head.contains("Content-Length: 9000000") && body.is_empty(), "{head}");
+    assert!(get(&url, "GET", "Range: bytes=9000000-\r\n").0.starts_with("HTTP/1.1 416"));
+    assert!(get(&url, "POST", "").0.starts_with("HTTP/1.1 405"));
+  }
+
+  #[test]
+  fn needs_the_id_and_stops_when_closed() {
+    let (playing, url) = start(true);
+    assert!(get(&url.replace("0b7c", "0b7d"), "GET", "").0.starts_with("HTTP/1.1 404"));
+    assert!(playing.begin("short".into(), 1, "video/mp4", |_| true).is_err());
+    playing.end(ID);
+    assert!(get(&url, "GET", "").0.starts_with("HTTP/1.1 404"));
+  }
+
+  #[test]
+  fn says_when_a_part_cant_be_fetched() {
+    let (_playing, url) = start(false);
+    assert!(get(&url, "GET", "").0.starts_with("HTTP/1.1 502"));
+  }
+
+  #[test]
+  fn closing_lets_go_of_a_player_that_waits() {
+    let playing = Playing::default();
+    let url = playing.begin(ID.into(), 100, "video/mp4", |_| true).unwrap();
+    let waiting = std::thread::spawn(move || {
+      let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+      let mut socket = TcpStream::connect(host).unwrap();
+      write!(socket, "GET /{path} HTTP/1.1\r\n\r\n").unwrap();
+      let mut all = Vec::new();
+      let _ = socket.read_to_end(&mut all);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let before = std::time::Instant::now();
+    playing.end(ID);
+    waiting.join().unwrap();
+    assert!(before.elapsed() < Duration::from_secs(5));
+  }
+}

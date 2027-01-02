@@ -904,6 +904,9 @@ app, so nobody downloads anything**, even if that means only English.
   sounds open in Karm. The file is fetched in pieces of 1 MB (`/files/<id>/<n>`), only those that are played, in any order.
   Each piece sent has its own key, from a new salt, so it can be sent again safely. Ends on closing, or after an hour unused.
   For now only directly, not by way of a server. Next: the same pieces through Blossom when away.
+- **Playing in the desktop app** (`src-tauri/src/playing.rs`): there are no service workers on `tauri://`, and WebKitGTK's player
+  only reads from http. So the app gives the player an address on 127.0.0.1 with a random id, and asks the window for each
+  part. Gone when closed. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
 - **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
   don't get it.
 - **What's shown:** the home folder, work folder and projects' folders, without hidden files, usual names of keys and

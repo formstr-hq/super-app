@@ -35,6 +35,13 @@ export class NotNearby extends Error {
   }
 }
 
+/** Going on would mix two versions of it. */
+export class FileChanged extends Error {
+  constructor() {
+    super("The file changed. Open it again.");
+  }
+}
+
 interface Viewing {
   id: string;
   key: string;
@@ -74,6 +81,7 @@ const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => 
 /** A file on a computer that can be read from any point. */
 export async function openHomeFile(npub: string, path: string, type: string) {
   let over = false;
+  let trouble: Error | null = null;
   let now: { view: Viewing; base: string; key: CryptoKey } | undefined;
   let renewing: Promise<unknown> | null = null;
   const finish = (id: string) => void ask(npub, "done", { id }).catch(() => {});
@@ -87,7 +95,7 @@ export async function openHomeFile(npub: string, path: string, type: string) {
     }
     if (now && (now.view.size !== view.size || now.view.changedAt !== view.changedAt)) {
       finish(view.id);
-      throw new Error("The file changed. Open it again.");
+      throw (trouble = new FileChanged());
     }
     const raw = fromHex(view.key);
     const key = await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveKey"]);
@@ -105,7 +113,7 @@ export async function openHomeFile(npub: string, path: string, type: string) {
     const res = await fetch(`${base}/${view.id}/${n}`, {
       signal: AbortSignal.timeout(PIECE_MS),
     }).catch(() => null);
-    if (res?.status === 410) throw new Error("The file changed. Open it again.");
+    if (res?.status === 410) throw (trouble = new FileChanged());
     if (!res?.ok) {
       if (!again) throw new Error("The computer can’t be reached right now.");
       // Another piece may have renewed it already.
@@ -152,6 +160,8 @@ export async function openHomeFile(npub: string, path: string, type: string) {
   };
   return {
     source,
+    /** What went wrong, if opening it again by itself wouldn't be right. */
+    trouble: () => trouble,
     close() {
       if (over) return;
       over = true;
@@ -161,13 +171,18 @@ export async function openHomeFile(npub: string, path: string, type: string) {
   };
 }
 
+export interface Showing extends MediaPlayback {
+  trouble(): Error | null;
+}
+
 /** Something to give to an `<img>`, `<video>` or `<audio>`. */
 export async function viewHomeFile(
   npub: string,
   path: string,
   media: { kind: MediaKind; type: string },
-): Promise<MediaPlayback> {
+): Promise<Showing> {
   const file = await openHomeFile(npub, path, media.type);
+  const { trouble } = file;
   try {
     const { size } = file.source;
     if (!size) throw new Error("This file is empty.");
@@ -176,6 +191,7 @@ export async function viewHomeFile(
       if (stream)
         return {
           ...stream,
+          trouble,
           release() {
             stream.release();
             file.close();
@@ -187,7 +203,7 @@ export async function viewHomeFile(
     const bytes = (await file.source.read(0, size - 1)) as Uint8Array<ArrayBuffer>;
     const url = URL.createObjectURL(new Blob([bytes], { type: media.type }));
     file.close();
-    return { url, release: () => URL.revokeObjectURL(url) };
+    return { url, trouble, release: () => URL.revokeObjectURL(url) };
   } catch (e) {
     file.close();
     throw e;

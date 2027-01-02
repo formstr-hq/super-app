@@ -22,6 +22,7 @@ beforeEach(() => {
         ? [
             { name: "Films", path: "~/Films", folder: true },
             { name: "cat.JPG", path: "~/cat.JPG", folder: false, size: 10 },
+            { name: "trip.mp4", path: "~/trip.mp4", folder: false, size: 10 },
             { name: "cv.pdf", path: "~/cv.pdf", folder: false, size: 2400 },
           ]
         : [],
@@ -108,7 +109,7 @@ it("writes sizes people read", () => {
 
 it("shows a photo, and lets go of it when closed", async () => {
   const release = vi.fn();
-  view.mockResolvedValue({ url: "blob:cat", release });
+  view.mockResolvedValue({ url: "blob:cat", release, trouble: () => null });
   show();
   await press("Open cat.JPG");
   expect((await screen.findByAltText("cat.JPG")).getAttribute("src")).toBe("blob:cat");
@@ -116,6 +117,18 @@ it("shows a photo, and lets go of it when closed", async () => {
   expect(download).not.toHaveBeenCalled();
   await press("Close");
   await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+});
+
+it("says so when a video changed while playing, rather than going on with the new one", async () => {
+  const release = vi.fn();
+  view.mockResolvedValue({ url: "blob:trip", release, trouble: () => new viewer.FileChanged() });
+  show();
+  await press("Open trip.mp4");
+  const video = await screen.findByLabelText("trip.mp4", { selector: "video" });
+  Object.defineProperty(video, "readyState", { value: 4 });
+  fireEvent.error(video);
+  expect((await screen.findByRole("alert")).textContent).toMatch(/file changed/);
+  expect(view).toHaveBeenCalledTimes(1);
 });
 
 it("offers the download when a photo can't be shown", async () => {

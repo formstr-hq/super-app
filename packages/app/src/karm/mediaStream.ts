@@ -12,8 +12,11 @@ import {
   readFileRange,
   type BlobFile,
 } from "@formstr/drive-sdk";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 import type { DriveFileRef } from "./boards";
+import { isDesktopApp } from "./platform";
+import { base64 } from "./saveFile";
 
 const transport = createFetchBlossomTransport();
 
@@ -120,34 +123,18 @@ export const openMediaSession = (drive: DriveFileRef, sessionId?: string): Promi
     sessionId,
   );
 
-/** Whether this browser can play something while it's still being fetched. */
+/** Whether something can be played here while it's still being fetched. */
 export const canStream = (): boolean =>
-  typeof navigator !== "undefined" &&
-  "serviceWorker" in navigator &&
   typeof window !== "undefined" &&
-  window.isSecureContext;
+  (isDesktopApp() || ("serviceWorker" in navigator && window.isSecureContext));
 
-export async function openStream(source: MediaSource, sessionId?: string): Promise<MediaPlayback> {
-  const controller = await waitForServiceWorkerController();
-  const id = sessionId ?? crypto.randomUUID();
-  const channel = new MessageChannel();
-  const port = channel.port1;
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    try {
-      port.postMessage({ type: "media-end" });
-    } catch {
-      /* the worker may already be gone */
-    }
-    port.onmessage = null;
-    port.close();
-  };
+const READ_AHEAD_BYTES = 4 * 1024 * 1024;
 
-  const READ_AHEAD_BYTES = 4 * 1024 * 1024;
+/** Reads what the player asks for, and a bit further while it plays on. */
+function readingAhead(source: MediaSource) {
   let ahead: { start: number; end: number; promise: Promise<Uint8Array> } | null = null;
   let lastServedEnd = -1;
+  let released = false;
   const prefetchFrom = (start: number) => {
     if (released || start >= source.size) {
       ahead = null;
@@ -162,26 +149,89 @@ export async function openStream(source: MediaSource, sessionId?: string): Promi
     });
   };
 
+  return {
+    async read(start: number, end: number): Promise<Uint8Array> {
+      const hit = ahead && ahead.start === start && ahead.end >= end ? ahead : null;
+      let bytes: Uint8Array;
+      if (hit) {
+        try {
+          bytes = (await hit.promise).subarray(0, end - start + 1);
+        } catch {
+          bytes = await source.read(start, end);
+        }
+      } else {
+        bytes = await source.read(start, end);
+      }
+      const sequential = start === lastServedEnd + 1;
+      lastServedEnd = end;
+      if (sequential) prefetchFrom(end + 1);
+      else ahead = null;
+      return bytes;
+    },
+    stop() {
+      released = true;
+      ahead = null;
+    },
+  };
+}
+
+/**
+ * The desktop app has no service worker, so the app itself gives the player an
+ * address on this computer, and asks here for each part (src-tauri/src/playing.rs).
+ */
+async function openDesktopStream(source: MediaSource, id: string): Promise<MediaPlayback> {
+  const reader = readingAhead(source);
+  let released = false;
+  const ask = new Channel<{ n: number; start: number; end: number }>();
+  ask.onmessage = ({ n, start, end }) => {
+    if (released) return;
+    void reader
+      .read(start, end)
+      .then(base64, () => null)
+      .then((data) => (released ? undefined : invoke("play_answer", { id, n, data })))
+      .catch(() => {});
+  };
+  const mime = source.type || "application/octet-stream";
+  const url = await invoke<string>("play_begin", { id, size: source.size, mime, ask });
+  return {
+    url,
+    streamId: id,
+    release() {
+      if (released) return;
+      released = true;
+      reader.stop();
+      void invoke("play_end", { id }).catch(() => {});
+    },
+  };
+}
+
+export async function openStream(source: MediaSource, sessionId?: string): Promise<MediaPlayback> {
+  const id = sessionId ?? crypto.randomUUID();
+  if (isDesktopApp()) return openDesktopStream(source, id);
+  const controller = await waitForServiceWorkerController();
+  const channel = new MessageChannel();
+  const port = channel.port1;
+  const reader = readingAhead(source);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    reader.stop();
+    try {
+      port.postMessage({ type: "media-end" });
+    } catch {
+      /* the worker may already be gone */
+    }
+    port.onmessage = null;
+    port.close();
+  };
+
   port.onmessage = (event) => {
     const msg = event.data;
     if (!msg || msg.type !== "range") return;
     void (async () => {
       try {
-        const hit = ahead && ahead.start === msg.start && ahead.end >= msg.end ? ahead : null;
-        let bytes: Uint8Array;
-        if (hit) {
-          try {
-            bytes = (await hit.promise).subarray(0, msg.end - msg.start + 1);
-          } catch {
-            bytes = await source.read(msg.start, msg.end);
-          }
-        } else {
-          bytes = await source.read(msg.start, msg.end);
-        }
-        const sequential = msg.start === lastServedEnd + 1;
-        lastServedEnd = msg.end;
-        if (sequential) prefetchFrom(msg.end + 1);
-        else ahead = null;
+        const bytes = await reader.read(msg.start, msg.end);
         const buffer = bytes.buffer.slice(
           bytes.byteOffset,
           bytes.byteOffset + bytes.byteLength,

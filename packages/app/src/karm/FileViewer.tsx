@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { HomeEntry } from "./homeFiles";
 import { message, Problem } from "./projectParts";
-import { mediaOf, NotNearby, viewHomeFile } from "./viewFile";
+import { mediaOf, NotNearby, viewHomeFile, type Showing } from "./viewFile";
 
 export function FileViewer({
   npub,
@@ -31,6 +31,7 @@ export function FileViewer({
   const [url, setUrl] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [round, setRound] = useState(0);
+  const showing = useRef<Showing | null>(null);
   /** Where it was when it stopped working. */
   const resume = useRef<{ at: number; playing: boolean } | null>(null);
   const retried = useRef<number | null>(null);
@@ -42,13 +43,12 @@ export function FileViewer({
     const what = mediaOf(name);
     if (!what) return;
     let over = false;
-    let release: (() => void) | undefined;
     setUrl(null);
     setProblem(null);
     viewHomeFile(npub, path, what).then(
       (opened) => {
         if (over) return opened.release();
-        release = () => opened.release();
+        showing.current = opened;
         setUrl(opened.url);
       },
       (e) => {
@@ -62,11 +62,18 @@ export function FileViewer({
     );
     return () => {
       over = true;
-      release?.();
+      showing.current?.release();
+      showing.current = null;
     };
   }, [npub, path, name, round]);
 
   const failed = (el?: HTMLMediaElement) => {
+    const trouble = showing.current?.trouble();
+    if (trouble) {
+      setUrl(null);
+      setProblem(message(trouble));
+      return;
+    }
     // The browser can put the worker that streams to sleep during a long pause: open it again, once per spot.
     const at = el?.currentTime ?? 0;
     if (el && el.readyState > 0 && retried.current !== at) {
