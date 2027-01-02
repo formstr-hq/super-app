@@ -132,6 +132,45 @@ describe("a shared project's chat", () => {
     expect(texts(b.messages(key))).toEqual(["first"]);
   });
 
+  it("tells about what it didn't hear of, once, and however late", async () => {
+    vi.useFakeTimers({ now: 1_000_000_000, toFake: ["Date"] });
+    try {
+      const rooms = roomsFor([board(ann, [bob], [nsec()])], []);
+      const heard: string[] = [];
+      const a = await chatting(ann, rooms);
+      vi.setSystemTime(1_000_010_000);
+      await as(ann, () => a.send(key, "from before", nextId()));
+      vi.setSystemTime(1_000_060_000);
+      const b = await chatting(bob, rooms, {
+        onNew: (_: string, m: ChatMessage) => heard.push(m.text),
+      });
+      // The relay goes quiet.
+      world.subs.clear();
+      vi.setSystemTime(1_000_120_000);
+      await as(ann, () => a.send(key, "one", nextId()));
+      vi.setSystemTime(1_000_121_000);
+      await as(ann, () => a.send(key, "two", nextId()));
+      vi.setSystemTime(1_000_122_000);
+      await as(bob, () => b.send(key, "mine", nextId()));
+      vi.setSystemTime(1_000_600_000);
+      await b.catchUp();
+      expect(texts(b.messages(key))).toEqual(["from before", "one", "two", "mine"]);
+      // Not one by one.
+      expect(heard).toEqual(["two"]);
+      await b.catchUp();
+      await b.keep(rooms);
+      expect(heard).toEqual(["two"]);
+      await as(ann, () => a.send(key, "call me", nextId()));
+      vi.setSystemTime(1_000_601_000);
+      await as(ann, () => a.send(key, "now", nextId()));
+      vi.setSystemTime(1_000_630_000);
+      await b.catchUp();
+      expect(heard).toEqual(["two", "call me", "now"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a message sent twice once, and one of a stranger with the key never", async () => {
     const rooms = roomsFor([board(ann, [bob], [nsec()])], []);
     const a = await chatting(ann, rooms);
