@@ -13,6 +13,7 @@ import {
   showSystemNotification,
   watchChatsWhileClosed,
 } from "../notifications";
+import { isPhoneApp } from "../platform";
 
 import { useAlerts } from "./alerts";
 import { followAccount, onNews, useChatStore, type News as ChatNewsItem } from "./chatStore";
@@ -90,7 +91,8 @@ export function ChatNews() {
         if (secret ? !calls : !messages) return;
         const free = useMeetStore.getState().stage === "none" && !useRinging.getState().call;
         const rings = !!secret && free && Date.now() - message.at < RINGS_FOR_S * 1000;
-        if (!looking()) void tellSystem(news, secret, rings);
+        // A call also while Karm has the focus: it may be on another screen. A phone would ring twice.
+        if (!looking() || (rings && !isPhoneApp())) void tellSystem(news, secret, rings);
         if (rings) {
           const { id, from } = message;
           useRinging.setState({ call: { id, secret, from, chat: chat.name } });

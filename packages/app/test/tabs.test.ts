@@ -32,6 +32,7 @@ function fakeAudio() {
       currentTime = 0;
       destination = {};
       resume = async () => {};
+      suspend = async () => {};
       createOscillator = () => new Osc();
       createGain = () => new Gain();
     },

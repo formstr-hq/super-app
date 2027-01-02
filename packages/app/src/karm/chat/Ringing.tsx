@@ -1,12 +1,14 @@
-import { Box, Button, Paper, Typography } from "@mui/material";
-import { Video } from "lucide-react";
+import { Box, Button, IconButton, Paper, Typography } from "@mui/material";
+import { Video, X } from "lucide-react";
+import { useSnackbar } from "notistack";
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { create } from "zustand";
 
-import { useProfileName } from "../../lib/profileCache";
+import { profileNameSoon, useProfileName } from "../../lib/profileCache";
+import { looking } from "../looking";
 import { useMeetStore } from "../meet/meetStore";
-import { dismissNotification, watchDeclinedCalls } from "../notifications";
+import { dismissNotification, showSystemNotification, watchDeclinedCalls } from "../notifications";
 import { isPhoneApp } from "../platform";
 
 const RING_MS = 30_000;
@@ -26,6 +28,27 @@ const stop = () => {
   if (call) dismissNotification(call.id);
   useRinging.setState({ call: null });
 };
+
+/** Nobody answered. Shown until it's closed: whoever was away should still find it. */
+function Missed({ call }: { call: Call }) {
+  const name = useProfileName(call.from);
+  return (
+    <span>
+      Missed call from {name} in {call.chat}
+    </span>
+  );
+}
+
+async function tellMissed({ id, secret, from, chat }: Call): Promise<void> {
+  const name = await profileNameSoon(from);
+  await showSystemNotification({
+    // Not the id of the call: that one is being dismissed.
+    id: `missed:${id}`,
+    title: `Missed call from ${name}`,
+    body: chat,
+    path: `/meet#${secret}`,
+  });
+}
 
 /** Two short tones and a pause, over and over. */
 function sound(): () => void {
@@ -69,17 +92,48 @@ export function Ringing() {
   const inMeeting = useMeetStore((s) => s.stage !== "none");
   const name = useProfileName(call?.from ?? "");
   const navigate = useNavigate();
+  const { enqueueSnackbar, closeSnackbar } = useSnackbar();
 
   useEffect(() => watchDeclinedCalls(stop), []);
   useEffect(() => {
     if (!call) return;
-    const timer = setTimeout(stop, RING_MS);
+    const timer = setTimeout(() => {
+      stop();
+      if (!isPhoneApp() || !looking()) void tellMissed(call);
+      const key = enqueueSnackbar(<Missed call={call} />, {
+        autoHideDuration: null,
+        action: (
+          <>
+            <Button
+              size="small"
+              color="inherit"
+              onClick={() => {
+                closeSnackbar(key);
+                navigate(`/meet#${call.secret}`);
+              }}
+            >
+              Join
+            </Button>
+            <IconButton
+              size="small"
+              color="inherit"
+              aria-label="Close"
+              onClick={() => closeSnackbar(key)}
+            >
+              <X size={15} />
+            </IconButton>
+          </>
+        ),
+      });
+    }, RING_MS);
     // Out of sight on a phone, the notification rings.
     const quiet = isPhoneApp() && document.visibilityState === "hidden" ? () => {} : sound();
     return () => {
       clearTimeout(timer);
       quiet();
     };
+    // Only a new call starts it again: `navigate` changes with every page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [call]);
   // Joined, here or from the notification.
   useEffect(() => {
