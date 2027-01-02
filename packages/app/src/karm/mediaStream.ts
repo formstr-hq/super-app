@@ -54,14 +54,7 @@ async function probeRangeSupport(drive: DriveFileRef): Promise<boolean> {
 }
 
 export function canStreamMedia(drive: DriveFileRef): boolean {
-  return (
-    !!drive.blobHash &&
-    !!drive.chunkSize &&
-    typeof navigator !== "undefined" &&
-    "serviceWorker" in navigator &&
-    typeof window !== "undefined" &&
-    window.isSecureContext
-  );
+  return !!drive.blobHash && !!drive.chunkSize && canStream();
 }
 
 async function waitForServiceWorkerController(): Promise<ServiceWorker> {
@@ -108,11 +101,33 @@ async function readRange(drive: DriveFileRef, start: number, end: number): Promi
   return readFileRange(blobOf(drive), start, end, { transport });
 }
 
+/** Something that can be played from any point. */
+export interface MediaSource {
+  size: number;
+  type: string;
+  /** The bytes from start up to and including end. */
+  read(start: number, end: number): Promise<Uint8Array>;
+}
+
 /** Stream a Drive recording with Range requests, decrypting only what is played. */
-export async function openMediaSession(
-  drive: DriveFileRef,
-  sessionId?: string,
-): Promise<MediaPlayback> {
+export const openMediaSession = (drive: DriveFileRef, sessionId?: string): Promise<MediaPlayback> =>
+  openStream(
+    {
+      size: drive.size,
+      type: drive.type,
+      read: (start, end) => readRange(drive, start, end),
+    },
+    sessionId,
+  );
+
+/** Whether this browser can play something while it's still being fetched. */
+export const canStream = (): boolean =>
+  typeof navigator !== "undefined" &&
+  "serviceWorker" in navigator &&
+  typeof window !== "undefined" &&
+  window.isSecureContext;
+
+export async function openStream(source: MediaSource, sessionId?: string): Promise<MediaPlayback> {
   const controller = await waitForServiceWorkerController();
   const id = sessionId ?? crypto.randomUUID();
   const channel = new MessageChannel();
@@ -134,12 +149,12 @@ export async function openMediaSession(
   let ahead: { start: number; end: number; promise: Promise<Uint8Array> } | null = null;
   let lastServedEnd = -1;
   const prefetchFrom = (start: number) => {
-    if (released || start >= drive.size) {
+    if (released || start >= source.size) {
       ahead = null;
       return;
     }
-    const end = Math.min(start + READ_AHEAD_BYTES - 1, drive.size - 1);
-    const promise = readRange(drive, start, end);
+    const end = Math.min(start + READ_AHEAD_BYTES - 1, source.size - 1);
+    const promise = source.read(start, end);
     const entry = { start, end, promise };
     ahead = entry;
     promise.catch(() => {
@@ -158,10 +173,10 @@ export async function openMediaSession(
           try {
             bytes = (await hit.promise).subarray(0, msg.end - msg.start + 1);
           } catch {
-            bytes = await readRange(drive, msg.start, msg.end);
+            bytes = await source.read(msg.start, msg.end);
           }
         } else {
-          bytes = await readRange(drive, msg.start, msg.end);
+          bytes = await source.read(msg.start, msg.end);
         }
         const sequential = msg.start === lastServedEnd + 1;
         lastServedEnd = msg.end;
@@ -199,8 +214,8 @@ export async function openMediaSession(
       {
         type: "media-start",
         id,
-        size: drive.size,
-        mimeType: drive.type || "application/octet-stream",
+        size: source.size,
+        mimeType: source.type || "application/octet-stream",
       },
       [channel.port2],
     );

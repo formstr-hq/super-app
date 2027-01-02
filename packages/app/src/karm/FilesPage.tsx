@@ -13,7 +13,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { ArrowUp, Download, File, Folder, X } from "lucide-react";
+import { ArrowUp, Download, File, Folder, Image, Music, Play, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { create } from "zustand";
@@ -22,6 +22,7 @@ import { useSettingsStore } from "../stores/settingsStore";
 
 import { useAgentStore } from "./agentStore";
 import { useBlossomServers } from "./blossomServers";
+import { FileViewer } from "./FileViewer";
 import {
   downloadHomeFile,
   listHomeFiles,
@@ -32,6 +33,7 @@ import {
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { message, Problem } from "./projectParts";
 import { useTaskComputers } from "./scheduled";
+import { mediaOf } from "./viewFile";
 
 export function fileSize(n: number): string {
   if (n < 1000) return `${n} bytes`;
@@ -86,9 +88,16 @@ async function download({ npub, entry }: Going, server?: string): Promise<void> 
   }
 }
 
+const ICONS = { image: Image, video: Play, audio: Music };
+function EntryIcon({ entry }: { entry: HomeEntry }) {
+  const media = entry.folder ? null : mediaOf(entry.name);
+  const Icon = entry.folder ? Folder : media ? ICONS[media.kind] : File;
+  return <Icon size={17} />;
+}
+
 const quiet = { fontSize: 13, color: "text.secondary" } as const;
 
-/** Files on your computers, to download to this device. */
+/** Files on your computers: look at photos and videos, and download anything to this device. */
 export function FilesPage() {
   const computers = useTaskComputers();
   const connect = useAgentStore((s) => s.connect);
@@ -106,6 +115,7 @@ export function FilesPage() {
   const [listing, setListing] = useState<{ npub: string; at?: string; found: HomeListing }>();
   const [problem, setProblem] = useState<string | null>(null);
   const { going, asking } = useDownload();
+  const [viewing, setViewing] = useState<Going | null>(null);
 
   useEffect(() => {
     void connect();
@@ -257,18 +267,24 @@ export function FilesPage() {
             {shown.entries.map((entry) => (
               <ButtonBase
                 key={entry.path}
-                disabled={!entry.folder && busy}
-                aria-label={entry.folder ? `Open ${entry.name}` : `Download ${entry.name}`}
-                onClick={() =>
-                  entry.folder ? go(entry.path) : void download({ npub: computer.npub, entry })
+                disabled={!entry.folder && !mediaOf(entry.name) && busy}
+                aria-label={
+                  entry.folder || mediaOf(entry.name)
+                    ? `Open ${entry.name}`
+                    : `Download ${entry.name}`
                 }
+                onClick={() => {
+                  if (entry.folder) go(entry.path);
+                  else if (mediaOf(entry.name)) setViewing({ npub: computer.npub, entry });
+                  else void download({ npub: computer.npub, entry });
+                }}
                 sx={{
                   ...{ display: "flex", width: "100%", gap: 1.25, px: 1, py: 1.25 },
                   ...{ textAlign: "left", borderBottom: 1, borderColor: "divider" },
                   "&:hover": { bgcolor: "action.hover" },
                 }}
               >
-                {entry.folder ? <Folder size={17} /> : <File size={17} />}
+                <EntryIcon entry={entry} />
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <Typography sx={{ fontSize: 14.5, overflowWrap: "anywhere" }}>
                     {entry.name}
@@ -280,7 +296,7 @@ export function FilesPage() {
                     </Typography>
                   )}
                 </Box>
-                {!entry.folder && <Download size={16} />}
+                {!entry.folder && !mediaOf(entry.name) && <Download size={16} />}
               </ButtonBase>
             ))}
           </Box>
@@ -297,6 +313,22 @@ export function FilesPage() {
             </Typography>
           )}
         </>
+      )}
+
+      {viewing && (
+        <FileViewer
+          npub={viewing.npub}
+          entry={viewing.entry}
+          onClose={() => setViewing(null)}
+          onDownload={
+            busy
+              ? undefined
+              : () => {
+                  setViewing(null);
+                  void download(viewing);
+                }
+          }
+        />
       )}
 
       {asking && (

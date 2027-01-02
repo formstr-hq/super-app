@@ -57,7 +57,11 @@ export interface DownloadOptions {
 const FIND_MS = 2500;
 const transport = createFetchBlossomTransport();
 
-async function ask<T>(npub: string, what: string, params: Record<string, unknown>): Promise<T> {
+export async function ask<T>(
+  npub: string,
+  what: string,
+  params: Record<string, unknown>,
+): Promise<T> {
   try {
     return await askComputer<T>(npub, `files/${what}`, params);
   } catch (e) {
@@ -72,7 +76,7 @@ export const listHomeFiles = (npub: string, path?: string) =>
   ask<HomeListing>(npub, "list", path ? { path } : {});
 
 /** The first of the computer's addresses that has the file. */
-async function direct(addresses: string[], id: string): Promise<string | null> {
+export async function direct(addresses: string[], id: string): Promise<string | null> {
   const tries = usableAddresses(addresses).map(async (address) => {
     const res = await fetch(`${address}/files/${id}`, {
       method: "HEAD",
