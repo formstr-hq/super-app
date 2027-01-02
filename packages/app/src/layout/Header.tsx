@@ -52,6 +52,7 @@ export function Header({ onLoginClick, onOpenCommandPalette, isMobile }: HeaderP
       position="sticky"
       elevation={0}
       sx={{
+        top: "var(--signer-approval-space, 0px)",
         bgcolor: "background.default",
         borderBottom: "1px solid var(--fs-accent-line)",
         color: "text.primary",

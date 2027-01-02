@@ -182,7 +182,11 @@ function Thread({ chat: c }: { chat: Chat }) {
     <Box
       sx={{
         ...{ display: "flex", flexDirection: "column", border: 1, borderColor: "divider" },
-        ...{ borderRadius: 2, height: "calc(100dvh - 300px)", minHeight: 320 },
+        ...{
+          borderRadius: 2,
+          height: "calc(100dvh - 300px - var(--signer-approval-space, 0px))",
+          minHeight: 320,
+        },
       }}
     >
       <Box

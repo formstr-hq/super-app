@@ -457,10 +457,12 @@ device sync remain the later architecture steps.
 - While a browser extension, remote signer (NIP-46) or signer app (NIP-55) is waiting for the person to approve a
   signing, encryption or decryption request, a persistent fixed bar at the top of the app says so and where to
   approve it (`SignerApprovalNotice.tsx`, `auth/signerApproval.ts`). It is mounted at the root next to
-  `AuthDialogs`, so it survives scrolling, shows on `/pair`, and sits above dialogs and phone card sheets.
+  `AuthDialogs` in a portal, survives scrolling, shows on `/pair`, and sits above dialogs, while reserving its
+  height in the page and dialogs so it never covers header controls or a phone card's Close/Delete buttons.
 - It waits a second before showing, so quick auto-approved requests don't flash or shift the page. After 15 seconds
-  it says the signer may be offline and offers Hide (a newer request shows it again). It also covers external
-  sign-in prompts (extension, signer app, bunker link). Local keys sign without approval and show nothing.
+  it offers Hide (a newer request shows it again); only for remote signers does it also say the signer may be
+  offline. It stays visible to screen readers and the Hide button is reachable by keyboard while a dialog is open.
+  It also covers external sign-in prompts (extension, signer app, bunker link). Local keys show nothing.
 
 ### Updates (branch `feat/karm-updates`, 23 Dec)
 

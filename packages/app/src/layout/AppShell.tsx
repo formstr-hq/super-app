@@ -99,7 +99,9 @@ export function AppShell() {
         bgcolor: "background.default",
         // App-like pages scroll inside themselves, so their headers and actions
         // stay put; the window must not grow with their content.
-        ...(fullBleed ? { height: "100dvh", overflow: "hidden" } : { minHeight: "100vh" }),
+        ...(fullBleed
+          ? { height: "calc(100dvh - var(--signer-approval-space, 0px))", overflow: "hidden" }
+          : { minHeight: "calc(100vh - var(--signer-approval-space, 0px))" }),
       }}
     >
       {/* Mobile / tablet overlay sidebar */}
