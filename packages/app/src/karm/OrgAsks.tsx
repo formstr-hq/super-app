@@ -1,9 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { useAuthStore } from "../stores";
 
 import { useAgentStore } from "./agentStore";
-import { AskPanel } from "./AskPanel";
+import { AskPanel, AskTogether, together } from "./AskPanel";
 import { useOrgAsks } from "./askStore";
 import { BotAskPanel } from "./BotAskPanel";
 import { orgBoards, useOrgs } from "./orgs";
@@ -71,13 +71,27 @@ export function OrgAsks() {
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
   const inOrgs = useAgentStore((s) => !!s.projects?.some((p) => p.shared?.org && !p.shared.bot));
   const bots = cardOpen || !connected ? [] : forBot.filter((a) => a.account === account);
+  const batch = together(asks);
+  /** The person wants to look at these separately, until there are none left. */
+  const [separately, setSeparately] = useState(false);
+  useEffect(() => {
+    if (!batch.length) setSeparately(false);
+  }, [batch.length]);
+  const atOnce = batch.length > 1 && !separately;
   return (
     <>
       {bots.length > 0 && !asks.length && (
         <BotAskPanel key={bots[0].id} ask={bots[0]} more={bots.length - 1} />
       )}
       {account && connected && inOrgs && <Keeper account={account} />}
-      {asks.length > 0 && (
+      {atOnce && (
+        <AskTogether
+          key={batch.map((a) => a.request.id).join(" ")}
+          asks={batch}
+          onOneByOne={() => setSeparately(true)}
+        />
+      )}
+      {asks.length > 0 && !atOnce && (
         <AskPanel key={asks[0].request.id} ask={asks[0]} more={asks.length - 1} />
       )}
     </>

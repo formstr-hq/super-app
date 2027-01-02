@@ -74,6 +74,8 @@ export interface PermissionRequest {
   sessionId?: string;
   /** Karm's own question about Formstr Drive: a yes uses this device's login. */
   drive?: boolean;
+  /** Karm's own question, whose answers have names of their own. */
+  named?: boolean;
 }
 
 /** How full the agent's context is, from ACP `usage_update`. */
@@ -870,6 +872,7 @@ export class AcpClient {
           options,
           sessionId: params.sessionId as string | undefined,
           drive: (params._meta as { karm?: { drive?: boolean } } | undefined)?.karm?.drive === true,
+          named: (params._meta as { karm?: { named?: boolean } } | undefined)?.karm?.named === true,
         })
       : (options.find((o) => o.kind === "allow_once")?.optionId ?? null);
 

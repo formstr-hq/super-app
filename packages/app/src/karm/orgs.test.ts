@@ -556,6 +556,29 @@ describe("moving a project into an organization", () => {
     expect(JSON.stringify(org.projects()[0].custom)).not.toContain(coordinate);
   });
 
+  it("keeps what belongs together in a shared one", async () => {
+    const { board, project } = await sharedWithBen();
+    const tags = [
+      ["karm-after", "first"],
+      ["karm-parent", "epic"],
+    ];
+    const made = { description: "", status: "todo" };
+    await teamSdk.createCard(board, {
+      ...made,
+      id: "epic",
+      title: "E",
+      extraTags: [["karm-kind", "epic"]],
+    });
+    await teamSdk.createCard(board, { ...made, id: "plan", title: "P", extraTags: tags });
+    const [org] = state().orgs;
+    await moveProject(project, org);
+    const there = await teamSdk.fetchCards(await orgBoards(org.id)(org.projects()[0].id).open());
+    const kept = (id: string) =>
+      there.find((c) => c.id === id)!.rawTags.filter((t) => t[0].startsWith("karm-"));
+    expect(kept("epic")).toEqual([["karm-kind", "epic"]]);
+    expect(kept("plan").sort()).toEqual(tags);
+  });
+
   it("goes on where it stopped, wherever that was, with one project in the end", async () => {
     const { project } = await sharedWithBen();
     const [org] = state().orgs;

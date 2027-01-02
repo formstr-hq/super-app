@@ -105,6 +105,8 @@ export type AgentItem =
       title: string;
       detail?: string;
       options: PermissionOption[];
+      /** Show the options' own names. */
+      named?: boolean;
       /** The option chosen, once answered. */
       answer?: string;
       /** Answered on another device. */
@@ -1200,6 +1202,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
                 title: req.title ?? "Use a tool",
                 detail: describe(req.title, req.rawInput),
                 options: req.options,
+                ...(req.named ? { named: true } : {}),
               });
               return new Promise((resolve) =>
                 waiting.set(id, (optionId) => {

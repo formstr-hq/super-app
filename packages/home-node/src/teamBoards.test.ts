@@ -309,6 +309,33 @@ describe("a shared project", () => {
     expect(b.team.status(b.id)).toMatchObject({ waiting: false });
   });
 
+  it("shares epics and what cards wait for, and takes them in where an older Karm left off", async () => {
+    const [a, b] = [await person("Asha"), await person("Bo")];
+    const epic = a.boards.add(a.id, { title: "Mail", kind: "epic" });
+    const first = a.boards.add(a.id, { title: "Server", parent: epic.id });
+    const card = a.boards.add(a.id, { title: "Inbox" });
+    await shared(a, b);
+    await ask(a, "refresh");
+    await until(() => titled(b, "Server")?.parent === epic.id);
+    expect(titled(b, "Mail")?.kind).toBe("epic");
+
+    b.team.stop();
+    const file = join(b.dir, "shared", `${b.id}.json`);
+    const state = JSON.parse(readFileSync(file, "utf8"));
+    for (const it of Object.values<any>(state.agreed))
+      for (const f of ["kind", "parent", "after"]) delete it.fields[f];
+    writeFileSync(file, JSON.stringify(state));
+    a.boards.update(a.id, card.id, { parent: epic.id, after: [first.id] });
+    await ask(a, "refresh");
+    b.team = b.start();
+    await until(() => titled(b, "Inbox")?.after?.[0] === first.id);
+    await ask(a, "refresh");
+    expect(titled(a, "Inbox")).toMatchObject({ parent: epic.id, after: [first.id] });
+
+    b.boards.update(b.id, card.id, { parent: null, after: [] });
+    await until(() => !titled(a, "Inbox")?.parent && !titled(a, "Inbox")?.after);
+  });
+
   it("knows who can be assigned: also someone just invited, not someone who was removed", async () => {
     const [a, b, c] = [await person("Asha"), await person("Bo"), await person("Cy")];
     let board = await shared(a, b);

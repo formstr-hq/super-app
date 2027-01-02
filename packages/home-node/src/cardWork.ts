@@ -18,10 +18,16 @@
  * The hub runs the conversations; this decides what they mean for the cards.
  */
 import { accountName, authorName, isOther, quote, type Account } from "./authors.js";
-import { type BoardStore, type Card, type CardComment, type DriveFileRef } from "./boards.js";
-import type { AgentBoard } from "./boardTools.js";
+import {
+  placeOf,
+  type BoardStore,
+  type Card,
+  type CardComment,
+  type DriveFileRef,
+} from "./boards.js";
+import type { AgentBoard, NewCard } from "./boardTools.js";
 import { readLocalMedia, withBoardMedia, withCardMedia } from "./cardMedia.js";
-import { assignedTo, byOf, cardText, othersNote, titleOf } from "./cardText.js";
+import { assignedTo, byOf, cardText, epicNote, othersNote, titleOf } from "./cardText.js";
 import { columnLabel, findColumn, isFinished, type Column, type FixedColumn } from "./columns.js";
 import {
   createDoc,
@@ -32,6 +38,7 @@ import {
   readDoc,
   writeDoc,
 } from "./docs.js";
+import { Groups, type Found } from "./epics.js";
 import type { Project, ProjectStore } from "./projects.js";
 import type { Unpublished } from "./teamBoards.js";
 
@@ -74,6 +81,8 @@ export interface Conversations {
   upToDate?(projectId: string, cardId: string): Promise<void> | undefined;
   /** What the person said no to on an organization's project, in order; undefined if it isn't in one. */
   denied?(projectId: string): string[] | undefined;
+  /** The projects an agent working for this person in this one can use, it included. */
+  usable?(projectId: string): string[];
   /** Something changed on a project's board. */
   boardChanged(projectId: string): void;
   /** A project itself changed. */
@@ -241,6 +250,40 @@ export class CardWork {
     return this.boards.counts(projectId);
   }
 
+  /**
+   * How the cards of these projects belong together; of all of them if not said.
+   * `epic`: one on another board, without the rest of that board.
+   */
+  groups(projectIds = this.projects.list().map((p) => p.id), epic?: Found): Groups {
+    const boards = projectIds.flatMap((projectId) => {
+      try {
+        return [{ projectId, ...this.boards.get(projectId) }];
+      } catch {
+        return []; // a damaged board says so when it's opened
+      }
+    });
+    if (epic && !projectIds.includes(epic.projectId))
+      boards.push({
+        projectId: epic.projectId,
+        cards: [epic.card],
+        columns: this.boards.columns(epic.projectId),
+      });
+    return new Groups(boards);
+  }
+
+  /** Throws if a card can't be placed as `input` wants, going by these projects' cards. */
+  private checkPlace(
+    projectId: string,
+    cardId: unknown,
+    input: Record<string, unknown>,
+    among?: string[],
+  ): void {
+    if (input.kind === undefined && input.parent === undefined && input.after === undefined) return;
+    const before = cardId === undefined ? undefined : this.boards.card(projectId, cardId);
+    const id = before?.id ?? (typeof input.id === "string" ? input.id : "");
+    this.groups(among).check(id, placeOf(input, before), before);
+  }
+
   /** `_karm/board/*` and `_karm/docs/*`, from a device. */
   async request(method: string, params: Params, from?: { peer?: string }): Promise<unknown> {
     const project = this.projects.find(params.projectId);
@@ -259,10 +302,13 @@ export class CardWork {
           ...this.boards.get(id),
           cards: withBoardMedia(this.boards.get(id).cards, project.folder),
           unpublished: this.talk.unpublished?.(id),
+          grouping: true,
         };
       case "_karm/board/add":
+        this.checkPlace(id, undefined, params);
         return changed(this.boards.add(id, params, { account }));
       case "_karm/board/update":
+        this.checkPlace(id, cardId, params);
         return changed(this.boards.update(id, cardId, params, { account }));
       case "_karm/board/move":
         return changed(this.boards.move(id, cardId, params.column, params.index));
@@ -370,8 +416,18 @@ export class CardWork {
     }
   }
 
-  /** The board, as an agent may use it in one conversation. */
-  agentBoard(projectId: string, agentId: string, sessionId?: string): AgentBoard {
+  /**
+   * The board, as an agent may use it in one conversation. `reach`: the projects
+   * that conversation can use, for what belongs together across them. `epic`: one
+   * on another board that it can read too, for a reviewer.
+   */
+  agentBoard(
+    projectId: string,
+    agentId: string,
+    sessionId?: string,
+    reach: string[] = [projectId],
+    epic?: Found,
+  ): AgentBoard {
     const project = this.projects.find(projectId);
     const name = this.talk.agentName(agentId);
     const account = () => this.accountIn(projectId, sessionId);
@@ -400,9 +456,27 @@ export class CardWork {
       this.talk.boardChanged(projectId);
       return card;
     };
-    const reviewing = (id: unknown) =>
-      !!sessionId && !!this.boards.card(projectId, id).reviewedIn?.includes(sessionId);
+    /** What it reads may be other people's words, so a reviewer only gets to say what it found. */
+    const notReviewing = () => {
+      if (sessionId && this.reviewOf(sessionId)) throw new Error(ONLY_REVIEWS);
+    };
+    /** Is this the card it reviews? Throws if it reviews another one. */
+    const reviewing = (id: unknown) => {
+      const review = sessionId ? this.reviewOf(sessionId) : undefined;
+      if (!review) return false;
+      if (review.projectId !== projectId || review.cardId !== id) throw new Error(ONLY_REVIEWS);
+      return true;
+    };
+    const add = ({ title, description, ...place }: NewCard): Card => {
+      notReviewing();
+      this.checkPlace(projectId, undefined, { ...place }, reach);
+      return this.boards.add(projectId, { title, description, ...place }, author());
+    };
     return {
+      projectId,
+      name: project.name,
+      shared: () => !!this.projects.find(projectId).shared,
+      groups: () => this.groups(reach, epic),
       news: () => {
         const all = this.talk.denied?.(projectId);
         if (!all) return undefined;
@@ -416,8 +490,8 @@ export class CardWork {
       columns: () => this.boards.columns(projectId),
       card: (id) => this.boards.card(projectId, id),
       take: async (id) => {
+        notReviewing();
         const { id: cardId } = unfinished(this.boards.card(projectId, id));
-        if (reviewing(cardId)) throw new Error("You're reviewing this card, not working on it.");
         if (!this.projects.find(projectId).shared)
           throw new Error("This board isn't shared, so there's no need to take cards.");
         await this.claim(projectId, cardId, asker() ?? person());
@@ -426,13 +500,25 @@ export class CardWork {
         if (wrong) throw new Error(wrong);
         return card;
       },
-      add: (title, description) =>
-        changed(this.boards.add(projectId, { title, description }, author())),
+      add: (card) => changed(add(card)),
+      addAll: (make) => {
+        const { cards } = this.boards.get(projectId);
+        try {
+          const made = make(add);
+          this.talk.boardChanged(projectId);
+          return made;
+        } catch (e) {
+          // All of them or none. Nothing else ran in between.
+          this.boards.replace(projectId, cards);
+          throw e;
+        }
+      },
       update: (id, change) => {
-        if (reviewing(id))
-          throw new Error("You're reviewing this card. Comment on it instead of changing it.");
+        notReviewing();
+        const { id: cardId } = open(id);
+        this.checkPlace(projectId, cardId, change as Record<string, unknown>, reach);
         return changed(
-          this.boards.update(projectId, open(id).id, change as Record<string, unknown>, author()),
+          this.boards.update(projectId, cardId, change as Record<string, unknown>, author()),
         );
       },
       comment: (id, text) =>
@@ -450,6 +536,7 @@ export class CardWork {
             : this.boards.comment(projectId, id, "agent", name, text, account()),
         ),
       move: (id, column) => {
+        notReviewing();
         const columns = this.boards.columns(projectId);
         const label = (c: Column) => columnLabel(columns, c.id);
         const to = findColumn(columns, column);
@@ -461,13 +548,41 @@ export class CardWork {
           throw new Error(
             `Only the person moves cards to ${label(to)}. Move it to review instead.`,
           );
-        if (reviewing(id))
-          throw new Error("You're reviewing this card. Comment on it; the person moves it.");
         return changed(this.boards.move(projectId, unfinished(theirs(id)).id, to.id));
       },
-      link: (id, target, title) =>
-        changed(this.link(project, open(id).id, target, title, account())),
+      link: (id, target, title) => {
+        // A reviewer's longer findings are in a doc it links.
+        reviewing(id);
+        return changed(this.link(project, open(id).id, target, title, account()));
+      },
     };
+  }
+
+  /**
+   * The card this conversation is a review of, if it is one. Looked for on every
+   * board: the person may have added the conversation to another project since.
+   */
+  reviewOf(sessionId: string): { projectId: string; cardId: string } | undefined {
+    for (const { id: projectId } of this.projects.list()) {
+      const card = this.cardsOn(projectId).find((c) => c.reviewedIn?.includes(sessionId));
+      if (card) return { projectId, cardId: card.id };
+    }
+    return undefined;
+  }
+
+  /** The cards of a board; none if it's damaged, which it says when it's opened. */
+  private cardsOn(projectId: string): Card[] {
+    try {
+      return this.boards.get(projectId).cards;
+    } catch {
+      return [];
+    }
+  }
+
+  /** The epic a card is in, if that's on another of these projects' boards. */
+  epicElsewhere(projectId: string, cardId: string, among: string[]): Found | undefined {
+    const epic = this.groups(among).find(this.boards.card(projectId, cardId).parent);
+    return epic?.card.kind === "epic" && epic.projectId !== projectId ? epic : undefined;
   }
 
   /** The project whose board a conversation may use, if any. */
@@ -827,7 +942,26 @@ export class CardWork {
 
   private cardBriefing(project: Project, card: Card, person?: Account, bot?: BotAsked): string {
     const wrong = this.notTheirs(project.id, card, person, bot?.by);
-    return cardBriefing(project, card, person, wrong, bot?.from && (bot.called ?? "they"));
+    const epic = this.epicNote(project, card, person);
+    return cardBriefing(project, card, person, wrong, bot?.from && (bot.called ?? "they"), epic);
+  }
+
+  /** What an agent should know about the epic its card is in, or that its card is. */
+  private epicNote(
+    project: Project,
+    card: Card,
+    person: Account | undefined,
+    review = false,
+  ): string {
+    const own = this.projects.accountOf(project.id);
+    // Somebody else's work here only gets to know about this project.
+    const forThem = person?.pubkey !== own?.pubkey || this.talk.forOther(card.sessionId ?? "");
+    const all = forThem ? [project.id] : (this.talk.usable?.(project.id) ?? [project.id]);
+    // A reviewer reads the epic, but not what else is on other boards.
+    const groups = review
+      ? this.groups([project.id], this.epicElsewhere(project.id, card.id, all))
+      : this.groups(all);
+    return epicNote(card, groups, person);
   }
 
   private async reply(project: Project, cardId: unknown, text: unknown): Promise<Card> {
@@ -902,7 +1036,10 @@ export class CardWork {
       const next = this.moveIfTheirs(project.id, card.id, "review", me);
       this.send(next, sessionId, [
         { type: "text", text: message },
-        { type: "text", text: reviewBriefing(project, next, me) },
+        {
+          type: "text",
+          text: reviewBriefing(project, next, me, this.epicNote(project, next, me, true)),
+        },
       ]);
       this.talk.boardChanged(project.id);
       return next;
@@ -919,6 +1056,8 @@ export class CardWork {
 
 /** For how long others take a computer's word that its agent is working. Said again well before. */
 const WORKING_MS = 30 * 60_000;
+const ONLY_REVIEWS =
+  "You're reviewing a card. Comment on that card with what you found, and leave everything else as it is.";
 const MAX_INSTRUCTIONS = 4000;
 /** A little under what a comment may hold. */
 const MAX_ANSWER = 7900;
@@ -1002,6 +1141,7 @@ function briefing(
   part: string,
   /** Who asked for what this person allowed. */
   asker?: string,
+  epic?: string,
 ): string {
   return [
     "<karm-project>",
@@ -1010,6 +1150,7 @@ function briefing(
     p.goal && `What done looks like for the project: ${p.goal}`,
     p.status && `Where it stands: ${p.status}`,
     p.folder && p.context && `Before starting, read ${p.context} for context.`,
+    epic,
     part,
     othersNote(card, me, asker),
     "</karm-project>",
@@ -1024,6 +1165,7 @@ function cardBriefing(
   me?: Account,
   notTheirs?: string,
   asker?: string,
+  epic?: string,
 ): string {
   return briefing(
     p,
@@ -1038,10 +1180,11 @@ function cardBriefing(
       "the person when you finish or need an answer. Put longer findings in a " +
       `markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)}`,
     asker,
+    epic,
   );
 }
 
-function reviewBriefing(p: Project, card: Card, me?: Account): string {
+function reviewBriefing(p: Project, card: Card, me?: Account, epic?: string): string {
   return briefing(
     p,
     card,
@@ -1056,5 +1199,7 @@ function reviewBriefing(p: Project, card: Card, me?: Account): string {
       "end with that as your answer. Don't move the card. Put " +
       `longer findings in a markdown file in ${notesFolder(p)} and link it to the card.${publishing(p)} Save any ` +
       "screenshots or recordings there too, and give their full paths in the comment.",
+    undefined,
+    epic,
   );
 }

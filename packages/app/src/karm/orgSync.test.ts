@@ -71,6 +71,7 @@ import { useOrgAsks } from "./askStore";
 import { allowCard, forgetAllowances } from "./orgRequests";
 import { addProjectTo, createOrg, newOrgKey, orgBoards, useOrgsStore } from "./orgs";
 import { answerAsk, ownWrites, syncOrgProject } from "./orgSync";
+import { fetchShared } from "./sharedBoard";
 import { teamSdk } from "./sharing";
 
 // The other half isn't part of this package, so its types aren't either.
@@ -214,6 +215,46 @@ describe("an agent on an organization's project", () => {
     expect((await everyone()).cards[0].title).toBe("Plan");
     await syncOrgProject(id);
     expect(asks()).toEqual([]);
+  });
+
+  it("groups cards once you allow it, for everyone, and back again", async () => {
+    await plan();
+    const by = { agent: "Claude" };
+    const epic = boards.add(id, { title: "Launch", kind: "epic" }, by).id;
+    const first = boards.add(id, { title: "First", parent: epic }, by).id;
+    boards.update(id, "plan", { parent: epic, after: [first] }, by);
+    const before = world.signed;
+    await syncOrgProject(id);
+    expect(world.signed).toBe(before);
+    expect(kinds().sort()).toEqual(["content", "create", "create"]);
+    expect(asks().find((a) => a.request.cardId === "plan")!.details).toEqual([
+      { label: "Epic", text: "“Launch”" },
+      { label: "Waits for", text: "“First”" },
+    ]);
+    while (asks().length) await answerAsk(asks()[0], "once");
+
+    const shared = async () =>
+      (await fetchShared(await orgBoards(at.org)(orgProject).open())).cards;
+    const there = async (card: string) => (await shared()).find((c) => c.id === card)!;
+    expect(await there(epic)).toMatchObject({ kind: "epic" });
+    expect(await there(first)).toMatchObject({ parent: epic });
+    expect(await there("plan")).toMatchObject({ parent: epic, after: [first] });
+    // Nothing is left to ask, and the computer still has it.
+    await syncOrgProject(id);
+    expect(asks()).toEqual([]);
+    expect(boards.card(id, "plan")).toMatchObject({ parent: epic, after: [first] });
+
+    // The person takes it out in the app: the computer hears of it.
+    await own().updateCard(id, "plan", { parent: null, after: [] });
+    expect(boards.card(id, "plan").parent).toBeUndefined();
+    expect(boards.card(id, "plan").after).toBeUndefined();
+    // An agent takes the other one out; saying no puts it back.
+    boards.update(id, first, { parent: "" }, by);
+    await syncOrgProject(id);
+    expect(asks()).toMatchObject([{ details: [{ label: "Epic", text: "None" }] }]);
+    await answerAsk(asks()[0], "deny");
+    expect(boards.card(id, first).parent).toBe(epic);
+    expect((await there(first)).parent).toBe(epic);
   });
 
   it("stays as a question when your signer refuses", async () => {

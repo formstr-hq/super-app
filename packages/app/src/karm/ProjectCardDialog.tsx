@@ -35,11 +35,14 @@ import {
   type CardLink,
   type CardWrites,
   type DocInfo,
+  type PlaceChange,
   type ProjectCard,
 } from "./boards";
 import { CardMediaList } from "./CardMedia";
+import { CardPlace, EpicCards } from "./CardPlace";
 import { ColumnsContext, isFinished } from "./columns";
 import { ago } from "./ConversationList";
+import { GroupingContext, letGo } from "./epics";
 import { Markdown } from "./Markdown";
 import { ActivityLabel } from "./ProjectBoard";
 import { EditableText, message, notSaved, Problem, Section } from "./projectParts";
@@ -224,6 +227,8 @@ export function ProjectCardDialog({
     if (!next || next === card.title) return setTitle(null);
     if (await attempt(() => updateCard(project.id, card.id, { title: next }))) setTitle(null);
   };
+  const place = (change: PlaceChange) =>
+    void attempt(() => updateCard(project.id, card.id, change));
   const say = async (send: CardWrites["commentOnCard"]) => {
     const said = text.trim() || (send === replyToCard && findings ? FIX_FINDINGS : "");
     if (!said) return box.current?.focus();
@@ -250,6 +255,11 @@ export function ProjectCardDialog({
 
   const columns = useContext(ColumnsContext);
   const finished = isFinished(columns, card.column);
+  const isEpic = card.kind === "epic";
+  const grouping = useContext(GroupingContext);
+  const { groups, partly } = grouping;
+  const progress = groups.progress(card.id);
+  const allDone = isEpic && !partly && progress.total > 0 && progress.done === progress.total;
   const findings = hasFindings(card);
   // Your agent can work on somebody else's card, but where it stands is up to them.
   const others = card.assignees ?? [];
@@ -297,23 +307,30 @@ export function ProjectCardDialog({
           </Box>
 
           <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1.25, mt: 1 }}>
-            <Select
-              size="small"
-              value={card.column}
-              disabled={busy}
-              onChange={(e) => {
-                const to = e.target.value;
-                void attempt(() => onMove(to));
-              }}
-              inputProps={{ "aria-label": "Column" }}
-              sx={{ fontSize: 14 }}
-            >
-              {columns.map((c) => (
-                <MenuItem key={c.id} value={c.id}>
-                  {c.name}
-                </MenuItem>
-              ))}
-            </Select>
+            {isEpic && (
+              <Typography sx={{ fontSize: 14, fontWeight: 600 }}>
+                {finished ? "Epic, closed" : "Epic"}
+              </Typography>
+            )}
+            {!isEpic && (
+              <Select
+                size="small"
+                value={card.column}
+                disabled={busy}
+                onChange={(e) => {
+                  const to = e.target.value;
+                  void attempt(() => onMove(to));
+                }}
+                inputProps={{ "aria-label": "Column" }}
+                sx={{ fontSize: 14 }}
+              >
+                {columns.map((c) => (
+                  <MenuItem key={c.id} value={c.id}>
+                    {c.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            )}
             {card.agent && (
               <Typography sx={{ fontSize: 14 }}>
                 {agentPlace ?? agentName}
@@ -350,6 +367,7 @@ export function ProjectCardDialog({
               void attempt(() => assignCard(project.id, card.id, person, on))
             }
           />
+          <CardPlace projectId={project.id} card={card} busy={busy} onChange={place} />
           <CardAsks projectId={project.id} cardId={card.id} />
           {(card.author || !!card.editors?.length) && (
             <Typography sx={{ fontSize: 12.5, color: "text.secondary", mt: 1 }}>
@@ -386,7 +404,16 @@ export function ProjectCardDialog({
           )}
 
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
-            {reviewing && (
+            {isEpic && !activity && (
+              <Button
+                variant={allDone && !finished ? "contained" : "outlined"}
+                disabled={busy}
+                onClick={() => void attempt(() => onMove(finished ? "todo" : "done"))}
+              >
+                {finished ? "Open epic again" : allDone ? "All done, close epic" : "Close epic"}
+              </Button>
+            )}
+            {reviewing && !isEpic && (
               <Button
                 variant="contained"
                 disabled={busy}
@@ -395,16 +422,21 @@ export function ProjectCardDialog({
                 Accept, move to Done
               </Button>
             )}
-            {(give || board) && !activity && !finished && !reviewing && (
+            {(give || board) && !activity && !finished && (!reviewing || isEpic) && (
               <Button
                 variant={card.agent ? "outlined" : "contained"}
                 disabled={busy || (agents.length === 0 && !board)}
                 onClick={() => setAssigning(true)}
               >
-                {card.agent ? "Start again with an agent" : "Give to an agent"}
+                {isEpic
+                  ? "Plan it with an agent"
+                  : card.agent
+                    ? "Start again with an agent"
+                    : "Give to an agent"}
               </Button>
             )}
             {(!away || !!customAskReview) &&
+              !isEpic &&
               !activity &&
               (card.column === "review" || card.column === "doing") && (
                 <Button
@@ -433,6 +465,8 @@ export function ProjectCardDialog({
             }
             onSave={(description) => updateCard(project.id, card.id, { description })}
           />
+
+          {isEpic && <EpicCards projectId={project.id} epic={card} busy={busy} onChange={place} />}
 
           <Section
             title="Links"
@@ -602,6 +636,7 @@ export function ProjectCardDialog({
             <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Delete this card?</Typography>
             <Typography sx={{ fontSize: 14, mb: 2 }}>
               Its comments go with it. Docs and conversations stay.
+              {isEpic && " So do the cards in this epic."}
             </Typography>
             <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 1 }}>
               <Button color="inherit" onClick={() => setDeleting(false)}>
@@ -612,7 +647,10 @@ export function ProjectCardDialog({
                 variant="contained"
                 onClick={() => {
                   setDeleting(false);
-                  void attempt(() => deleteCard(project.id, card.id)).then((ok) => ok && onClose());
+                  void attempt(async () => {
+                    await letGo(grouping, card.id);
+                    await deleteCard(project.id, card.id);
+                  }).then((ok) => ok && onClose());
                 }}
               >
                 Delete

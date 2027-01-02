@@ -217,7 +217,7 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
               sx={{ flex: 1 }}
               onClick={() => answer(item.id, once.optionId)}
             >
-              Allow once
+              {item.named ? once.name : "Allow once"}
             </Button>
           )}
           {always && (
@@ -227,7 +227,7 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
               sx={{ flex: 1 }}
               onClick={() => answer(item.id, always.optionId)}
             >
-              Always here
+              {item.named ? always.name : "Always here"}
             </Button>
           )}
           <Button

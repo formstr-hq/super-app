@@ -11,6 +11,7 @@
 import type { KanbanCard } from "@formstr/kanban-team";
 
 import { cleanDriveRef } from "./boards";
+import { MAX_AFTER } from "./epics";
 
 export type RequestKind = "create" | "status" | "content" | "comment" | "delete";
 
@@ -37,7 +38,8 @@ const MAX = { title: 200, description: 20_000, comment: 8000, tags: 200, tag: 40
 const HIDING = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 const STATUS_TAGS = ["karm-agent", "karm-review"];
-const CONTENT_TAGS = ["karm-title-by", "karm-text-by", "karm-link", "karm-media"];
+const PLACE_TAGS = ["karm-kind", "karm-parent", "karm-after"];
+const CONTENT_TAGS = ["karm-title-by", "karm-text-by", "karm-link", "karm-media", ...PLACE_TAGS];
 /** How long each can be, so nothing rides along that isn't shown. */
 const LENGTH: Record<string, number> = {
   "karm-agent": 7,
@@ -49,6 +51,9 @@ const LENGTH: Record<string, number> = {
   "karm-created": 2,
   "karm-author": 2,
   "karm-name": 2,
+  "karm-kind": 2,
+  "karm-parent": 2,
+  "karm-after": 1 + MAX_AFTER,
   "karm-by": 5,
 };
 /** One tag per link or recording. Of the others only the first would be shown. */
@@ -85,6 +90,12 @@ function tags(value: unknown, kind: RequestKind): string[][] {
     if (!TAGS[kind].includes(name) || clean.length > LENGTH[name]) return refuse();
     if (seen.has(name) && !LISTS.includes(name)) return refuse();
     seen.add(name);
+    if (name === "karm-kind" && clean.length > 1 && clean[1] !== "epic") return refuse();
+    if (
+      (name === "karm-parent" || name === "karm-after") &&
+      !clean.slice(1).every((id) => ID.test(id))
+    )
+      return refuse();
     return name === "karm-media" && clean.length > 1 ? recording(clean) : clean;
   });
 }
@@ -194,11 +205,14 @@ export function describeRequest(
     card,
     columnName,
     personName,
+    titleOf,
     me,
   }: {
     card?: Pick<KanbanCard, "title" | "status" | "assignees">;
     columnName: (id: string) => string;
     personName: (pubkey: string) => string;
+    /** What another card is called, if this app knows it. */
+    titleOf?: (cardId: string) => string | undefined;
     /** Who signs. Anyone else it names is shown. */
     me: string;
   },
@@ -231,6 +245,14 @@ export function describeRequest(
   if (status !== undefined && status !== card?.status) add("Column", columnName(status));
   if (assignees !== undefined && (assignees.length || r.kind !== "create"))
     add("Assigned to", assignees.map(personName).join(", ") || "Nobody");
+  const called = (id: string) => {
+    const known = titleOf?.(id);
+    return known ? `“${known}”` : `A card that isn’t open here (${id})`;
+  };
+  const [kind, parent, after] = PLACE_TAGS.map(tag);
+  if (kind) add("Kind", kind[1] ? "An epic, which holds other cards" : "An ordinary card");
+  if (parent) add("Epic", parent[1] ? called(parent[1]) : "None");
+  if (after) add("Waits for", after.slice(1).map(called).join("\n") || "Nothing");
   const links = extraTags.filter((t) => t[0] === "karm-link");
   const left = links
     .filter((t) => t.length > 1)

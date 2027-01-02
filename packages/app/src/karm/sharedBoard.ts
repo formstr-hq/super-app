@@ -26,9 +26,11 @@ import {
   type CardLink,
   type CardMedia,
   type CardWrites,
+  type PlaceChange,
   type ProjectCard,
 } from "./boards";
 import { columnsOn } from "./columns";
+import { cleanAfter, cleanParent } from "./epics";
 import { peopleOn, teamSdk } from "./sharing";
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -45,6 +47,16 @@ const nameOf = (text: string | undefined) =>
 function claimed(at: string | undefined, seconds: number): string {
   const ms = Date.parse(at ?? "");
   return ms > 0 && ms <= seconds * 1000 ? new Date(ms).toISOString() : isoOf(seconds);
+}
+
+/** Where a card belongs, as tags. A name on its own takes it away. */
+function placeTags({ kind, parent, after }: PlaceChange, made = false): string[][] {
+  const tags = [
+    ...(kind === undefined ? [] : [kind ? ["karm-kind", kind] : ["karm-kind"]]),
+    ...(parent === undefined ? [] : [parent ? ["karm-parent", parent] : ["karm-parent"]]),
+    ...(after === undefined ? [] : [["karm-after", ...cleanAfter(after)]]),
+  ];
+  return made ? tags.filter((t) => t.length > 1) : tags;
 }
 
 export function readCards(
@@ -135,6 +147,9 @@ export function readCards(
         id: c.id,
         title: c.title,
         description: c.description,
+        kind: tagOf(c.rawTags, "karm-kind")?.[1] === "epic" ? "epic" : undefined,
+        parent: cleanParent(tagOf(c.rawTags, "karm-parent")?.[1]),
+        after: cleanAfter(tagOf(c.rawTags, "karm-after")?.slice(1)),
         author,
         column: columns.find((x) => x.id === c.status)?.id ?? "todo",
         assignees: c.assignees.filter((p) => HEX.test(p)),
@@ -238,7 +253,7 @@ export function sharedWrites(
 
   return {
     away: true,
-    async addCard(_, { id, title, description = "", column = "todo" }) {
+    async addCard(_, { id, title, description = "", column = "todo", ...place }) {
       const draft = { title: text(title, "title"), description: text(description, "description") };
       const { board, raw } = await current();
       // Said to have failed, but it got there.
@@ -252,18 +267,19 @@ export function sharedWrites(
         id,
         status: column,
         rank: computeRank(ranks, ranks.length),
-        extraTags: [["karm-created", new Date().toISOString()], signed],
+        extraTags: [["karm-created", new Date().toISOString()], ...placeTags(place, true), signed],
       });
       changed({ card });
     },
     // The empty names say a person wrote it, not an agent.
-    updateCard: async (_, id, { title, description }) =>
+    updateCard: async (_, id, { title, description, ...place }) =>
       change(id, {
         ...(title === undefined ? {} : { title: text(title, "title") }),
         ...(description === undefined ? {} : { description: text(description, "description") }),
         extraTags: [
           ...(title === undefined ? [] : [["karm-title-by", ""]]),
           ...(description === undefined ? [] : [["karm-text-by", ""]]),
+          ...placeTags(place),
         ],
       }),
     async commentOnCard(_, id, said, mentions = []) {

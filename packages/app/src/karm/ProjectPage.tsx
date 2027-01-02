@@ -23,14 +23,16 @@ import {
   CardWritesContext,
   saveColumns,
   useBoard,
+  useBoards,
   useCardActivity,
   type ProjectCard,
 } from "./boards";
 import { useChatStore } from "./chat/chatStore";
 import { ProjectChat } from "./chat/ProjectChat";
-import { ColumnsContext, type Column } from "./columns";
+import { ColumnsContext, readColumns, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { DeleteProject } from "./DeleteProject";
+import { Groups, GroupingContext, type Found, type Grouping, type Place } from "./epics";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
@@ -362,8 +364,61 @@ export function ProjectPage() {
     [id, orgId, coordinate, owner, removed],
   );
   const board = useBoard(id ?? "", own?.move);
-  const bots = useBots(removed ? undefined : orgId);
+  const [looking, setLooking] = useState(false);
+  const look = useCallback(() => setLooking(true), []);
   const onComputer = useContext(CardWritesContext);
+  /** Other boards are only read when something here may be about them. */
+  const across =
+    board.canGroup &&
+    params.get("tab") === "board" &&
+    (looking ||
+      !!params.get("card") ||
+      !!board.cards?.some((c) => c.kind || c.parent || c.after?.length));
+  const others = across ? (projects ?? []).filter((p) => p.id !== id && p.cards) : [];
+  const more = useBoards(others.map((p) => p.id));
+  const places = [
+    ...(id && project ? [{ projectId: id, name: project.name, writes: own ?? onComputer }] : []),
+    ...others.flatMap((p) => {
+      if (!more.boards[p.id]?.grouping || p.shared?.removed) return [];
+      const { org, coordinate } = p.shared ?? {};
+      if (!org) return [{ projectId: p.id, name: p.name, writes: onComputer }];
+      const owner = p.account?.pubkey;
+      if (!coordinate || !owner) return [];
+      // Signed here, like on its own page.
+      const signed = () => ownWrites(p.id, { org, coordinate }, owner);
+      const writes: Place["writes"] = {
+        addCard: (...what) => signed().addCard(...what),
+        updateCard: (...what) => signed().updateCard(...what),
+      };
+      return [{ projectId: p.id, name: p.name, writes }];
+    }),
+  ];
+  const grouping: Grouping = {
+    look,
+    places,
+    groups: new Groups([
+      ...(id && project && board.cards
+        ? [{ projectId: id, name: project.name, cards: board.cards, columns: board.columns }]
+        : []),
+      ...others.flatMap((p) => {
+        const there = more.boards[p.id];
+        return there
+          ? [
+              {
+                projectId: p.id,
+                name: p.name,
+                cards: there.cards,
+                columns: readColumns(there.columns),
+              },
+            ]
+          : [];
+      }),
+    ]),
+    can: board.canGroup,
+    partly: more.loading || more.failed.length > 0,
+    open: (f: Found) => navigate(`/projects/${f.projectId}?tab=board&card=${f.card.id}`),
+  };
+  const bots = useBots(removed ? undefined : orgId);
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
   const accounts = useComputerAccounts();
   const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
@@ -654,7 +709,9 @@ export function ProjectPage() {
   return (
     <ColumnsContext.Provider value={board.columns}>
       <PublishingContext.Provider value={publishing}>
-        <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
+        <GroupingContext.Provider value={grouping}>
+          <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
+        </GroupingContext.Provider>
       </PublishingContext.Provider>
     </ColumnsContext.Provider>
   );

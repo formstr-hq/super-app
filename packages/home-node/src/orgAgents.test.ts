@@ -95,7 +95,7 @@ async function person(name: string) {
       if (!project) return { account: pubkey, deleted: true };
       const board = boardOf(org, project);
       const { cards, comments } = await readBoard(sdk, board);
-      return { account: pubkey, board, cards, comments };
+      return { account: pubkey, grouping: true, board, cards, comments };
     },
     async syncNow() {
       const shared = projects.list().find((p) => p.id === me.id)?.shared;
@@ -449,13 +449,36 @@ describe("moving a project into an organization", () => {
     const o = await empty();
     const { asha } = o;
     local(asha);
-    const plan = asha.boards.add(asha.id, { title: "Plan", column: "todo" });
+    const epic = asha.boards.add(asha.id, { title: "Launch", kind: "epic" });
+    const first = asha.boards.add(asha.id, { title: "First", parent: epic.id });
+    const plan = asha.boards.add(asha.id, {
+      title: "Plan",
+      column: "todo",
+      parent: epic.id,
+      after: [first.id],
+    });
     asha.boards.comment(asha.id, plan.id, "person", "Asha", "By Monday");
     await asha.give("Plan");
     await move(asha, o.ashaOrg, o.coordinate, true);
     await settled(asha);
     const { cards, comments } = await inOrg(o);
-    expect(cards.map((c) => [c.id, c.status])).toEqual([[plan.id, "doing"]]);
+    expect(cards.find((c) => c.id === plan.id)?.status).toBe("doing");
+    // What belongs together still does, there and here.
+    const tags = (id: string) =>
+      cards
+        .find((c) => c.id === id)!
+        .rawTags.filter((t) => /^karm-(kind|parent|after)$/.test(t[0]))
+        .sort();
+    expect([epic, first, plan].map((c) => tags(c.id))).toEqual([
+      [["karm-kind", "epic"]],
+      [["karm-parent", epic.id]],
+      [
+        ["karm-after", first.id],
+        ["karm-parent", epic.id],
+      ],
+    ]);
+    expect(card(asha, "Launch")!.kind).toBe("epic");
+    expect(card(asha, "Plan")).toMatchObject({ parent: epic.id, after: [first.id] });
     expect(comments.map((c) => c.content)).toContain("By Monday");
     expect(card(asha, "Plan")!.sessionId).toBe("s1");
     // Asking twice is fine; into another one isn't.
@@ -501,7 +524,7 @@ describe("moving a project into an organization", () => {
     }
     const id = await both(asha, ben, "Plan");
     ben.boards.comment(ben.id, id, "person", "Ben", "Said by Ben");
-    const byBen = ben.boards.add(ben.id, { title: "Ben's" }).id;
+    const byBen = ben.boards.add(ben.id, { title: "Ben's", after: [id] }).id;
     await until(
       () =>
         card(asha, "Ben's") && card(asha, "Plan")!.comments.some((c) => c.text === "Said by Ben"),
@@ -542,6 +565,7 @@ describe("moving a project into an organization", () => {
     await until(() => card(asha, "Added late"));
     await until(() => card(asha, "Ben's")!.comments.some((c) => c.text === "Said late"));
     expect(card(asha, "Plan")).toBeUndefined();
+    for (const p of [asha, ben]) expect(card(p, "Ben's")!.after).toEqual([id]);
     expect(ben.boards.get(ben.id).cards).toHaveLength(3);
 
     // Cara wasn't invited: still on the old board, as it was, and it still works.
