@@ -381,6 +381,36 @@ project: Overview | Board | Docs; the browser and phone see them through the hom
   themselves is signed in the app, so whatever the computer asks for is an agent's. `_karm/org/sync` is the computer
   asking a connected app to do this now; an organization's card only starts when that works. Admins' apps take out
   computers that were members before. Ordinary shared projects still give each computer a key of its own.
+- **Bots in organizations** (1 Jan 2027, branch `feat/karm-org-bots`). A person can let their computer in as their bot,
+  with a key of its own (`home-node/src/botsHere.ts`), shown as "Abhay's bot · laptop" to members only. It reads and
+  writes cards itself, also with the app closed, and needs no yes per change. No Done, no deleting (the founder may
+  open that up later). The entry above is what happens without a bot.
+  - **Who it listens to** (`home-node/src/botRequests.ts`): only comments that mention it, signed by the writer's own key.
+    Its person's start at once. Anyone else's wait for the person: "Allow once", "Allow for this card" or no
+    (`BotAskPanel.tsx`). Nobody can be trusted for good. Assigning a card to a bot doesn't start it, because anyone's
+    later edit looks the same as the assignment.
+  - Each comment counts once. An edited one asks again, a deleted one is cancelled, unanswered ones end after 7 days,
+    and the person's own ask first when older than a day. If the saved requests can't be read, nothing starts.
+  - Work for somebody else runs without the person's Drive and MCP connections, in a conversation the person's own
+    requests never go on in (`home-node/src/forOthers.ts`; if that can't be read, every earlier conversation counts as one). It may move the card of whoever asked or of the bot's person, nobody else's; a card that's
+    nobody's becomes the asker's. The agent still works for the bot's person: only what they allowed is its task.
+    That the card may be the asker's ends with the work: going on in that conversation later, or after a restart, is the
+    person's own, and then the agent can't move the asker's card.
+  - A project with changes that still wait for the person's yes stays with the app until they're answered, or the bot
+    would send them unasked.
+  - **Adding the computer** (`app/src/karm/AddComputer.tsx`, `letComputerIn`): Organization → People and the
+    organization's projects page have "Add your computer to this organization". It adds the home node in use at
+    that moment (`_karm/share/org-bot`, `_karm/share/org-bot-start`) even before the computer has a project there;
+    its local projects in the organization switch to the bot when no changes wait. Another computer is added by
+    switching to it first.
+  - Cards only. Project chats come after PR #100.
+- **Fewer signer requests** (1 Jan 2027, branch `fix/karm-org-signer-requests`). What the signer decrypted is
+  remembered in memory for as long as that signer is in use (`once` in `app/src/karm/sharing.ts`). Removing somebody
+  from an organization no longer signs their cards and comments again: projects list who was in them and until when
+  (`concord/README.md`). Before that, an admin's app sends copies of what they signed, so saving a card again later
+  doesn't take it off the board; only Karm with those copies built in reads them. What the signer refuses isn't asked
+  again by itself for an hour; after a connection problem it's five minutes. Shared projects outside an organization,
+  and moving one into an organization, still sign other people's work again.
 - **Board tools** (`boardTools.ts`): an MCP server at `/mcp` on the admin port, passed in ACP
   `mcpServers` to conversations about a project. Each conversation has its own token, which opens one
   project's board and nothing else. No deleting, no Done. Permission questions for exactly these
@@ -509,6 +539,11 @@ and without the list of who's on the board every card signed by a computer looks
 - **Who's on a board** (kind 2307) is kept on `relay.formstr.app` and `relay.primal.net`, for new and existing boards:
   both are always read, and a change is saved once one has it. Every read gives each relay what it's missing. The
   other relays get copies too, read only while one of those two doesn't answer.
+- `relay.formstr.app` drops messages when more than about 40 come at once, and only says "rate-limited". The connection
+  stays, what wasn't answered is sent again, and the others are read meanwhile.
+- `relay.formstr.app` and `relay.nostr.net` give kind 1059 only to its author, signed in (NIP-42). Chats sign in with
+  their own keys (`signInAs`). Once signed in, others' events are left out without a word, so those aren't asked for.
+  Members can't sign in for an organization's own details: those only come from `relay.primal.net`.
 - `relay.formstr.app` refuses anything signed over an hour ago, so it can't be given older changes it missed. The other
   relays take them.
 - The board itself names one relay (the SDK has room for one). Only that one can say there's nobody on the board.
@@ -521,6 +556,48 @@ and without the list of who's on the board every card signed by a computer looks
   relay.damus.io and nos.lol. The home node gives relays that are new to a board what was on it, once (`fill`).
 - **Progress**: while a computer sends five changes or more, `shared.progress` counts them, at most once a second. Cards
   go before comments.
+
+### Chat and Meet (branch `feat/karm-meet-chat`, 31 Dec)
+
+- **Chat** (`karm/chat/`): every shared project has a group chat, on its Chat tab, and every organization has one for
+  everyone in it. Nobody makes groups. New messages show in Overview, the project list and a toast.
+  - **Whoever has the project's keys has its chat** (`rooms.ts`): nobody is added or invited to it. Computers aren't in it.
+  - Messages are Concord's (`messages.ts`), with `packages/concord` for the format and the keys. In an **organization** a
+    project is a Concord channel already, so its chat is that channel's messages, and other Concord apps can read them. The
+    chat for everyone is its "general" channel.
+  - A project shared **without an organization** has no Concord community. Its messages have the same format, under keys
+    made from the board's own ("karm/chat"), so only Karm finds them.
+  - **Someone taken off** can't read what's written after the keys were renewed. What they wrote before stays. Someone who
+    joins an organization after that doesn't see it, as their app can't tell when it was written.
+  - Whoever renews a shared board's keys here says so at an address made from the old one (`sayRenewed`), so the others look
+    at once. If a computer does it, they notice within 5 minutes.
+  - A project that **moved** into an organization starts a new chat. Whoever was on it before also sees the old messages
+    there, as long as the old board exists.
+  - 30 messages of each chat are read at the start, more when it's opened. They're only kept in memory. What you've read is
+    kept per device.
+  - No files yet, and editing in other apps isn't shown.
+- **News from chats** (`chat/ChatNews.tsx`): through the same system notifications as the agent's `notify_user` tool
+  (`karm/notifications.ts`), not through that tool: it's for agents, and needs a paired computer that is on.
+  - A call rings in Karm for 30 seconds, with Join and Decline (`Ringing.tsx`), and as a notification when nobody is looking.
+  - Settings turn off messages and calls separately; the bell in a chat mutes it. Kept per device (`alerts.ts`).
+  - **Android while Karm is closed**: `KarmChatWorker` asks the relays about every 15 minutes, Android's minimum, as Formstr's
+    mail, polls and calendar do. It has the chats' addresses, not their keys, so it says how many messages, not what they say.
+    After someone is taken off the addresses change, and it says to open Karm.
+  - "Stay connected in the background" is the existing foreground service: messages at once, and calls ring. On by itself only
+    with a paired computer. Ringing a phone without it would need a push server.
+  - Android's web view **freezes a page a minute after it's out of sight**, so that service alone wasn't enough, for agents'
+    updates either. While it runs, the plugin tells the web view it's still showing (`handleOnStop`), and `realVisibility.ts`
+    gives the page the truth.
+  - Android tucks a call's banner away after about 5 seconds. It goes on ringing, with Join and Decline in the shade.
+- **Meet** (`karm/meet/`): Formstr Meet's own protocol, so a Karm call and nostr-meet.vercel.app are the same room. The link
+  shared is the standalone app's, which works without Karm. The call lives in `meetStore`, not the page, so it goes on
+  while you use the rest of Karm (`CallBar`).
+  - Signalling goes over relays; sound and picture directly between people. There's no TURN server, so some strict
+    networks can't connect. Not taken over from the standalone app: captions, recording and reactions.
+  - **Android 17** keeps an app from everyone on the same Wi-Fi until it's allowed (`ACCESS_LOCAL_NETWORK`), so joining asks.
+  - Where the web view can't make calls (usually Linux's), the page offers the same meeting in a browser.
+- **`keepListening`** instead of the pool's `enableReconnect`, which after a drop asks only for events dated after the last
+  one, and so misses some.
 
 ## 4. Plan
 

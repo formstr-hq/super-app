@@ -24,6 +24,8 @@ interface BoardViewProps {
   onMoveCard: (cardId: string, targetStatus: string, targetIndex: number) => void;
   onAddCard: (column: Column) => void;
   onOpenCard: (card: KanbanCard) => void;
+  /** Ask to delete this card; not offered when absent. */
+  onDeleteCard?: (card: KanbanCard) => void;
   /** Replaces the line under each card (id, labels, people). */
   renderFooter?: (card: KanbanCard) => ReactNode;
 }
@@ -35,6 +37,7 @@ export function BoardView({
   onMoveCard,
   onAddCard,
   onOpenCard,
+  onDeleteCard,
   renderFooter,
 }: BoardViewProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -104,6 +107,7 @@ export function BoardView({
             readOnly={readOnly}
             onAddCard={() => onAddCard(column)}
             onOpenCard={onOpenCard}
+            onDeleteCard={onDeleteCard}
             renderFooter={renderFooter}
           />
         ))}

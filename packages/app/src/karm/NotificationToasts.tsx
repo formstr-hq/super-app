@@ -9,6 +9,7 @@ import { useOrgAsks } from "./askStore";
 import {
   subscribeNotificationToasts,
   subscribeOpenNotification,
+  subscribeOpenPage,
   watchNotificationTaps,
   type KarmNotification,
 } from "./notifications";
@@ -47,13 +48,27 @@ function NotificationListener() {
       }
     };
 
+    /** Toasts about a question, which goes away once the question itself is shown. */
+    const questions = new Set<string>();
+    const stopAsks = useOrgAsks.subscribe(({ asks, botAsks }) => {
+      if (!asks.length && !botAsks.length) return;
+      for (const key of questions) {
+        clearTimeout(pendingTimers.get(key));
+        pendingTimers.delete(key);
+        closeSnackbar(key);
+      }
+      questions.clear();
+    });
     const stopToasts = subscribeNotificationToasts((n) => {
-      if (n.kind === "organization" && useOrgAsks.getState().asks.length) return;
+      const { asks, botAsks } = useOrgAsks.getState();
+      if (n.kind === "organization" && (asks.length || botAsks.length)) return;
       const key = `karm-${n.id}-${Date.now()}`;
+      if (n.kind === "organization") questions.add(key);
       const close = () => {
         const timer = pendingTimers.get(key);
         if (timer) clearTimeout(timer);
         pendingTimers.delete(key);
+        questions.delete(key);
         closeSnackbar(key);
       };
       pendingTimers.set(key, setTimeout(close, TOAST_MS));
@@ -97,6 +112,7 @@ function NotificationListener() {
       );
     });
     const stopOpen = subscribeOpenNotification(open);
+    const stopPages = subscribeOpenPage((path) => navigate(path));
     let stopTaps = () => {};
     let active = true;
     void watchNotificationTaps(open).then((stop) => {
@@ -106,7 +122,9 @@ function NotificationListener() {
     return () => {
       active = false;
       stopToasts();
+      stopAsks();
       stopOpen();
+      stopPages();
       stopTaps();
       for (const timer of pendingTimers.values()) clearTimeout(timer);
       pendingTimers.clear();

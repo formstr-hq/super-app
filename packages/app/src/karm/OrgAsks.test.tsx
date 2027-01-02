@@ -5,12 +5,16 @@ const answerAsk = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("./orgSync", () => ({ answerAsk, syncOrgProject: vi.fn() }));
 vi.mock("./orgs", () => ({ orgBoards: vi.fn(), useOrgs: vi.fn() }));
 vi.mock("./agentStore", () => ({
-  useAgentStore: (pick: (s: object) => unknown) => pick({ status: "off", projects: [] }),
+  useAgentStore: (pick: (s: object) => unknown) =>
+    pick({
+      status: "off",
+      projects: [{ id: "p1", shared: { org: "o", coordinate: "32301:owner:board1" } }],
+    }),
 }));
-vi.mock("../stores", () => ({ useAuthStore: () => null }));
+vi.mock("../stores", () => ({ useAuthStore: () => "me" }));
 
 import { AskPanel, CardAsks } from "./AskPanel";
-import { useOrgAsks, type Ask } from "./askStore";
+import { useOrgAsks, type Ask, type BotAsk } from "./askStore";
 import { OrgAsks } from "./OrgAsks";
 
 const ask = (kind: string): Ask => ({
@@ -82,5 +86,19 @@ describe("asking about what an agent wants to send", () => {
     expect(screen.getByTestId("card").contains(only())).toBe(true);
     rerender(page(false));
     expect(screen.getByTestId("card").contains(only())).toBe(false);
+  });
+  it("shows a request to the bot on its own project's card, whichever page that's on", () => {
+    const bot = { id: "b", projectId: "p1", cardId: "c", account: "me", from: { pubkey: "a" } };
+    useOrgAsks.setState({ asks: [], botAsks: [{ ...bot, text: "Go", at: 1 } as BotAsk] });
+    for (const [project, shown] of [
+      ["p1", true],
+      ["board1", true],
+      ["p2", false],
+    ] as const) {
+      render(<CardAsks projectId={project} cardId="c" />);
+      expect(!!screen.queryByRole("region", { name: "Your bot got a request" })).toBe(shown);
+      cleanup();
+    }
+    useOrgAsks.setState({ botAsks: [] });
   });
 });

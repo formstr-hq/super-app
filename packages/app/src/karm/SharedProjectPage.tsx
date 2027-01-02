@@ -1,4 +1,4 @@
-import { Box, Button, CircularProgress, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, Tab, Tabs, Typography } from "@mui/material";
 import { ArrowLeft, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -6,12 +6,21 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { karmRequest, useAgentStore } from "./agentStore";
 import { AssignedToYou } from "./assignees";
 import { CardWritesContext, giveCard, requestReview } from "./boards";
+import { useChatStore } from "./chat/chatStore";
+import { ProjectChat } from "./chat/ProjectChat";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { DeleteProject, useWaysToDelete } from "./DeleteProject";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote } from "./MoveProject";
-import { attachOrgProject, orgBoards, useOrgs, useOrgsStore } from "./orgs";
+import {
+  attachOrgProject,
+  orgBoards,
+  useBots,
+  useComputerInOrg,
+  useOrgs,
+  useOrgsStore,
+} from "./orgs";
 import { ProjectBoard } from "./ProjectBoard";
 import { ProjectCardDialog } from "./ProjectCardDialog";
 import { message, Problem } from "./projectParts";
@@ -50,6 +59,8 @@ function BoardPage({
   from?: string;
 }) {
   const navigate = useNavigate();
+  const bots = useBots(org);
+  const computerInOrg = useComputerInOrg(org);
   const [params, setParams] = useSearchParams();
   const shared = useSharedProject(id, boards);
   const {
@@ -75,8 +86,10 @@ function BoardPage({
     void connect();
   }, [connect]);
   const onComputer = connected && hasAgents;
+  const chatting = params.get("tab") === "chat";
   const [savedFolder, setSavedFolder] = useState<string | undefined>();
   const coordinate = opened?.board ? `32301:${opened.board.pubkey}:${opened.board.id}` : undefined;
+  const unread = useChatStore((s) => s.chats.find((c) => c.key === coordinate)?.unread ?? 0);
   useEffect(() => {
     setSavedFolder(undefined);
     if (!connected || !coordinate || !pubkey || locked) return;
@@ -192,51 +205,70 @@ function BoardPage({
               {opened.board.description}
             </Typography>
           )}
-          <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
-            {org
-              ? `Everyone in the organization sees this board. ${
-                  onComputer
-                    ? "Give your agent a card nobody has, and it’s assigned to you."
-                    : "Connect to your computer to have your agents work on your cards."
-                }`
-              : "Agents, docs and conversations are on your computer. Connect to it to use them."}
-          </Typography>
-          {onComputer && (
-            <Button
-              variant="contained"
-              disabled={settingUp || !current}
-              onClick={() => void setUp()}
-              sx={{ mb: 1 }}
-            >
-              {settingUp ? "Setting it up on your computer…" : "Work on this with an agent"}
-            </Button>
-          )}
-          <Problem text={setUpProblem} />
-          {!org && opened.board.team && (
-            <MovedNote coordinate={coordinate!} firstKey={opened.board.team.firstKey} />
-          )}
-          <SyncLine
-            current={current}
-            saving={saving}
-            problem={problem}
-            board={opened.board}
-            onCheck={() => void shared.check()}
-            checking={shared.checking}
-            checkedAt={shared.checkedAt}
-          />
-          <Problem text={failedMove} />
-          <AssignedToYou
-            cards={opened.cards}
-            me={pubkey ?? undefined}
-            onOpen={(cardId) => setParams({ card: cardId })}
-          />
-          <ProjectBoard
-            projectId={id}
-            cards={opened.cards}
-            onMove={(cardId, column, index) => void move(cardId, column, index).catch(() => {})}
-            onOpen={(cardId) => setParams({ card: cardId })}
-            onColumns={mayChangeColumns(opened.board, pubkey) ? writes.setColumns : undefined}
-          />
+          <Tabs
+            value={chatting ? "chat" : "board"}
+            onChange={(_, tab: string) => setParams(tab === "chat" ? { tab } : {})}
+            aria-label="Project"
+            sx={{ mt: 1, mb: 1, borderBottom: 1, borderColor: "divider" }}
+          >
+            <Tab value="board" label="Board" />
+            <Tab value="chat" label={unread ? `Chat · ${unread} new` : "Chat"} />
+          </Tabs>
+          {chatting && <ProjectChat room={coordinate!} />}
+          <Box hidden={chatting}>
+            <Typography role="note" sx={{ my: 1, fontSize: 14, color: "text.secondary" }}>
+              {org
+                ? `Everyone in the organization sees this board. ${
+                    onComputer
+                      ? "Give your agent a card nobody has, and it’s assigned to you."
+                      : "Connect to your computer to have your agents work on your cards."
+                  }`
+                : "Agents, docs and conversations are on your computer. Connect to it to use them."}
+            </Typography>
+            {onComputer && (
+              <Button
+                variant="contained"
+                disabled={settingUp || !current}
+                onClick={() => void setUp()}
+                sx={{ mb: 1 }}
+              >
+                {settingUp ? "Setting it up on your computer…" : "Work on this with an agent"}
+              </Button>
+            )}
+            {onComputer && org && computerInOrg === false && (
+              <Typography sx={{ mb: 1, fontSize: 13, color: "text.secondary" }}>
+                This adds your computer to the organization as your bot. Everyone in it sees that
+                it’s yours; nobody else can. Only you can have it do things, unless you allow a
+                request.
+              </Typography>
+            )}
+            <Problem text={setUpProblem} />
+            {!org && opened.board.team && (
+              <MovedNote coordinate={coordinate!} firstKey={opened.board.team.firstKey} />
+            )}
+            <SyncLine
+              current={current}
+              saving={saving}
+              problem={problem}
+              board={opened.board}
+              onCheck={() => void shared.check()}
+              checking={shared.checking}
+              checkedAt={shared.checkedAt}
+            />
+            <Problem text={failedMove} />
+            <AssignedToYou
+              cards={opened.cards}
+              me={pubkey ?? undefined}
+              onOpen={(cardId) => setParams({ card: cardId })}
+            />
+            <ProjectBoard
+              projectId={id}
+              cards={opened.cards}
+              onMove={(cardId, column, index) => void move(cardId, column, index).catch(() => {})}
+              onOpen={(cardId) => setParams({ card: cardId })}
+              onColumns={mayChangeColumns(opened.board, pubkey) ? writes.setColumns : undefined}
+            />
+          </Box>
           {card && (
             <ProjectCardDialog
               key={card.id}
@@ -248,6 +280,7 @@ function BoardPage({
               // In an organization everyone's agents work only for them.
               board={org ? undefined : () => Promise.resolve(opened.board)}
               projectFolder={savedFolder}
+              bots={bots}
               me={pubkey ?? undefined}
               loadPeople={() =>
                 Promise.resolve(

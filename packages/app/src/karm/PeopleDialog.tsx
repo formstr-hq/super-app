@@ -96,8 +96,8 @@ export function PeopleDialog({ project, onClose }: { project: Project; onClose: 
         <DialogContent>
           <Typography>
             {leaving
-              ? "You stop getting changes, and need a new invitation to come back. The cards stay on this computer as they are now, and your cards and comments stay there for the others."
-              : "They can’t change anything or read new cards from now on. They can still read what was on the board until now, and keep what they’ve copied. Their cards and comments stay."}
+              ? "You stop getting changes, and need a new invitation to come back. The cards stay on this computer as they are now, and your cards, comments and messages stay there for the others."
+              : "They can’t change anything or read new cards and chat messages from now on. They can still read what was on the board until now, and keep what they’ve copied. Their cards, comments and messages stay."}
           </Typography>
           <Problem text={problem} />
         </DialogContent>
@@ -265,8 +265,8 @@ export function PeopleDialog({ project, onClose }: { project: Project; onClose: 
         )}
         {manages && (
           <Typography sx={{ mt: 1.5, fontSize: 13, color: "text.secondary" }}>
-            Everyone sees all cards and can change them. Admins can also invite people, and remove
-            anyone but the owner.
+            Everyone sees all cards and can change them, and is in the project’s chat. Admins can
+            also invite people, and remove anyone but the owner.
           </Typography>
         )}
         <Problem text={problem} />

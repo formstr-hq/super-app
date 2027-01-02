@@ -120,6 +120,8 @@ export class ConnectionStore {
     this.write({ ...this.saved, without: [...this.saved.without, sessionId] });
   }
 
+  withheld = (): readonly string[] => this.saved.without;
+
   /** `_karm/connections/*`, from a device. */
   async request(method: string, params: Params): Promise<{ connections: ShownConnection[] }> {
     switch (method) {

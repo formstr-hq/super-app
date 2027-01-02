@@ -13,11 +13,14 @@ import { connectToOwnNode } from "./karm/desktopNode";
 import { savedHomeNode } from "./karm/homeNodeLink";
 import { resyncAccount, startHomeNodeSync } from "./karm/homeNodeSync";
 import { isDesktopApp } from "./karm/platform";
+import { tellRealVisibility } from "./karm/realVisibility";
 import { startUpdates } from "./karm/updates";
 import { router } from "./router";
 import { useAuthStore, useSettingsStore } from "./stores";
 import { getTheme } from "./theme";
 
+// Before anything asks whether Karm is on the screen.
+tellRealVisibility();
 useAuthStore.getState().init();
 
 // In the desktop app, connect to the home node bundled with it.

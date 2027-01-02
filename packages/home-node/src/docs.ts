@@ -80,6 +80,8 @@ export function listDocs(folder: string): DocInfo[] {
         const path = join(dir, e.name);
         // Symbolic links are neither: they could lead out of the folder.
         if (e.isDirectory()) {
+          // Chat attachments live in .karm/attachments and aren't docs.
+          if (e.name === "attachments" && dir === join(root, PRIVATE)) continue;
           if (!SKIP.has(e.name)) next.push(path);
         } else if (e.isFile() && isMarkdown(e.name) && docs.length < MAX_DOCS) {
           try {
@@ -126,18 +128,32 @@ function inRepository(folder: string): boolean {
 }
 
 /**
+ * Make sure the project's `.karm` folder exists, and in a git repository hide
+ * it from git. Both working docs and chat attachments live in there.
+ */
+export function ensureKarmDir(folder: string): string {
+  const dir = join(folder, PRIVATE);
+  mkdirSync(dir, { recursive: true });
+  // Following a link here could write outside the folder.
+  if (lstatSync(dir).isSymbolicLink()) throw new Error(`${PRIVATE} can't be a link.`);
+  if (inRepository(folder)) {
+    const ignore = join(dir, ".gitignore");
+    if (!existsSync(ignore))
+      writeFileSync(
+        ignore,
+        "# Karm's working docs and chat attachments: not committed. Move one out to commit it.\n*\n",
+      );
+  }
+  return dir;
+}
+
+/**
  * Where new docs go, relative to the folder: "" for its top, or `.karm` in a
  * repository, made (and hidden from git) if needed.
  */
 export function newDocsFolder(folder: string): string {
   if (!inRepository(folder)) return "";
-  const dir = join(folder, PRIVATE);
-  mkdirSync(dir, { recursive: true });
-  // Following a link here could write outside the folder.
-  if (lstatSync(dir).isSymbolicLink()) throw new Error(`${PRIVATE} can't be a link.`);
-  const ignore = join(dir, ".gitignore");
-  if (!existsSync(ignore))
-    writeFileSync(ignore, "# Karm's working docs: not committed. Move one out to commit it.\n*\n");
+  ensureKarmDir(folder);
   return PRIVATE;
 }
 

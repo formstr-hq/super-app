@@ -33,6 +33,8 @@ export interface Project {
     coordinate: string;
     /** The organization it's in, if it's in one. */
     org?: string;
+    /** This account's bot on the computer is in there. Without it, the app asks about each change. */
+    bot?: boolean;
     waiting: boolean;
     /** While a lot is being sent. */
     progress?: { done: number; total: number };

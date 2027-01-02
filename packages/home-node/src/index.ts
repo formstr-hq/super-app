@@ -20,6 +20,7 @@ import { loadConfig, rememberAgentDefault, type ResolvedConfig } from "./config.
 import { checkConnection, runConnection } from "./connectionPipe.js";
 import { CONNECTION_COMMAND, ConnectionStore, surroundings } from "./connections.js";
 import { FormstrDrive } from "./driveFiles.js";
+import { ForOthers } from "./forOthers.js";
 import { agentDefaultEnv, CODEX_COMMAND, extendPath, outdatedAgents } from "./harnesses.js";
 import { HomeFiles } from "./homeFiles.js";
 import { AgentHub, type AgentSpec } from "./hub.js";
@@ -83,6 +84,7 @@ process.on("unhandledRejection", guard("unhandled rejection"));
 const PRIVATE_FILES = [
   "agent-key.json",
   "connections.json",
+  "for-others.json",
   "run-access.json",
   "file-copies.json",
   "projects.json",
@@ -209,12 +211,18 @@ function main(): void {
   } catch (e) {
     console.error(`connections.json can't be read: ${(e as Error).message}`);
   }
+  const forOthers = new ForOthers(
+    join(dirname(cfg.path), "for-others.json"),
+    connections?.withheld(),
+    (line) => console.error(line),
+  );
   const adminHost = resolveAdminHosts(cfg.admin.host).hosts[0];
   const boards = new BoardStore(join(dirname(cfg.path), "boards"));
   const hub = new AgentHub({
     projects,
     boards,
     scheduledFile: join(dirname(cfg.path), "scheduled.json"),
+    botRequestsFile: join(dirname(cfg.path), "bot-requests.json"),
     ...(projects && {
       team: (
         changed: (projectId: string) => void,
@@ -232,6 +240,7 @@ function main(): void {
     }),
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     connections,
+    forOthers,
     drive: new FormstrDrive(),
     files,
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),

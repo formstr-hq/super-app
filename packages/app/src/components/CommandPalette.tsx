@@ -108,6 +108,13 @@ export function CommandPalette({
       action: () => run(() => navigate("/projects")),
     },
     {
+      id: "nav-meet",
+      group: "Navigate",
+      label: "Meet",
+      icon: Sparkles,
+      action: () => run(() => navigate("/meet")),
+    },
+    {
       id: "nav-scheduled",
       group: "Navigate",
       label: "Scheduled",

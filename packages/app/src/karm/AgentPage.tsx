@@ -16,8 +16,10 @@ import {
   Check,
   ChevronRight,
   Clock,
+  File,
   MessagesSquare,
   MonitorSmartphone,
+  Paperclip,
   SquarePen,
   Square,
   Terminal,
@@ -27,12 +29,18 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import type { FormAnswer, FormField } from "../ai/acp/acpClient";
+import type { ChatAttachment, FormAnswer, FormField } from "../ai/acp/acpClient";
 import { isSendKey, SEND_HINT } from "../lib/sendKey";
 
 import { AddToProject, projectNames } from "./AddToProject";
 import { useAgentPlace, useNewConversation } from "./AgentMenu";
 import { useAgentStore, type AgentItem } from "./agentStore";
+import {
+  attachmentFromFile,
+  attachmentSize,
+  MAX_CHAT_ATTACHMENTS,
+  MAX_CHAT_ATTACHMENT_TOTAL,
+} from "./chatAttachments";
 import { ConnectionDetails } from "./ConnectionDetails";
 import { ROUTE_LABEL, useConnectionStats } from "./connectionStats";
 import { ConversationList, folderName } from "./ConversationList";
@@ -49,6 +57,9 @@ import { onStandby, useVoiceStore } from "./voice/voiceStore";
 
 /** When the context is this full, suggest a new conversation. */
 const FULL_AT = 0.6;
+
+/** Files picked for each tab, kept while moving around Karm (not across reloads). */
+const pickedFiles = new Map<string, ChatAttachment[]>();
 
 /** Is the conversation on screen busy, here or on another device? */
 function useBusy(): boolean {
@@ -527,7 +538,7 @@ function Unsent({ id, state }: { id: string; state: "sending" | "waiting" | "ask
   );
 }
 
-function SendAgain({ text }: { text: string }) {
+function SendAgain({ text, attachments }: { text: string; attachments?: ChatAttachment[] }) {
   const send = useAgentStore((s) => s.send);
   const status = useAgentStore((s) => s.status);
   const [sent, setSent] = useState(false);
@@ -539,7 +550,7 @@ function SendAgain({ text }: { text: string }) {
       disabled={status !== "ready"}
       onClick={() => {
         setSent(true);
-        send(text);
+        send(text, attachments?.length ? { attachments } : undefined);
       }}
       sx={{ display: "block", mx: "auto" }}
     >
@@ -628,6 +639,60 @@ function Spoken({ text }: { text: string }) {
   );
 }
 
+function AttachmentChip({ attachment }: { attachment: ChatAttachment }) {
+  const preview =
+    attachment.kind === "image" && attachment.data
+      ? `data:${attachment.mime || "image/png"};base64,${attachment.data}`
+      : null;
+  if (preview)
+    return (
+      <Box
+        component="img"
+        src={preview}
+        alt={attachment.name}
+        title={attachment.name}
+        sx={{
+          display: "block",
+          maxWidth: 220,
+          maxHeight: 180,
+          borderRadius: 2,
+          border: 1,
+          borderColor: "divider",
+          objectFit: "contain",
+          bgcolor: "action.hover",
+        }}
+      />
+    );
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 0.75,
+        maxWidth: 220,
+        px: 1.125,
+        py: 0.75,
+        border: 1,
+        borderColor: "divider",
+        borderRadius: 2,
+        bgcolor: "background.paper",
+      }}
+    >
+      <File size={16} />
+      <Box sx={{ minWidth: 0 }}>
+        <Typography noWrap sx={{ fontSize: 12.5 }}>
+          {attachment.name}
+        </Typography>
+        {attachment.size > 0 && (
+          <Typography sx={{ fontSize: 11, color: "text.secondary" }}>
+            {attachmentSize(attachment.size)}
+          </Typography>
+        )}
+      </Box>
+    </Box>
+  );
+}
+
 function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: boolean }) {
   const queued = useAgentStore((s) => {
     if (item.kind !== "user") return false;
@@ -647,21 +712,40 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
             py: 0.5,
           }}
         >
-          <Box
-            sx={{
-              maxWidth: "85%",
-              bgcolor: "text.primary",
-              color: "background.paper",
-              px: 1.5,
-              py: 1,
-              borderRadius: "14px 4px 14px 14px",
-              whiteSpace: "pre-wrap",
-              fontSize: 14.5,
-              overflowWrap: "anywhere",
-            }}
-          >
-            {item.text}
-          </Box>
+          {!!item.attachments?.length && (
+            <Box
+              aria-label="Attachments"
+              sx={{
+                display: "flex",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                gap: 0.75,
+                maxWidth: "85%",
+                mb: item.text ? 0.75 : 0,
+              }}
+            >
+              {item.attachments.map((a) => (
+                <AttachmentChip key={a.id} attachment={a} />
+              ))}
+            </Box>
+          )}
+          {item.text && (
+            <Box
+              sx={{
+                maxWidth: "85%",
+                bgcolor: "text.primary",
+                color: "background.paper",
+                px: 1.5,
+                py: 1,
+                borderRadius: "14px 4px 14px 14px",
+                whiteSpace: "pre-wrap",
+                fontSize: 14.5,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {item.text}
+            </Box>
+          )}
           {item.from && (
             <Typography sx={{ fontSize: 11, color: "text.secondary", mt: 0.25 }}>
               from {item.from}
@@ -768,7 +852,9 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
           <Typography variant="caption" color="text.secondary">
             {item.text}
           </Typography>
-          {item.retry && <SendAgain text={item.retry} />}
+          {item.retry !== undefined && (
+            <SendAgain text={item.retry} attachments={item.retryAttachments} />
+          )}
         </Box>
       );
   }
@@ -876,9 +962,15 @@ export function AgentPage() {
   const busy = useBusy();
   const talking = useVoiceStore((s) => s.phase !== "off" && !onStandby(s));
   const [text, setText] = useState(activeTab?.draft ?? "");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>(() =>
+    activeTabKey ? (pickedFiles.get(activeTabKey) ?? []) : [],
+  );
+  const [attachProblem, setAttachProblem] = useState<string | null>(null);
+  const [attaching, setAttaching] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const node = savedHomeNode();
 
@@ -898,11 +990,26 @@ export function AgentPage() {
     if (unseen) useAgentStore.getState().markRead([unseen]);
   }, [unseen]);
 
-  // Each tab keeps its own unsent text.
+  // Each tab keeps its own unsent text. Picked files belong to the tab they were picked in.
   useEffect(() => {
     const state = useAgentStore.getState();
     setText(state.tabs.find((t) => t.key === state.activeTabKey)?.draft ?? "");
+    setAttachments(activeTabKey ? (pickedFiles.get(activeTabKey) ?? []) : []);
+    setAttachProblem(null);
   }, [activeTabKey]);
+
+  const updateAttachments = (
+    update: ChatAttachment[] | ((shown: ChatAttachment[]) => ChatAttachment[]),
+  ) => {
+    setAttachments((shown) => {
+      const next = typeof update === "function" ? update(shown) : update;
+      if (activeTabKey) {
+        if (next.length) pickedFiles.set(activeTabKey, next);
+        else pickedFiles.delete(activeTabKey);
+      }
+      return next;
+    });
+  };
 
   // Open at the latest message and follow new ones, unless you've scrolled up to read.
   const pinned = useRef(true);
@@ -936,7 +1043,8 @@ export function AgentPage() {
     const first = items.find((it) => it.kind === "user");
     if (listed) return listed;
     if (fromTab) return fromTab;
-    return first && "text" in first ? first.text.slice(0, 80) : "New conversation";
+    if (!first) return "New conversation";
+    return first.text.trim().slice(0, 80) || first.attachments?.[0]?.name || "New conversation";
   }, [sessions, sessionId, items, activeTab]);
   const folder =
     cwd ??
@@ -944,13 +1052,51 @@ export function AgentPage() {
     (node?.cwd && node.cwd !== "." ? node.cwd : null);
 
   const submit = () => {
-    const t = text;
-    if (!t.trim()) return;
+    const spoken = text;
+    const t = text.trim();
+    if (!t && !attachments.length) return;
+    const files = attachments;
     setText("");
     setDraft("");
+    updateAttachments([]);
+    setAttachProblem(null);
     pinned.current = true;
-    if (talking) useVoiceStore.getState().type(t);
-    else send(t);
+    if (talking && !files.length) useVoiceStore.getState().type(spoken);
+    else send(t, files.length ? { attachments: files } : undefined);
+  };
+
+  const pickFiles = async (picked: File[]) => {
+    setAttachProblem(null);
+    if (!picked.length) return;
+    setAttaching(true);
+    try {
+      const next: ChatAttachment[] = [];
+      const problems: string[] = [];
+      let total = attachments.reduce((sum, a) => sum + a.size, 0);
+      let count = attachments.length;
+      for (const file of picked) {
+        if (count >= MAX_CHAT_ATTACHMENTS) {
+          problems.push(`Attach at most ${MAX_CHAT_ATTACHMENTS} files in one message.`);
+          break;
+        }
+        try {
+          const attachment = await attachmentFromFile(file);
+          if (total + attachment.size > MAX_CHAT_ATTACHMENT_TOTAL) {
+            problems.push("Those files are too large together. Attach up to 20 MB at once.");
+            continue;
+          }
+          total += attachment.size;
+          count++;
+          next.push(attachment);
+        } catch (e) {
+          problems.push((e as Error)?.message ?? "That file couldn't be attached.");
+        }
+      }
+      if (next.length) updateAttachments((shown) => [...shown, ...next]);
+      if (problems.length) setAttachProblem([...new Set(problems)].join(" "));
+    } finally {
+      setAttaching(false);
+    }
   };
 
   if (status === "unpaired") return <ConnectPrompt />;
@@ -1171,7 +1317,91 @@ export function AgentPage() {
             </Box>
           )}
           <VoiceBar />
-          <Box sx={{ px: 1.5, display: "flex", gap: 1, alignItems: "flex-end" }}>
+          {attachments.length > 0 && (
+            <Box
+              aria-label="Attached files"
+              sx={{ px: 1.5, pb: 1, display: "flex", flexWrap: "wrap", gap: 1 }}
+            >
+              {attachments.map((a) => (
+                <Box
+                  key={a.id}
+                  sx={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 0.75,
+                    maxWidth: 240,
+                    p: 0.75,
+                    pr: 0.25,
+                    border: 1,
+                    borderColor: "divider",
+                    borderRadius: 2,
+                  }}
+                >
+                  {a.kind === "image" && a.data ? (
+                    <Box
+                      component="img"
+                      src={`data:${a.mime || "image/png"};base64,${a.data}`}
+                      alt={a.name}
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        objectFit: "cover",
+                        borderRadius: 1,
+                        flexShrink: 0,
+                      }}
+                    />
+                  ) : (
+                    <File size={18} style={{ flexShrink: 0 }} />
+                  )}
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontSize: 12.5 }}>
+                      {a.name}
+                    </Typography>
+                    <Typography sx={{ fontSize: 11, color: "text.secondary" }}>
+                      {attachmentSize(a.size)}
+                    </Typography>
+                  </Box>
+                  <IconButton
+                    size="small"
+                    aria-label={`Remove ${a.name}`}
+                    title="Remove"
+                    onClick={() => updateAttachments((shown) => shown.filter((x) => x.id !== a.id))}
+                  >
+                    <X size={14} />
+                  </IconButton>
+                </Box>
+              ))}
+            </Box>
+          )}
+          {attachProblem && (
+            <Typography role="alert" sx={{ px: 2, pb: 1, fontSize: 12.5, color: "error.main" }}>
+              {attachProblem}
+            </Typography>
+          )}
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = "";
+              void pickFiles(files);
+            }}
+          />
+          <Box sx={{ px: 1.5, display: "flex", gap: 0.5, alignItems: "flex-end" }}>
+            <Tooltip title="Attach images or files">
+              <span>
+                <IconButton
+                  onClick={() => fileInput.current?.click()}
+                  disabled={attaching}
+                  aria-label="Attach images or files"
+                  sx={{ mb: 0.25 }}
+                >
+                  <Paperclip size={18} />
+                </IconButton>
+              </span>
+            </Tooltip>
             <TextField
               fullWidth
               multiline
@@ -1191,15 +1421,15 @@ export function AgentPage() {
               }}
               sx={{ "& .MuiOutlinedInput-root": { borderRadius: 5 } }}
             />
-            {!text.trim() && !talking && <TalkButton disabled={!ready} />}
-            {busy && !text.trim() ? (
+            {!text.trim() && !attachments.length && !talking && <TalkButton disabled={!ready} />}
+            {busy && !text.trim() && !attachments.length ? (
               <IconButton onClick={stop} sx={{ bgcolor: "action.selected" }} aria-label="Stop">
                 <Square size={16} />
               </IconButton>
             ) : (
               <IconButton
                 onClick={submit}
-                disabled={!text.trim()}
+                disabled={(!text.trim() && !attachments.length) || attaching}
                 sx={{
                   bgcolor: "text.primary",
                   color: "background.paper",

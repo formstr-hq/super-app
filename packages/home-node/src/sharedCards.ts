@@ -8,6 +8,7 @@
  * Nothing a teammate sends is trusted to be well formed, or to say who wrote
  * it: accounts come from the signature, never from the text.
  */
+import { botsOn } from "@formstr/concord/board";
 import {
   personOf,
   type KanbanBoard,
@@ -276,6 +277,7 @@ export function readRemote(
   for (const c of comments)
     if (!c.rotated) nameIt(c.pubkey, c.rawTags.find((t) => t[0] === "karm-by")?.[3]);
 
+  const bots = new Set(botsOn(board).map((b) => b.pubkey));
   const account = (pubkey: string): Account => {
     const person = personOf(board, pubkey);
     const name = names.get(person);
@@ -293,7 +295,9 @@ export function readRemote(
     const who = account(c.authorPubkey);
     const text = cut(c.content.trim(), MAX.comment);
     if (!text) continue;
-    const kind = by === "agent" || by === "karm" ? by : "person";
+    // A bot has a name of its own, and can't pass for its person.
+    const kind =
+      by === "agent" || by === "karm" ? by : !c.rotated && bots.has(c.pubkey) ? "agent" : "person";
     said.set(c.cardId, [
       ...(said.get(c.cardId) ?? []),
       {

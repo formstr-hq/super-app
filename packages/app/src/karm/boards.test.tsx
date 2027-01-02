@@ -46,6 +46,22 @@ describe("withCardMoved", () => {
 describe("ProjectBoard", () => {
   beforeEach(() => store.useAgentStore.setState({ live: [] }));
 
+  it("deletes a card from the board after asking", async () => {
+    const request = vi.spyOn(store, "karmRequest").mockResolvedValue({});
+    const onOpen = vi.fn();
+    render(
+      <ProjectBoard projectId="p" cards={[card("one", "todo")]} onMove={vi.fn()} onOpen={onOpen} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete card one" }));
+    expect(screen.getByText("Delete this card?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith("board/delete", { projectId: "p", cardId: "one" }),
+    );
+    expect(onOpen).not.toHaveBeenCalled();
+    request.mockRestore();
+  });
+
   it("shows what agents are doing, and opens a card from the keyboard", () => {
     store.useAgentStore.setState({
       live: [

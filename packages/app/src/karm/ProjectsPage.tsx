@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuthStore } from "../stores";
 
 import { useAgentStore } from "./agentStore";
+import { Unread } from "./chat/OrgChat";
 import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
@@ -176,6 +177,7 @@ function ProjectsView({ projects }: { projects: Project[] }) {
                   </Typography>
                 )}
               </Box>
+              <Unread room={p.shared?.coordinate} />
               {!!p.cards?.review && (
                 <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
                   {p.cards.review} to review

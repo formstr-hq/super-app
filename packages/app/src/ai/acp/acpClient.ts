@@ -175,10 +175,28 @@ export interface KarmNotification {
   agent?: string;
 }
 
+/** A file or image sent with a message (or replayed later). */
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "file";
+  /** Base64, without a `data:` prefix. Absent when only the computer's copy is named. */
+  data?: string;
+  /** Where the computer saved it, as a file:// URL. */
+  uri?: string;
+}
+
+/** Attachment content as it arrives from the agent / another device. */
+export type IncomingAttachment = Omit<ChatAttachment, "id">;
+
 export interface AcpEvents {
   onMessageChunk?(text: string): void;
   /** Your own message: replayed when a conversation opens, or typed on another device. */
   onUserChunk?(text: string, fromDevice?: string, messageId?: string): void;
+  /** An image or file sent with one of your messages. */
+  onUserAttachment?(attachment: IncomingAttachment, fromDevice?: string, messageId?: string): void;
   /** The computer has this message (see `prompt`). */
   onAccepted?(messageId: string): void;
   /** The agent's choices changed (model, mode, …). */
@@ -199,6 +217,8 @@ export interface AcpEvents {
   onProjects?(projects: unknown[]): void;
   /** A scheduled task on the home node, or a run of one, changed. */
   onScheduled?(news: Record<string, unknown>): void;
+  /** Everything that was asked of the computer's bots and waits for an answer. */
+  onBotAsks?(asks: unknown[]): void;
   /** A project's board changed; `cards` counts them by column. */
   onBoard?(projectId: string, cards: Record<string, number> | undefined): void;
   /** Another device answered a permission question first. */
@@ -231,6 +251,63 @@ function textOf(content: unknown): string {
     return String((content as { text: unknown }).text ?? "");
   }
   return "";
+}
+
+const mimeIsImage = (mime: string) => /^image\//i.test(mime);
+
+/** An ACP user content block that is an attachment rather than text. */
+function attachmentOf(content: unknown): IncomingAttachment | null {
+  if (!content || typeof content !== "object") return null;
+  const block = content as Record<string, unknown>;
+  if (block.type === "image") {
+    const data = typeof block.data === "string" ? block.data : undefined;
+    return {
+      name: "Image",
+      mime: typeof block.mimeType === "string" && block.mimeType ? block.mimeType : "image/png",
+      size: data ? Math.floor((data.length * 3) / 4) : 0,
+      kind: "image",
+      ...(data ? { data } : {}),
+      ...(typeof block.uri === "string" && block.uri ? { uri: block.uri } : {}),
+    };
+  }
+  if (block.type === "resource_link") {
+    const mime =
+      typeof block.mimeType === "string" && block.mimeType
+        ? block.mimeType
+        : "application/octet-stream";
+    const uri = typeof block.uri === "string" ? block.uri : undefined;
+    const rawName = typeof block.name === "string" && block.name ? block.name : (uri ?? "File");
+    const name = rawName.split(/[\\/]/).pop() || rawName;
+    return {
+      name,
+      mime,
+      size: typeof block.size === "number" && Number.isFinite(block.size) ? block.size : 0,
+      kind: mimeIsImage(mime) ? "image" : "file",
+      ...(uri ? { uri } : {}),
+    };
+  }
+  if (block.type === "resource" && block.resource && typeof block.resource === "object") {
+    const resource = block.resource as Record<string, unknown>;
+    const uri = typeof resource.uri === "string" ? resource.uri : undefined;
+    const mime =
+      typeof resource.mimeType === "string" && resource.mimeType
+        ? resource.mimeType
+        : "application/octet-stream";
+    const rawName =
+      typeof resource.name === "string" && resource.name
+        ? resource.name
+        : uri?.split(/[\\/]/).pop() || "File";
+    const data = typeof resource.blob === "string" ? resource.blob : undefined;
+    return {
+      name: rawName,
+      mime,
+      size: data ? Math.floor((data.length * 3) / 4) : 0,
+      kind: mimeIsImage(mime) ? "image" : "file",
+      ...(data ? { data } : {}),
+      ...(uri ? { uri } : {}),
+    };
+  }
+  return null;
 }
 
 function notificationOf(params: RpcParams): KarmNotification | null {
@@ -380,6 +457,8 @@ export class AcpClient {
           this.events.onLive?.((params.sessions as LiveSession[] | undefined) ?? []),
         "_karm/projects": (params) =>
           this.events.onProjects?.((params.projects as unknown[] | undefined) ?? []),
+        "_karm/bot/asks": (params) =>
+          this.events.onBotAsks?.((params.asks as unknown[] | undefined) ?? []),
         "_karm/scheduled": (params) => this.events.onScheduled?.(params),
         "_karm/notification": (params) => {
           const notification = notificationOf(params);
@@ -630,21 +709,42 @@ export class AcpClient {
    * Send a user turn; resolves with the stop reason when the turn ends.
    * `extra` goes to the agent as a second block (e.g. what the project is).
    * With an id, sending the same message again is safe (if `messageIds`).
+   * Images go inline for the model and files travel as embedded resources;
+   * the home node saves the files and turns them into links on the computer.
    */
   async prompt(
     text: string,
     extra?: string,
     messageId?: string,
     opts?: { steer?: boolean },
+    attachments?: ChatAttachment[],
   ): Promise<StopReason> {
     if (!this.sessionId) throw new Error("call connect() first");
     const meta = {
       ...(messageId ? { messageId } : {}),
       ...(opts?.steer ? { steer: true } : {}),
     };
+    const prompt: Array<Record<string, unknown>> = [];
+    if (text) prompt.push({ type: "text", text });
+    for (const attachment of attachments ?? []) {
+      if (!attachment.data) continue;
+      const mime = attachment.mime || "application/octet-stream";
+      if (attachment.kind === "image")
+        prompt.push({ type: "image", data: attachment.data, mimeType: mime });
+      prompt.push({
+        type: "resource",
+        resource: {
+          uri: `file:///${encodeURIComponent(attachment.name)}`,
+          name: attachment.name,
+          mimeType: mime,
+          blob: attachment.data,
+        },
+      });
+    }
+    if (extra) prompt.push({ type: "text", text: extra });
     const res = await this.peer.request<{ stopReason: StopReason }>("session/prompt", {
       sessionId: this.sessionId,
-      prompt: [{ type: "text", text }, ...(extra ? [{ type: "text", text: extra }] : [])],
+      prompt,
       ...(Object.keys(meta).length ? { _meta: { karm: meta } } : {}),
     });
     return res.stopReason;
@@ -678,7 +778,15 @@ export class AcpClient {
     switch (update.sessionUpdate) {
       case "user_message_chunk": {
         const meta = params._meta as { karm?: { from?: string; messageId?: string } } | undefined;
-        this.events.onUserChunk?.(textOf(update.content), meta?.karm?.from, meta?.karm?.messageId);
+        const attachment = attachmentOf(update.content);
+        if (attachment)
+          this.events.onUserAttachment?.(attachment, meta?.karm?.from, meta?.karm?.messageId);
+        else
+          this.events.onUserChunk?.(
+            textOf(update.content),
+            meta?.karm?.from,
+            meta?.karm?.messageId,
+          );
         break;
       }
       case "config_option_update":

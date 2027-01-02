@@ -8,7 +8,7 @@ import { CommandPalette, useCommandPaletteHotkey } from "../components/CommandPa
 import { MigrationDialog } from "../components/MigrationDialog";
 import { ShortcutsDialog } from "../components/ShortcutsDialog";
 import { useAgentStore } from "../karm/agentStore";
-import { NotificationToasts } from "../karm/NotificationToasts";
+import { CallBar } from "../karm/meet/CallBar";
 import { UpdateBar } from "../karm/UpdateBar";
 import { accentVars } from "../lib/moduleAccent";
 import { useAuthStore, useSettingsStore } from "../stores";
@@ -129,6 +129,7 @@ export function AppShell() {
         }}
       >
         <UpdateBar />
+        <CallBar />
         <Header
           onLoginClick={() => openAuthModal("login")}
           onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -154,7 +155,6 @@ export function AppShell() {
         </Box>
       </Box>
 
-      <NotificationToasts />
       {hasOrgProjects && (
         <Suspense fallback={null}>
           <OrgAsks />
