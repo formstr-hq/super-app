@@ -113,6 +113,42 @@ describe("Session data transfer", () => {
 });
 
 describe("Session reliability", () => {
+  it("delivers a write larger than the send window followed by a small write intact", async () => {
+    const l = link();
+    await l.a.start();
+    // Larger than SEND_WINDOW * MTU, so writing waits for acks while buffering.
+    const big = new Uint8Array(33 * 32 * 1024).map((_, i) => (i % 251) + 1);
+    const tail = new TextEncoder().encode('{"jsonrpc":"2.0","id":2,"method":"ping"}\n');
+    const writer = l.a.duplex.writable.getWriter();
+    const reading = (async () => {
+      const reader = l.b.duplex.readable.getReader();
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      while (total < big.length + tail.length) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        parts.push(value!);
+        total += value!.length;
+      }
+      reader.releaseLock();
+      const joined = new Uint8Array(total);
+      let at = 0;
+      for (const p of parts) {
+        joined.set(p, at);
+        at += p.length;
+      }
+      return joined;
+    })();
+    await writer.write(big);
+    await writer.write(tail);
+    const joined = await reading;
+    expect(joined.length).toBe(big.length + tail.length);
+    expect(joined.subarray(0, big.length)).toEqual(big);
+    expect(new TextDecoder().decode(joined.subarray(big.length))).toBe(
+      '{"jsonrpc":"2.0","id":2,"method":"ping"}\n',
+    );
+  }, 15_000);
+
   it("reassembles out-of-order data frames", async () => {
     const l = link();
     await l.a.start();

@@ -19,10 +19,12 @@ import {
   AcpClient,
   type AgentCommand,
   type AgentInfo,
+  type ChatAttachment,
   type ConfigOption,
   type ContextUsage,
   type FormAnswer,
   type FormField,
+  type IncomingAttachment,
   type KarmNotification,
   type LiveSession,
   type PermissionOption,
@@ -34,6 +36,8 @@ import { uuid } from "../lib/uuid";
 import { useSettingsStore } from "../stores/settingsStore";
 
 import { useOrgAsks, type BotAsk } from "./askStore";
+import { getAttachmentData, removeAttachmentData } from "./attachmentStore";
+import { splitFileLinks } from "./chatAttachments";
 import { hasNetwork, onScreen, watchComebacks } from "./comeback";
 import {
   activeConversationTab,
@@ -81,6 +85,10 @@ export type AgentItem =
       id: string;
       text: string;
       from?: string;
+      /** Images and files sent with this message. */
+      attachments?: ChatAttachment[];
+      /** Sent from this device (so its own echo is dropped). */
+      mine?: true;
       /**
        * Not on the computer yet: on its way, waiting for a connection, or not
        * sent before you say so (it's old, or its conversation is gone).
@@ -118,6 +126,7 @@ export type AgentItem =
       id: string;
       text: string;
       /** A message to offer sending again. */ retry?: string;
+      retryAttachments?: ChatAttachment[];
     };
 
 /** Starting work from a project: its name, and what the agent is told with your first message. */
@@ -177,7 +186,10 @@ interface AgentState {
   /** Check the connection, or try again, right now. */
   retryNow(): void;
   /** `voice`: you said it, and will hear the reply (conversation mode). `steer`: send it now. */
-  send(text: string, opts?: { voice?: boolean; steer?: boolean }): void;
+  send(
+    text: string,
+    opts?: { voice?: boolean; steer?: boolean; attachments?: ChatAttachment[] },
+  ): void;
   /** Send a queued message now, interrupting what the agent is doing. */
   sendNow(id: string): Promise<void>;
   /** Your answer about a message that waits for one (`unsent: "ask"`). */
@@ -225,9 +237,15 @@ const waiting = new Map<string, (optionId: string | null) => void>();
 /** Resolvers for form questions (e.g. opencode's question tool) waiting on the person. */
 const formWaiting = new Map<string, (answer: FormAnswer | null) => void>();
 /** The bubble being streamed (agent text, thinking, or a replayed user message). */
-let streaming: { kind: "agent" | "thought" | "user"; id: string } | null = null;
+let streaming: {
+  kind: "agent" | "thought" | "user";
+  id: string;
+  messageId?: string;
+} | null = null;
 /** Messages already sent over the current connection. */
 let onTheWay = new Set<string>();
+/** Restores and sends queued messages one at a time, in their order. */
+let deliveryChain: Promise<void> = Promise.resolve();
 /** Automatic reconnection after a dropped connection. */
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retries = 0;
@@ -294,6 +312,24 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const initialNode = savedHomeNode()?.npub ?? null;
   const initialTabs = loadConversationTabs(initialNode);
   let tabsNode: string | null = initialNode;
+  /**
+   * Messages the computer has, whose turn isn't over. The agent may not have
+   * written them down yet (they can be waiting for its current turn), so
+   * reopening their conversation wouldn't show them. `done`: the turn ended
+   * while the conversation was loading, perhaps too late for that replay.
+   */
+  const confirmed = new Map<string, Unsent & { done?: boolean }>();
+  /** The conversation being loaded right now. */
+  let loadingSession: string | null = null;
+
+  /**
+   * The same message, as far as a replay can tell. Not by file name: a second
+   * "image.png" is saved, and replayed, as "image (2).png".
+   */
+  const sameShown = (
+    a: { text: string; attachments?: ChatAttachment[] },
+    b: { text: string; attachments?: ChatAttachment[] },
+  ) => a.text.trim() === b.text.trim() && !a.attachments?.length === !b.attachments?.length;
 
   const tabsNow = (state?: Pick<AgentState, "tabs" | "activeTabKey">): ConversationTabsState => {
     const s = state ?? get();
@@ -326,10 +362,18 @@ export const useAgentStore = create<AgentState>((set, get) => {
     }));
 
   /** Add streamed text to the current bubble of this kind, or start one. */
-  const stream = (kind: "agent" | "thought" | "user", text: string, from?: string) => {
+  const stream = (
+    kind: "agent" | "thought" | "user",
+    text: string,
+    from?: string,
+    messageId?: string,
+  ) => {
     if (!text) return;
-    if (streaming?.kind === kind) {
-      const id = streaming.id;
+    const same =
+      streaming?.kind === kind &&
+      (kind !== "user" || !messageId || !streaming.messageId || streaming.messageId === messageId);
+    if (same) {
+      const id = streaming!.id;
       set((s) => ({
         items: s.items.map((it) =>
           it.id === id && "text" in it ? ({ ...it, text: it.text + text } as AgentItem) : it,
@@ -337,9 +381,97 @@ export const useAgentStore = create<AgentState>((set, get) => {
       }));
       return;
     }
-    const id = uuid();
-    streaming = { kind, id };
+    const id = kind === "user" && messageId ? messageId : uuid();
+    streaming = { kind, id, ...(messageId ? { messageId } : {}) };
     push(kind === "user" ? { kind, id, text, from } : { kind, id, text });
+  };
+
+  /** Add an incoming image/file to the user bubble it came with, or start one. */
+  const addUserAttachment = (attachment: IncomingAttachment, from?: string, messageId?: string) => {
+    const full: ChatAttachment = { ...attachment, id: uuid() };
+    const sameStream =
+      streaming?.kind === "user" &&
+      (!messageId || !streaming.messageId || streaming.messageId === messageId);
+    const id = messageId ?? (sameStream ? streaming!.id : undefined) ?? uuid();
+    streaming = { kind: "user", id, ...(messageId ? { messageId } : {}) };
+    const existing = get().items.find((it) => it.id === id && it.kind === "user");
+    if (existing?.kind === "user") {
+      const list = existing.attachments ?? [];
+      // One image travels as an inline block and a file link; show it once.
+      const isFileLink = attachment.kind === "image" && !attachment.data;
+      const placeholder = isFileLink
+        ? list.findIndex((a) => a.kind === "image" && a.data && a.name === "Image" && !a.uri)
+        : attachment.kind === "image" && attachment.data
+          ? list.findIndex((a) => a.kind === "image" && !a.data)
+          : -1;
+      if (placeholder >= 0) {
+        patch(id, {
+          attachments: list.map((a, i) =>
+            i !== placeholder
+              ? a
+              : isFileLink
+                ? {
+                    ...a,
+                    name: attachment.name,
+                    uri: attachment.uri,
+                    ...(attachment.size ? { size: attachment.size } : {}),
+                  }
+                : {
+                    ...a,
+                    data: attachment.data,
+                    mime: attachment.mime || a.mime,
+                    ...(attachment.size ? { size: attachment.size } : {}),
+                  },
+          ),
+        } as Partial<AgentItem>);
+        return;
+      }
+      const duplicate = list.some(
+        (a) =>
+          (!!a.uri && a.uri === attachment.uri) ||
+          (!!a.data &&
+            !!attachment.data &&
+            a.data === attachment.data &&
+            a.name === attachment.name),
+      );
+      if (duplicate) return;
+      patch(id, {
+        attachments: [...list, full],
+      } as Partial<AgentItem>);
+      return;
+    }
+    push({ kind: "user", id, text: "", from, attachments: [full] });
+  };
+
+  const isOwnMessage = (messageId: string | undefined) =>
+    !!messageId && get().items.some((it) => it.kind === "user" && it.id === messageId && it.mine);
+
+  /** Fill in attachment bytes kept in IndexedDB after a reload, keeping what's still there. */
+  const hydrateAttachments = async (
+    attachments: ChatAttachment[] | undefined,
+  ): Promise<{ attachments: ChatAttachment[]; missing: ChatAttachment[] }> => {
+    if (!attachments?.length) return { attachments: attachments ?? [], missing: [] };
+    const checked = await Promise.all(
+      attachments.map(async (a) => {
+        if (a.data) return { ok: a as ChatAttachment };
+        const data = await getAttachmentData(a.id);
+        return data ? { ok: { ...a, data } as ChatAttachment } : { missing: a };
+      }),
+    );
+    return {
+      attachments: checked.flatMap((x) => (x.ok ? [x.ok] : [])),
+      missing: checked.flatMap((x) => (x.missing ? [x.missing] : [])),
+    };
+  };
+
+  const sameMessage = (
+    a: { text: string; attachments?: ChatAttachment[] },
+    b: { text: string; attachments?: ChatAttachment[] },
+  ) => {
+    if (a.text !== b.text) return false;
+    const key = (list?: ChatAttachment[]) =>
+      JSON.stringify((list ?? []).map((x) => [x.name, x.size, x.mime]));
+    return key(a.attachments) === key(b.attachments);
   };
 
   /** Forget unanswered questions without answering them (other devices still can). */
@@ -422,20 +554,84 @@ export const useAgentStore = create<AgentState>((set, get) => {
     patch(id, { unsent: undefined } as Partial<AgentItem>);
   };
 
+  /** The computer says it has it: remember it until its turn is over. */
+  const accepted = (id: string) => {
+    const m = unsentHere().find((x) => x.id === id);
+    if (m) confirmed.set(id, m);
+    arrived(id);
+  };
+
+  /** Its turn is over, so the agent's own history is right about it from now on. */
+  const turnOver = (id: string) => {
+    const m = confirmed.get(id);
+    if (m && m.sessionId === loadingSession) confirmed.set(id, { ...m, done: true });
+    else confirmed.delete(id);
+  };
+
   /** Show a conversation's unsent messages after everything else. */
   const showUnsent = (sessionId: string | null) => {
     for (const m of unsentHere())
-      if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id))
-        push({ kind: "user", id: m.id, text: m.text, unsent: m.ask ? "ask" : "waiting" });
+      if (m.sessionId === sessionId && !get().items.some((it) => it.id === m.id)) {
+        push({
+          kind: "user",
+          id: m.id,
+          text: m.text,
+          ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+          mine: true,
+          unsent: m.ask ? "ask" : "waiting",
+        });
+        if (m.attachments?.some((a) => !a.data))
+          void hydrateAttachments(m.attachments).then(({ attachments }) =>
+            patch(m.id, { attachments } as Partial<AgentItem>),
+          );
+      }
   };
 
-  const deliver = async (c: AcpClient, m: Unsent) => {
+  /** Show messages the computer has that this conversation's replay left out. */
+  const showConfirmed = (messages: Unsent[], sessionId: string | null) => {
+    const shown = get().items;
+    const replayed = shown.filter((it) => it.kind === "user" && !it.mine);
+    for (const m of messages) {
+      if (m.sessionId !== sessionId || shown.some((it) => it.id === m.id)) continue;
+      // You may have said the same thing before: those come first in the replay.
+      const same = replayed.filter((it) => it.kind === "user" && sameShown(it, m)).length;
+      if (same > (m.earlier ?? 0)) continue;
+      push({
+        kind: "user",
+        id: m.id,
+        text: m.text,
+        ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+        mine: true,
+      });
+    }
+  };
+
+  const deliver = async (
+    c: AcpClient,
+    m: Unsent,
+    attachments: ChatAttachment[] | undefined = m.attachments,
+  ) => {
     const tabKey = get().activeTabKey;
     const promptSession = c.currentSession;
+    if (client !== c || !promptSession) {
+      onTheWay.delete(m.id);
+      return;
+    }
     const stillActive = () =>
       client === c && get().activeTabKey === tabKey && c.currentSession === promptSession;
     onTheWay.add(m.id);
-    changeUnsent(m.id, { tried: true });
+    const shown = get().items;
+    const before = shown.slice(
+      0,
+      Math.max(
+        0,
+        shown.findIndex((it) => it.id === m.id),
+      ),
+    );
+    changeUnsent(m.id, {
+      tried: true,
+      earlier: before.filter((it) => it.kind === "user" && sameShown(it, m)).length,
+    });
     streaming = null;
     set({ status: "working" });
     // An older computer doesn't confirm: all we can do is assume.
@@ -453,8 +649,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
         extra || undefined,
         c.messageIds ? m.id : undefined,
         m.steer ? { steer: true } : undefined,
+        attachments,
       );
       arrived(m.id);
+      turnOver(m.id);
       if (!stillActive()) return;
       if (stop === "max_tokens" || stop === "max_turn_requests")
         push({
@@ -467,9 +665,16 @@ export const useAgentStore = create<AgentState>((set, get) => {
       // Still in the outbox: it goes out again once we're connected.
       if (e instanceof ConnectionLost) return;
       arrived(m.id);
+      confirmed.delete(m.id);
       if (!stillActive()) return;
       set({ about: m.about ?? null, status: "ready" });
-      push({ kind: "note", id: uuid(), text: "That didn't go through. Try again.", retry: m.text });
+      push({
+        kind: "note",
+        id: uuid(),
+        text: "That didn't go through. Try again.",
+        retry: m.text,
+        ...(attachments?.length ? { retryAttachments: attachments } : {}),
+      });
     } finally {
       clearTimeout(slow);
       if (client === c) {
@@ -483,12 +688,13 @@ export const useAgentStore = create<AgentState>((set, get) => {
   const flush = () => {
     const c = client;
     if (!c?.currentSession || get().loading || get().starting) return;
+    const sessionId = c.currentSession;
     for (const m of unsentHere()) {
-      if (m.sessionId !== c.currentSession || m.ask || onTheWay.has(m.id)) continue;
+      if (m.sessionId !== sessionId || m.ask || onTheWay.has(m.id)) continue;
       if (m.tried && !c.messageIds) {
         // This computer can't recognise a repeat: look, and ask if it isn't there.
         const there = get().items.some(
-          (it) => it.kind === "user" && it.id !== m.id && it.text === m.text,
+          (it) => it.kind === "user" && it.id !== m.id && sameMessage(it, m),
         );
         removeUnsent(m.id);
         set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
@@ -499,11 +705,95 @@ export const useAgentStore = create<AgentState>((set, get) => {
           id: uuid(),
           text: "Your last message didn't reach the computer.",
           retry: m.text,
+          ...(m.attachments?.length ? { retryAttachments: m.attachments } : {}),
         });
       } else if (Date.now() - m.at > ASK_AFTER_MS) {
         changeUnsent(m.id, { ask: true });
         patch(m.id, { unsent: "ask" } as Partial<AgentItem>);
-      } else void deliver(c, m);
+      } else {
+        // Reserve the place before restoring bytes, so another flush can't send it twice.
+        onTheWay.add(m.id);
+        deliveryChain = deliveryChain
+          .then(async () => {
+            if (client !== c || c.currentSession !== sessionId) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            if (!unsentHere().some((x) => x.id === m.id)) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            let attachments = m.attachments;
+            if (attachments?.some((a) => !a.data)) {
+              const hydrated = await hydrateAttachments(attachments);
+              const ready = hydrated.attachments;
+              const missing = hydrated.missing;
+              if (missing.length) {
+                const names = missing.map((a) => `"${a.name}"`).join(", ");
+                void removeAttachmentData(missing.map((a) => a.id));
+                changeUnsent(m.id, { attachments: ready.length ? ready : undefined });
+                patch(m.id, {
+                  attachments: ready.length ? ready : undefined,
+                } as Partial<AgentItem>);
+                if (client !== c || c.currentSession !== sessionId) {
+                  onTheWay.delete(m.id);
+                  return;
+                }
+                if (ready.length) {
+                  push({
+                    kind: "note",
+                    id: uuid(),
+                    text: `Couldn't restore ${names}. The other attachments were kept.`,
+                  });
+                } else if (m.text.trim()) {
+                  // Bytes never reached the device: keep and send what you wrote.
+                  if (client === c) {
+                    push({
+                      kind: "note",
+                      id: uuid(),
+                      text: `Couldn't restore ${names}, so the text was sent without it.`,
+                    });
+                  }
+                  void deliver(c, { ...m, attachments: undefined }, undefined);
+                  return;
+                } else {
+                  removeUnsent(m.id);
+                  set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+                  onTheWay.delete(m.id);
+                  if (client === c) {
+                    set({ status: "ready" });
+                    push({
+                      kind: "note",
+                      id: uuid(),
+                      text: `Couldn't restore ${names}. Attach it again.`,
+                    });
+                  }
+                  return;
+                }
+              }
+              attachments = ready;
+              if (!attachments.length) {
+                removeUnsent(m.id);
+                set((s) => ({ items: s.items.filter((it) => it.id !== m.id) }));
+                onTheWay.delete(m.id);
+                return;
+              }
+            }
+            if (client !== c || c.currentSession !== sessionId) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            if (!unsentHere().some((x) => x.id === m.id)) {
+              onTheWay.delete(m.id);
+              return;
+            }
+            // Synchronously writes the prompt before returning; next item waits its turn.
+            void deliver(c, m, attachments);
+          })
+          .catch(() => {
+            onTheWay.delete(m.id);
+          });
+      }
     }
   };
 
@@ -515,7 +805,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
       ids: mine.map((m) => m.id),
     });
     const there = mine.filter((m) => ids.includes(m.id));
-    for (const m of there) removeUnsent(m.id);
+    for (const m of there) {
+      confirmed.set(m.id, m);
+      removeUnsent(m.id);
+    }
     return there;
   };
 
@@ -530,6 +823,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
     dropWaiting();
     streaming = null;
     const seq = ++openSeq;
+    loadingSession = sessionId;
+    // Over before this load began, so it will be in the replay.
+    for (const m of confirmed.values()) if (m.done) confirmed.delete(m.id);
     const tab = activeTabNow();
     const openCwd = cwd ?? tab?.cwd;
     set({ items: [], usage: null, loading: !!sessionId, commands: [], options: [], about: null });
@@ -563,6 +859,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
       options: opened.configOptions,
       loading: false,
     });
+    showConfirmed([...confirmed.values()], opened.sessionId);
+    loadingSession = null;
+    for (const m of confirmed.values()) if (m.done) confirmed.delete(m.id);
     showUnsent(opened.sessionId);
     return opened.sessionId;
   };
@@ -749,16 +1048,22 @@ export const useAgentStore = create<AgentState>((set, get) => {
           const c = new AcpClient(duplex, {
             onMessageChunk: (text) => stream("agent", text),
             onThoughtChunk: (text) => stream("thought", text),
-            onAccepted: arrived,
+            onAccepted: accepted,
             onNotification: receiveNotification,
             onNotificationCleared: dismissNotification,
             onUserChunk(sent, from, messageId) {
               const text = withoutIntro(sent);
               if (isBookkeeping(text)) return;
               // Ours, sent just before the connection dropped.
-              if (messageId && get().items.some((it) => it.id === messageId))
-                return arrived(messageId);
-              stream("user", text, from);
+              if (isOwnMessage(messageId)) return accepted(messageId!);
+              const parsed = splitFileLinks(text);
+              if (parsed.text) stream("user", parsed.text, from, messageId);
+              for (const link of parsed.links) addUserAttachment(link, from, messageId);
+            },
+            onUserAttachment(attachment, from, messageId) {
+              // Ours, already on screen with its own preview.
+              if (isOwnMessage(messageId)) return;
+              addUserAttachment(attachment, from, messageId);
             },
             onToolCall(tc) {
               streaming = null; // text after a tool step starts a new bubble
@@ -796,6 +1101,10 @@ export const useAgentStore = create<AgentState>((set, get) => {
             },
             onLive(live) {
               set({ live });
+              // Sent on an earlier connection: this is how we learn its turn is over.
+              for (const m of confirmed.values())
+                if (!onTheWay.has(m.id) && !live.some((l) => l.sessionId === m.sessionId && l.busy))
+                  turnOver(m.id);
             },
             onTurnDone({ sessionId, stopReason }) {
               // Someone stopped it: that's no reply.
@@ -977,13 +1286,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
           }
           if (mine !== generation) return void c.close();
           // An agent that hasn't written a message down yet doesn't replay it.
-          for (const m of there)
-            if (
-              m.sessionId === get().sessionId &&
-              !get().items.some((it) => it.kind === "user" && it.text === m.text)
-            )
-              push({ kind: "user", id: m.id, text: m.text });
+          showConfirmed(there, get().sessionId);
           client = c;
+          deliveryChain = Promise.resolve();
           readyAt = Date.now();
           // Pick up notifications sent while this device was closed or asleep.
           void fetchMissedNotifications(c, node.npub);
@@ -1028,8 +1333,9 @@ export const useAgentStore = create<AgentState>((set, get) => {
 
     send(text, opts) {
       const t = text.trim();
+      const files = (opts?.attachments ?? []).filter((a) => !!a.data);
       const node = savedHomeNode();
-      if (!t || !node) return;
+      if ((!t && !files.length) || !node) return;
       askForNotificationsOnGesture();
       const active = activeTabNow();
       const message: Unsent = {
@@ -1038,6 +1344,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         // The conversation being opened, if we're not connected or still opening it.
         sessionId: client ? client.currentSession : (get().sessionId ?? active?.sessionId ?? null),
         text: t,
+        ...(files.length ? { attachments: files } : {}),
         about: get().about,
         ...(opts?.voice ? { voice: true } : {}),
         ...(opts?.steer ? { steer: true } : {}),
@@ -1048,13 +1355,15 @@ export const useAgentStore = create<AgentState>((set, get) => {
       if (active) {
         const patch: Partial<ConversationTab> = { draft: "", unread: false };
         if (!active.title.trim() || active.title === "New conversation")
-          patch.title = t.slice(0, 80);
+          patch.title = t ? t.slice(0, 80) : files[0].name.slice(0, 80);
         updateTab(active.key, patch);
       }
       push({
         kind: "user",
         id: message.id,
         text: t,
+        ...(files.length ? { attachments: files } : {}),
+        mine: true,
         unsent: client && !get().trouble ? "sending" : "waiting",
       });
       set({ about: null });
@@ -1079,6 +1388,7 @@ export const useAgentStore = create<AgentState>((set, get) => {
         flush();
       } else {
         removeUnsent(id);
+        confirmed.delete(id);
         set((s) => ({ items: s.items.filter((it) => it.id !== id) }));
       }
     },
