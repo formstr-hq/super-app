@@ -85,7 +85,6 @@ export function ProjectsPage() {
   return (
     <KarmScreen>
       {(pubkey || projects) && <OrgSwitcher />}
-      {!!projects?.length && <AcrossProjects projects={projects} />}
       {pubkey && chosen !== PERSONAL ? (
         <OrgProjects key={chosen} org={orgs.find((o) => o.id === chosen)} />
       ) : projects ? (
@@ -93,6 +92,7 @@ export function ProjectsPage() {
       ) : (
         <ProjectsUnavailable />
       )}
+      {!!projects?.length && <AcrossProjects projects={projects} />}
     </KarmScreen>
   );
 }
@@ -120,12 +120,7 @@ function AcrossProjects({ projects }: { projects: Project[] }) {
     }))
     .filter(({ names }) => names.length > 1);
   return (
-    <Box sx={{ mb: 2 }}>
-      <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
-        <Button size="small" color="inherit" onClick={() => setOpen(true)}>
-          Projects agents can use
-        </Button>
-      </Box>
+    <Box sx={{ mt: 4, mb: 2 }}>
       {epics.length > 0 && (
         <Section title="Epics across projects">
           {epics.map(({ f, names }) => (
@@ -149,6 +144,9 @@ function AcrossProjects({ projects }: { projects: Project[] }) {
           ))}
         </Section>
       )}
+      <Button size="small" color="inherit" onClick={() => setOpen(true)}>
+        Projects agents can use
+      </Button>
       {open && <AgentAccessDialog projects={projects} onClose={() => setOpen(false)} />}
     </Box>
   );
