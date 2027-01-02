@@ -854,7 +854,7 @@ export function DevicesPage() {
                   .map((h) => h.name)
                   .join(", ")}. Pick one when you start a conversation.`
               : "Works in the folders you allow and asks before running commands."
-            : "Install Claude Code or opencode, then restart Karm."
+            : "Install Claude Code, opencode or Antigravity, then restart Karm."
         }
         action={
           (status?.node.exposed.length ?? 0) > 0 && (
