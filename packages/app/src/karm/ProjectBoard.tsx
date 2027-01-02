@@ -9,6 +9,7 @@ import {
   DialogContent,
   DialogTitle,
   IconButton,
+  MenuItem,
   TextField,
   Typography,
   useMediaQuery,
@@ -22,8 +23,10 @@ import { BoardView } from "../components/kanban/BoardView";
 
 import { useAgentName } from "./AgentMenu";
 import { CardWritesContext, useCardActivity, type CardActivity, type ProjectCard } from "./boards";
-import { ColumnsContext, inOrder, type Column } from "./columns";
+import { ColumnsContext, inOrder, isFinished, type Column } from "./columns";
 import { ColumnsDialog } from "./ColumnsDialog";
+import { EpicRow, useEpicsOn } from "./EpicRow";
+import { GroupingContext } from "./epics";
 import { notSaved, Problem } from "./projectParts";
 import { PublishingContext, PublishStatus } from "./PublishStatus";
 
@@ -82,8 +85,20 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
   const agent = useAgentName(card.agent);
   const said = card.comments.length;
   const assignees = card.assignees ?? [];
+  const { groups } = useContext(GroupingContext);
+  const epic = groups.find(card.parent);
+  const waits = isFinished(useContext(ColumnsContext), card.column) ? 0 : groups.waits(card).length;
   const publishing = !!useContext(PublishingContext)?.stateOf(card.id);
-  if (!publishing && !activity && !agent && !said && !card.links.length && !assignees.length)
+  if (
+    !epic &&
+    !waits &&
+    !publishing &&
+    !activity &&
+    !agent &&
+    !said &&
+    !card.links.length &&
+    !assignees.length
+  )
     return null;
   return (
     <Box
@@ -98,6 +113,22 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
     >
       <ActivityLabel activity={activity} />
       {!activity && agent && <span>{agent}</span>}
+      {epic && (
+        <Box
+          component="b"
+          sx={{
+            fontWeight: 400,
+            minWidth: 0,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+          title={`Part of ${epic.card.title}`}
+        >
+          {epic.card.title}
+        </Box>
+      )}
+      {waits > 0 && <span title="Other cards have to be finished first">waiting</span>}
       <Box sx={{ flex: 1 }} />
       <PublishStatus card={card} />
       {card.links.length > 0 && (
@@ -118,12 +149,18 @@ function CardFooter({ card, activity }: { card: ProjectCard; activity: CardActiv
 function NewCardDialog({
   projectId,
   column,
+  epic: chosenEpic,
   onClose,
 }: {
   projectId: string;
   column: string;
+  /** The one whose cards are being looked at. */
+  epic?: string;
   onClose: () => void;
 }) {
+  const { groups, can } = useContext(GroupingContext);
+  const epics = can ? groups.epics().filter((f) => !f.finished || f.card.id === chosenEpic) : [];
+  const [parent, setParent] = useState(chosenEpic ?? "");
   const { addCard, away } = useContext(CardWritesContext);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -134,7 +171,13 @@ function NewCardDialog({
     setSaving(true);
     setProblem(null);
     try {
-      await addCard(projectId, { id, title, description, column });
+      await addCard(projectId, {
+        id,
+        title,
+        description,
+        column,
+        ...(parent ? { parent } : {}),
+      });
       onClose();
     } catch (e) {
       setProblem(notSaved(e));
@@ -167,6 +210,22 @@ function NewCardDialog({
             minRows={3}
             maxRows={12}
           />
+          {epics.length > 0 && (
+            <TextField
+              select
+              label="Epic (optional)"
+              value={epics.some((f) => f.card.id === parent) ? parent : ""}
+              onChange={(e) => setParent(e.target.value)}
+            >
+              <MenuItem value="">None</MenuItem>
+              {epics.map((f) => (
+                <MenuItem key={`${f.projectId} ${f.card.id}`} value={f.card.id}>
+                  {f.card.title}
+                  {f.projectId !== projectId && ` · ${f.project}`}
+                </MenuItem>
+              ))}
+            </TextField>
+          )}
           <Problem text={problem} />
         </DialogContent>
         <DialogActions>
@@ -185,8 +244,8 @@ function NewCardDialog({
 /** The board: every column side by side, or one at a time on a phone. */
 export function ProjectBoard({
   projectId,
-  cards,
-  onMove,
+  cards: all,
+  onMove: move,
   onOpen,
   onColumns,
 }: {
@@ -207,8 +266,20 @@ export function ProjectBoard({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [chosen, setColumn] = useState<string>(
-    () => (["review", "doing", "todo"] as const).find((id) => has(cards, id)) ?? "todo",
+    () => (["review", "doing", "todo"] as const).find((id) => has(all, id)) ?? "todo",
   );
+  const epics = useEpicsOn(projectId, all);
+  const { open } = useContext(GroupingContext);
+  const [chosenEpic, setEpic] = useState<string | null>(null);
+  // It can be deleted meanwhile.
+  const epic = epics.some((f) => f.card.id === chosenEpic) ? chosenEpic : null;
+  /** What's in the columns: epics are above them. */
+  const cards = useMemo(
+    () => all.filter((c) => c.kind !== "epic" && (!epic || c.parent === epic)),
+    [all, epic],
+  );
+  const onMove = (cardId: string, to: string, index: number) =>
+    move(cardId, to, placeInAll(all, cards, cardId, to, index));
   const kanban = useMemo(() => cards.map(asKanban), [cards]);
   const byId = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
   const askDelete = (cardId: string) => {
@@ -255,6 +326,13 @@ export function ProjectBoard({
           </Button>
         </Box>
       )}
+      <EpicRow
+        projectId={projectId}
+        epics={epics}
+        chosen={epic}
+        onChoose={setEpic}
+        onOpen={(f) => (f.projectId === projectId ? onOpen(f.card.id) : open(f))}
+      />
       <Problem text={deleteError} />
       {phone ? (
         <>
@@ -345,13 +423,18 @@ export function ProjectBoard({
       {editing && onColumns && (
         <ColumnsDialog
           columns={columns}
-          cards={cards}
+          cards={all}
           onSave={onColumns}
           onClose={() => setEditing(false)}
         />
       )}
       {adding && (
-        <NewCardDialog projectId={projectId} column={adding} onClose={() => setAdding(null)} />
+        <NewCardDialog
+          projectId={projectId}
+          column={adding}
+          epic={epic ?? undefined}
+          onClose={() => setAdding(null)}
+        />
       )}
       <Dialog open={!!toDelete} onClose={() => !deleting && setToDelete(null)}>
         <DialogContent>
@@ -376,6 +459,26 @@ export function ProjectBoard({
       </Dialog>
     </>
   );
+}
+
+/**
+ * Where a card goes among all cards of a column, when it was put at `index`
+ * among the ones shown. Neither counts the card itself.
+ */
+export function placeInAll(
+  all: ProjectCard[],
+  shown: ProjectCard[],
+  cardId: string,
+  column: string,
+  index: number,
+): number {
+  const inColumn = (c: ProjectCard) => c.column === column && c.id !== cardId;
+  const everyone = all.filter(inColumn);
+  const visible = shown.filter(inColumn);
+  const before = visible[index];
+  if (before) return everyone.findIndex((c) => c.id === before.id);
+  const last = visible.at(-1);
+  return last ? everyone.findIndex((c) => c.id === last.id) + 1 : everyone.length;
 }
 
 const has = (cards: ProjectCard[], id: string) => cards.some((c) => c.column === id);

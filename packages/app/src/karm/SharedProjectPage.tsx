@@ -10,6 +10,7 @@ import { useChatStore } from "./chat/chatStore";
 import { ProjectChat } from "./chat/ProjectChat";
 import { COLUMNS, columnsOn, ColumnsContext } from "./columns";
 import { DeleteProject, useWaysToDelete } from "./DeleteProject";
+import { Groups, GroupingContext, type Found } from "./epics";
 import { KarmAccount } from "./KarmAccount";
 import { KarmScreen } from "./KarmScreen";
 import { MovedNote } from "./MoveProject";
@@ -153,6 +154,16 @@ function BoardPage({
           openBoard: () => Promise.resolve(opened.board),
         }
       : null;
+
+  // Only this board is here, so cards on others are left out, and it says so.
+  const grouping = {
+    groups: new Groups(
+      opened ? [{ projectId: id, name: opened.board.title, cards: opened.cards, columns }] : [],
+    ),
+    can: !!opened,
+    partly: false,
+    open: (f: Found) => setParams({ card: f.card.id }),
+  };
 
   const page = (
     <KarmScreen wide>
@@ -318,7 +329,9 @@ function BoardPage({
   );
   return (
     <ColumnsContext.Provider value={columns}>
-      <PublishingContext.Provider value={publishing}>{page}</PublishingContext.Provider>
+      <PublishingContext.Provider value={publishing}>
+        <GroupingContext.Provider value={grouping}>{page}</GroupingContext.Provider>
+      </PublishingContext.Provider>
     </ColumnsContext.Provider>
   );
 }

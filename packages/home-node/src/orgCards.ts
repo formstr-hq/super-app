@@ -22,6 +22,7 @@ import {
   draftOf,
   FIELDS,
   fieldsOf,
+  GROUPING,
   readRemote,
   withRanks,
   type Field,
@@ -115,6 +116,8 @@ export class OrgCards {
     const was = JSON.stringify(boards.get(projectId));
     boards.replaceColumns(projectId, columnsOn(board));
 
+    /** An older app refuses changes with these in them. They wait here until it's updated. */
+    const waits = params.grouping === true ? [] : GROUPING;
     const agreed = { ...state.agreed };
     const requests: OrgRequest[] = [];
     /** Asks for it, unless the person said no. */
@@ -150,7 +153,12 @@ export class OrgCards {
           continue;
         }
         const agent = card.author?.agent;
-        const { extraTags, ...rest } = draftOf(fields, FIELDS, card, me);
+        const { extraTags, ...rest } = draftOf(
+          fields,
+          FIELDS.filter((f) => !waits.includes(f)),
+          card,
+          me,
+        );
         const draft = {
           ...rest,
           extraTags: [
@@ -173,13 +181,14 @@ export class OrgCards {
         ["status", STATUS],
         ["content", CONTENT],
       ] as const) {
-        const own = changed.filter((f) => group.includes(f));
+        const own = changed.filter((f) => group.includes(f) && !waits.includes(f));
         if (!own.length) continue;
         const draft = draftOf(fields, own, card, me);
         const id = idOf(card.id, draft);
         if (!sent.has(id) && wanted({ id, cardId: card.id, kind, draft }, card.title))
           asked.push(...own);
       }
+      asked.push(...changed.filter((f) => waits.includes(f)));
       if (asked.length)
         incoming.set(card.id, {
           ...r,

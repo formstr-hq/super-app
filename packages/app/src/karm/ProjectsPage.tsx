@@ -5,15 +5,20 @@ import { useNavigate } from "react-router-dom";
 
 import { useAuthStore } from "../stores";
 
+import { AgentAccessDialog } from "./AgentAccess";
 import { useAgentStore } from "./agentStore";
+import { useBoards } from "./boards";
 import { Unread } from "./chat/OrgChat";
+import { readColumns } from "./columns";
+import { progressText } from "./EpicRow";
+import { Groups } from "./epics";
 import { savedHomeNode } from "./homeNodeLink";
 import { Invitations } from "./Invitations";
 import { ConnectPrompt, KarmScreen } from "./KarmScreen";
 import { OrgProjects, OrgSwitcher } from "./Organizations";
 import { PERSONAL, useOrgsStore } from "./orgs";
 import { ProjectDialog } from "./ProjectDialog";
-import { SearchField } from "./projectParts";
+import { SearchField, Section } from "./projectParts";
 import { matches, type Project } from "./projects";
 import { OldBoards, SharedProjects, SharedProjectsList, useSharedProjects } from "./SharedProjects";
 import { coordinateOf } from "./sharing";
@@ -80,6 +85,7 @@ export function ProjectsPage() {
   return (
     <KarmScreen>
       {(pubkey || projects) && <OrgSwitcher />}
+      {!!projects?.length && <AcrossProjects projects={projects} />}
       {pubkey && chosen !== PERSONAL ? (
         <OrgProjects key={chosen} org={orgs.find((o) => o.id === chosen)} />
       ) : projects ? (
@@ -88,6 +94,63 @@ export function ProjectsPage() {
         <ProjectsUnavailable />
       )}
     </KarmScreen>
+  );
+}
+
+/** What's about several projects: which ones agents can use, and epics with cards in more than one. */
+function AcrossProjects({ projects }: { projects: Project[] }) {
+  const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
+  const withBoards = projects.filter((p) => p.cards);
+  const { boards } = useBoards(withBoards.map((p) => p.id));
+  const groups = new Groups(
+    withBoards.flatMap((p) => {
+      const b = boards[p.id];
+      return b
+        ? [{ projectId: p.id, name: p.name, cards: b.cards, columns: readColumns(b.columns) }]
+        : [];
+    }),
+  );
+  const epics = groups
+    .epics()
+    .filter((f) => !f.finished)
+    .map((f) => ({
+      f,
+      names: [...new Set([f.project, ...groups.work(f.card.id).map((c) => c.project)])],
+    }))
+    .filter(({ names }) => names.length > 1);
+  return (
+    <Box sx={{ mb: 2 }}>
+      <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
+        <Button size="small" color="inherit" onClick={() => setOpen(true)}>
+          Projects agents can use
+        </Button>
+      </Box>
+      {epics.length > 0 && (
+        <Section title="Epics across projects">
+          {epics.map(({ f, names }) => (
+            <ButtonBase
+              key={`${f.projectId} ${f.card.id}`}
+              onClick={() => navigate(`/projects/${f.projectId}?tab=board&card=${f.card.id}`)}
+              sx={{ display: "flex", width: "100%", textAlign: "left", gap: 1, px: 1, py: 1 }}
+            >
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography noWrap sx={{ fontWeight: 600, fontSize: 14.5 }}>
+                  {f.card.title}
+                </Typography>
+                <Typography noWrap sx={{ fontSize: 13, color: "text.secondary" }}>
+                  {names.join(", ")}
+                </Typography>
+              </Box>
+              <Typography sx={{ fontSize: 13, color: "text.secondary", flexShrink: 0 }}>
+                {progressText(groups.progress(f.card.id))}
+              </Typography>
+            </ButtonBase>
+          ))}
+        </Section>
+      )}
+      {open && <AgentAccessDialog projects={projects} onClose={() => setOpen(false)} />}
+    </Box>
   );
 }
 

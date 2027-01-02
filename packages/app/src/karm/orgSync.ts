@@ -13,7 +13,7 @@ import { useAuthStore } from "../stores";
 
 import { karmRequest, useAgentStore } from "./agentStore";
 import { useOrgAsks, type Ask, type AskAnswer } from "./askStore";
-import { replyToCard, type CardWrites } from "./boards";
+import { replyToCard, seenTitle, type CardWrites } from "./boards";
 import { columnsOn } from "./columns";
 import {
   allowCard,
@@ -49,6 +49,8 @@ const exactly = (r: OrgRequest) => JSON.stringify(r);
 function forComputer({ board, raw, comments }: SharedBoard) {
   const person = (pubkey: string) => personOf(board, pubkey);
   return {
+    /** This app can show and sign how cards belong together. */
+    grouping: true,
     board: {
       columns: board.columns,
       admins: board.admins,
@@ -270,6 +272,10 @@ async function syncNow(
           columnName: (id) => columns.find((c) => c.id === id)?.name ?? id,
           me: pubkey,
           personName: (p) => (p === pubkey ? "You" : profileName(p)),
+          titleOf: (id) =>
+            cards.get(id)?.title ??
+            requests.find((r) => r.kind === "create" && r.cardId === id)?.draft.title ??
+            seenTitle(id),
         }),
       })),
     );
@@ -297,6 +303,15 @@ export function syncOrgProject(projectId: string, answers: Answers = {}): Promis
     done.catch(() => {}),
   );
   return done;
+}
+
+/** One answer to several questions about the same project, all of them shown. */
+export function answerAsks(asks: Ask[], answer: "once" | "deny"): Promise<void> {
+  const requests = asks.map((a) => a.request);
+  return syncOrgProject(
+    asks[0].projectId,
+    answer === "deny" ? { denied: requests } : { once: requests },
+  );
 }
 
 export function answerAsk(ask: Ask, answer: AskAnswer): Promise<void> {

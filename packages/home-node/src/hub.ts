@@ -44,11 +44,19 @@
 import type { RunAgent } from "@formstr/nostr-transport";
 
 import { AcceptedMessages } from "./acceptedMessages.js";
+import { AgentAccess } from "./agentAccess.js";
 import { AgentModels, modelChoice, type SessionSetup } from "./agentModels.js";
 import { hasPromptAttachments, savePromptAttachments } from "./attachments.js";
 import { accountName } from "./authors.js";
 import type { BoardStore } from "./boards.js";
-import { answerMcp, isKarmTool, MCP_NAME, newToken, type AgentTools } from "./boardTools.js";
+import {
+  answerMcp,
+  isKarmTool,
+  MCP_NAME,
+  newToken,
+  type AgentBoard,
+  type AgentTools,
+} from "./boardTools.js";
 import { BotRequests } from "./botRequests.js";
 import { CardWork, type Said, type Started, type TurnEnd } from "./cardWork.js";
 import type { ConnectionStore } from "./connections.js";
@@ -241,6 +249,8 @@ export interface HubOptions {
   botRequestsFile?: string;
   /** Which conversations are for somebody else. In memory only if not given. */
   forOthers?: ForOthers;
+  /** Which projects agents elsewhere can use (`_karm/projects/access`). In memory only if not given. */
+  access?: AgentAccess;
   /** Projects shared with other people (`_karm/share/*`), once the hub can announce changes. */
   /** How long an organization's changes wait before the person is notified. */
   waitingMs?: number;
@@ -321,6 +331,10 @@ export class AgentHub {
   private readonly models: AgentModels;
   private readonly accepted: AcceptedMessages;
   private readonly forOthers: ForOthers;
+  private readonly access: AgentAccess;
+  /** "conversation project": other projects a conversation may change, and questions about that. */
+  private readonly mayWrite = new Set<string>();
+  private readonly askingFor = new Map<string, Promise<boolean>>();
   /** Organizations' projects with changes that wait for the person. */
   private readonly waitingFor = new Map<
     string,
@@ -332,6 +346,7 @@ export class AgentHub {
     this.accepted = opts.accepted ?? new AcceptedMessages();
     this.models = opts.models ?? new AgentModels();
     this.notifications = opts.notifications ?? new NotificationStore();
+    this.access = opts.access ?? new AgentAccess();
     this.forOthers = opts.forOthers ?? new ForOthers(undefined, opts.connections?.withheld());
     if (opts.drive)
       this.drive = new DriveTools(opts.drive, {
@@ -349,6 +364,7 @@ export class AgentHub {
             say: (sessionId, blocks) => this.say(sessionId, blocks),
             busy: (sessionId) => !!this.sessions.get(sessionId)?.busy,
             forOther: (sessionId) => this.forOthers.has(sessionId),
+            usable: (projectId) => this.usable(projectId),
             isMember: async (projectId, pubkey) => !!(await this.team?.isMember(projectId, pubkey)),
             unpublished: (projectId) => this.team?.unpublished?.(projectId),
             denied: (projectId) =>
@@ -458,12 +474,20 @@ export class AgentHub {
     const sessionId = [...this.tokens].find(([, t]) => t === token)?.[0];
     // Looked up each time: the person may add the conversation to a project, or take it out, any time.
     const projectId = grant.projectId ?? (sessionId ? this.cards?.boardFor(sessionId) : undefined);
-    const board =
-      projectId && this.cards
-        ? this.cards.agentBoard(projectId, grant.agent, sessionId)
-        : undefined;
+    // Somebody else's work here stays in the project it was started in.
+    const own = !!sessionId && !this.forOthers.has(sessionId);
+    const reach = own ? this.usable(projectId) : projectId ? [projectId] : [];
+    const at = (id: string) => this.cards!.agentBoard(id, grant.agent, sessionId, reach);
+    const board = projectId && this.cards ? at(projectId) : undefined;
     const tools: AgentTools = {
       ...(board ? { board } : {}),
+      ...(own && this.cards
+        ? {
+            others: () => reach.filter((id) => id !== projectId).map(at),
+            mayChange: (other: AgentBoard, what: string) =>
+              this.mayChange(sessionId, projectId, other, what),
+          }
+        : {}),
       notify: (input) => {
         this.notify({
           ...input,
@@ -491,6 +515,94 @@ export class AgentHub {
       }),
     };
     return answerMcp(tools, msg);
+  }
+
+  /**
+   * The projects a conversation of the person's own can use: the one it's in, and
+   * others that are open to agents. Another account's stay out, as its work isn't
+   * to be mixed with this one's.
+   */
+  private usable(projectId: string | undefined): string[] {
+    const store = this.opts.projects;
+    if (!store) return [];
+    const home = projectId ? store.find(projectId) : undefined;
+    const mine = (p: Project) => {
+      if (!home?.account || !p.account) return true;
+      return p.account.pubkey === home.account.pubkey;
+    };
+    const others = store
+      .list()
+      .filter(
+        (p) =>
+          p.id !== projectId &&
+          this.access.open(p.id) &&
+          mine(p) &&
+          // One whose account was taken off this computer can't be written to as anyone.
+          (!p.account || !!store.accountOf(p.id)) &&
+          !this.team?.status(p.id)?.removed,
+      )
+      .map((p) => p.id);
+    return [...(projectId ? [projectId] : []), ...others];
+  }
+
+  /**
+   * Before an agent changes another project's board that other people see: ask
+   * the person, once per conversation. Not where their app asks about each change anyway.
+   */
+  private async mayChange(
+    sessionId: string,
+    from: string | undefined,
+    board: AgentBoard,
+    what: string,
+  ): Promise<void> {
+    const to = board.projectId;
+    if (this.cards?.reviews(sessionId))
+      throw new Error(
+        "You're reviewing a card. Say what you found on that card, and leave other projects alone.",
+      );
+    if (!board.shared() || this.asksApp(to)) return;
+    if (from && this.access.allowed(from, to)) return;
+    const key = `${sessionId} ${to}`;
+    if (this.mayWrite.has(key)) return;
+    // An agent that gave up waiting and tries again gets the answer to the same question.
+    const asking = this.askingFor.get(key) ?? this.askToChange(sessionId, from, board, what);
+    this.askingFor.set(key, asking);
+    try {
+      if (await asking) return;
+    } finally {
+      if (this.askingFor.get(key) === asking) this.askingFor.delete(key);
+    }
+    throw new Error(
+      `The person didn't allow changes to ${board.name}. Don't try again unless they ask you to.`,
+    );
+  }
+
+  private async askToChange(
+    sessionId: string,
+    from: string | undefined,
+    { projectId: to, name }: AgentBoard,
+    what: string,
+  ): Promise<boolean> {
+    const home = from && this.opts.projects?.find(from).name;
+    const { answer } = this.askOwn(
+      sessionId,
+      {
+        wants: `${what} ${name}`,
+        detail:
+          `${name} is another project. Other people on it see what's changed there.` +
+          // An app that's too old to say so on the button.
+          (home ? ` "Always" is for every conversation in ${home}, until you take it back.` : ""),
+        always: !!from,
+      },
+      { once: "Allow in this conversation", always: `Always from ${home}` },
+    );
+    const said = (await answer)?.option;
+    if (said !== "once" && said !== "always") return false;
+    // Hidden from agents, or gone, while the question was open.
+    if (!this.usable(from).includes(to)) return false;
+    this.mayWrite.add(`${sessionId} ${to}`);
+    if (said === "always" && from) this.access.allow(from, to);
+    return true;
   }
 
   /**
@@ -1611,6 +1723,11 @@ export class AgentHub {
       switch (msg.method) {
         case "_karm/projects/list":
           return reply({ result: { projects: this.projectList() } });
+        case "_karm/projects/access":
+          return reply({ result: this.access.settings() });
+        case "_karm/projects/change_access":
+          reply({ result: this.access.change(params) });
+          break;
         case "_karm/projects/accounts":
           return reply({ result: { accounts: store.accounts() } });
         case "_karm/projects/folders":
@@ -1644,6 +1761,7 @@ export class AgentHub {
           store.remove(params.id);
           this.team?.forget(String(params.id));
           this.cards?.removeProject(params.id);
+          this.access.forget(String(params.id));
           reply({ result: {} });
           break;
         case "_karm/projects/keep":
@@ -2093,7 +2211,12 @@ export class AgentHub {
   // ── the person's Drive ─────────────────────────────────────────────────
 
   /** A question of Karm's own about what an agent wants. Never answered for the person. */
-  private askOwn(sessionId: string, q: Question): { answer: Promise<Answer | null>; drop(): void } {
+  private askOwn(
+    sessionId: string,
+    q: Question,
+    /** What the answers are called, when it isn't about the person's Drive. */
+    names?: { once: string; always: string },
+  ): { answer: Promise<Answer | null>; drop(): void } {
     const agent = this.sessions.get(sessionId)?.agent;
     if (!agent) throw new Error("This conversation isn't open in Karm.");
     const key = this.nextId("perm");
@@ -2114,14 +2237,21 @@ export class AgentHub {
           rawInput: { path: q.detail },
         },
         options: [
-          { optionId: "once", name: "Allow once", kind: "allow_once" },
+          { optionId: "once", name: names?.once ?? "Allow once", kind: "allow_once" },
           ...(q.always
-            ? [{ optionId: "always", name: "Always in this conversation", kind: "allow_always" }]
+            ? [
+                {
+                  optionId: "always",
+                  name: names?.always ?? "Always in this conversation",
+                  kind: "allow_always",
+                },
+              ]
             : []),
           { optionId: "no", name: "Deny", kind: "reject_once" },
         ],
         // Tells the app that a yes also lets this conversation use its login for Drive.
-        _meta: { karm: { drive: true } },
+        // `named`: the app shows what the answers are called, as they mean something else here.
+        _meta: { karm: names ? { named: true } : { drive: true } },
       },
       sentTo: new Map(),
       own,

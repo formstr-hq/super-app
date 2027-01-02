@@ -23,14 +23,16 @@ import {
   CardWritesContext,
   saveColumns,
   useBoard,
+  useBoards,
   useCardActivity,
   type ProjectCard,
 } from "./boards";
 import { useChatStore } from "./chat/chatStore";
 import { ProjectChat } from "./chat/ProjectChat";
-import { ColumnsContext, type Column } from "./columns";
+import { ColumnsContext, readColumns, type Column } from "./columns";
 import { ago } from "./ConversationList";
 import { DeleteProject } from "./DeleteProject";
+import { Groups, GroupingContext, type Found } from "./epics";
 import { FolderField } from "./FolderPicker";
 import { savedHomeNode } from "./homeNodeLink";
 import { KarmScreen } from "./KarmScreen";
@@ -362,6 +364,36 @@ export function ProjectPage() {
     [id, orgId, coordinate, owner, removed],
   );
   const board = useBoard(id ?? "", own?.move);
+  /** Other boards are only read when something here may be about them. */
+  const across =
+    board.canGroup &&
+    params.get("tab") === "board" &&
+    (!!params.get("card") || !!board.cards?.some((c) => c.kind || c.parent || c.after?.length));
+  const others = across ? (projects ?? []).filter((p) => p.id !== id && p.cards) : [];
+  const more = useBoards(others.map((p) => p.id));
+  const grouping = {
+    groups: new Groups([
+      ...(id && project && board.cards
+        ? [{ projectId: id, name: project.name, cards: board.cards, columns: board.columns }]
+        : []),
+      ...others.flatMap((p) => {
+        const there = more.boards[p.id];
+        return there
+          ? [
+              {
+                projectId: p.id,
+                name: p.name,
+                cards: there.cards,
+                columns: readColumns(there.columns),
+              },
+            ]
+          : [];
+      }),
+    ]),
+    can: board.canGroup,
+    partly: more.loading || more.failed.length > 0,
+    open: (f: Found) => navigate(`/projects/${f.projectId}?tab=board&card=${f.card.id}`),
+  };
   const bots = useBots(removed ? undefined : orgId);
   const onComputer = useContext(CardWritesContext);
   const mayChange = useMayChangeColumns(project, params.get("tab") === "board");
@@ -654,7 +686,9 @@ export function ProjectPage() {
   return (
     <ColumnsContext.Provider value={board.columns}>
       <PublishingContext.Provider value={publishing}>
-        <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
+        <GroupingContext.Provider value={grouping}>
+          <CardWritesContext.Provider value={own ?? onComputer}>{page}</CardWritesContext.Provider>
+        </GroupingContext.Provider>
       </PublishingContext.Provider>
     </ColumnsContext.Provider>
   );

@@ -12,6 +12,7 @@ import { join } from "node:path";
 
 import type { Account, Author } from "./authors.js";
 import { checkColumns, readColumns, type Column, type FixedColumn } from "./columns.js";
+import { cleanAfter, cleanParent, type Place } from "./epics.js";
 
 export interface CardLink {
   id: string;
@@ -104,6 +105,12 @@ export interface Card {
    */
   titleBy?: Author[];
   descriptionBy?: Author[];
+  /** An epic holds other cards (epics.ts). Unset: an ordinary card. */
+  kind?: "epic";
+  /** The epic it's part of, which may be on another project's board. */
+  parent?: string;
+  /** Cards that have to be finished first, on any board. */
+  after?: string[];
   /** The id of one of the board's columns. */
   column: string;
   /** The people it's assigned to, by public key, on a shared board. Starts nothing on anyone's computer. */
@@ -282,6 +289,24 @@ function textBy(before: Author[] | undefined, author: Author): Author[] | undefi
   return [...others, author].slice(-MAX_EDITORS);
 }
 
+/**
+ * How a card is placed once `input` is saved: what it doesn't mention stays, and
+ * null or nothing takes it away. Whether that's possible is for Groups.check.
+ */
+export function placeOf(input: Record<string, unknown>, before: Place = {}): Place {
+  const kind = input.kind === undefined ? before.kind : input.kind === "epic" ? "epic" : undefined;
+  const parent = input.parent === undefined ? before.parent : cleanParent(input.parent);
+  if (input.parent && !parent) throw new Error("That isn't a card's id.");
+  const after = input.after === undefined ? (before.after ?? []) : cleanAfter(input.after);
+  if (Array.isArray(input.after) && after.length < new Set(input.after).size)
+    throw new Error("Those aren't all cards' ids, or there are too many.");
+  return {
+    ...(kind ? { kind } : {}),
+    ...(parent ? { parent } : {}),
+    ...(after.length ? { after } : {}),
+  };
+}
+
 export class BoardStore {
   private readonly boards = new Map<string, BoardFile>();
 
@@ -368,6 +393,7 @@ export class BoardStore {
       description,
       ...(known(author) ? { author, titleBy: [author] } : {}),
       ...(known(author) && description ? { descriptionBy: [author] } : {}),
+      ...placeOf(input),
       column,
       links: [],
       comments: [],
@@ -393,6 +419,8 @@ export class BoardStore {
       change.description = text(input.description, "description");
     const card = this.card(projectId, cardId);
     const { editors = [] } = card;
+    const { kind, parent, after } = placeOf(input, card);
+    Object.assign(change, { kind, parent, after });
     const retitled = (change.title ?? card.title) !== card.title;
     const rewritten = (change.description ?? card.description) !== card.description;
     if (retitled) change.titleBy = textBy(card.titleBy, author);

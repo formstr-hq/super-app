@@ -11,6 +11,7 @@ import { getPublicKey, nip19 } from "nostr-tools";
 
 import { AcceptedMessages } from "./acceptedMessages.js";
 import { startAdminServer } from "./admin/server.js";
+import { AgentAccess } from "./agentAccess.js";
 import { AgentModels } from "./agentModels.js";
 import { trackAgents } from "./agents.js";
 import { leaveAppImage } from "./appImage.js";
@@ -85,6 +86,7 @@ const PRIVATE_FILES = [
   "agent-key.json",
   "connections.json",
   "for-others.json",
+  "agent-access.json",
   "run-access.json",
   "file-copies.json",
   "projects.json",
@@ -241,6 +243,9 @@ function main(): void {
     mcpUrl: `${toUrl(adminHost === "::" ? "127.0.0.1" : adminHost, cfg.admin.port)}${MCP_PATH}`,
     connections,
     forOthers,
+    access: new AgentAccess(join(dirname(cfg.path), "agent-access.json"), (line) =>
+      console.error(line),
+    ),
     drive: new FormstrDrive(),
     files,
     pages: () => pagesServer(resolve(dirname(cfg.path), "agent-key.json")),

@@ -27,6 +27,7 @@ import {
   type DriveFileRef,
 } from "./boards.js";
 import { readColumns, type Column } from "./columns.js";
+import { cleanAfter, cleanParent } from "./epics.js";
 
 export interface SharedRecording {
   commentId: string;
@@ -48,6 +49,9 @@ export interface SharedFields {
   media: SharedRecording[];
   agent: { id: string; for?: Account; name?: string; model?: string; until?: string } | null;
   review: { agent: string; account?: Account } | null;
+  kind: "epic" | null;
+  parent: string | null;
+  after: string[];
 }
 export type Field = keyof SharedFields;
 export const FIELDS: Field[] = [
@@ -59,7 +63,12 @@ export const FIELDS: Field[] = [
   "media",
   "agent",
   "review",
+  "kind",
+  "parent",
+  "after",
 ];
+/** How cards belong together. An app that's too old to show these won't sign them. */
+export const GROUPING: Field[] = ["kind", "parent", "after"];
 
 const MAX_SHARED_MEDIA = 50;
 
@@ -159,6 +168,9 @@ export function fieldsOf(card: Card): SharedFields {
           ...(card.review.account ? { account: plain(card.review.account) } : {}),
         }
       : null,
+    kind: card.kind ?? null,
+    parent: card.parent ?? null,
+    after: cleanAfter(card.after),
   };
 }
 
@@ -168,9 +180,16 @@ export const changedFields = (
   agreed: SharedFields,
   there: SharedFields,
 ): Field[] => {
-  // Saved before cards could be assigned or hold Drive recordings: nobody/none were,
-  // so what others did since comes in.
-  const before = { ...agreed, assignees: agreed.assignees ?? [], media: agreed.media ?? [] };
+  // Saved before cards could be assigned, hold Drive recordings or be in an epic:
+  // nobody/none were, so what others did since comes in.
+  const before = {
+    ...agreed,
+    assignees: agreed.assignees ?? [],
+    media: agreed.media ?? [],
+    kind: agreed.kind ?? null,
+    parent: agreed.parent ?? null,
+    after: agreed.after ?? [],
+  };
   return FIELDS.filter((f) => !same(here[f], before[f]) && !same(here[f], there[f]));
 };
 
@@ -230,6 +249,12 @@ export function draftOf(fields: SharedFields, only: Field[], card: Card, me: Acc
             ]
           : ["karm-agent"],
       );
+    } else if (field === "kind") {
+      extraTags.push(fields.kind ? ["karm-kind", fields.kind] : ["karm-kind"]);
+    } else if (field === "parent") {
+      extraTags.push(fields.parent ? ["karm-parent", fields.parent] : ["karm-parent"]);
+    } else if (field === "after") {
+      extraTags.push(["karm-after", ...fields.after]);
     } else {
       extraTags.push(
         fields.review
@@ -388,6 +413,9 @@ export function readRemote(
         review: review?.[1]
           ? { agent: cut(review[1], 100), ...mentioned(review[2], review[3]) }
           : null,
+        kind: tag("karm-kind")?.[1] === "epic" ? "epic" : null,
+        parent: cleanParent(tag("karm-parent")?.[1]) ?? null,
+        after: cleanAfter(tag("karm-after")?.slice(1)),
       },
       author: { ...(agentName ? { agent: agentName } : {}), account: account(card.authorPubkey) },
       titleBy: by("title", "karm-title-by"),
@@ -487,6 +515,10 @@ function merge(card: Card, started: Card, r: RemoteCard, me: Account): Card {
     // No conversation here: it's on another computer.
     else next.review = { ...r.fields.review, sessionId: "" };
   }
+  if (take("kind") && mark()) next.kind = r.fields.kind ?? undefined;
+  if (take("parent") && mark()) next.parent = r.fields.parent ?? undefined;
+  if (take("after") && mark()) next.after = r.fields.after.length ? r.fields.after : undefined;
+  for (const key of ["kind", "parent", "after"] as const) if (!next[key]) delete next[key];
 
   const known = new Map(card.comments.map((c) => [c.id, c]));
   const comments = [...card.comments];

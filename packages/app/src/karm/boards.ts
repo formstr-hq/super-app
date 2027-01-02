@@ -130,8 +130,21 @@ export interface CardComment {
   media?: CardMedia[];
 }
 
+/** Where a card belongs (epics.ts). Null takes it out; what's left out stays. */
+export interface PlaceChange {
+  kind?: "epic" | null;
+  parent?: string | null;
+  after?: string[];
+}
+
 export interface ProjectCard {
   id: string;
+  /** An epic holds other cards. */
+  kind?: "epic";
+  /** The epic it's part of, maybe on another project's board. */
+  parent?: string;
+  /** Cards that have to be finished first. */
+  after?: string[];
   title: string;
   description: string;
   /** Who added it, if known. */
@@ -177,12 +190,12 @@ const board =
 export const addCard = (
   projectId: string,
   /** With an `id`, trying again never adds it twice. */
-  card: { id?: string; title: string; description?: string; column?: string },
-) => board("add")(projectId, card);
+  card: { id?: string; title: string; description?: string; column?: string } & PlaceChange,
+) => board("add")(projectId, { ...card });
 export const updateCard = (
   projectId: string,
   cardId: string,
-  change: { title?: string; description?: string },
+  change: { title?: string; description?: string } & PlaceChange,
 ) => board("update")(projectId, { cardId, ...change });
 export const moveCard = (projectId: string, cardId: string, column: string, index?: number) =>
   board("move")(projectId, { cardId, column, index });
@@ -325,7 +338,18 @@ interface Seen {
   unpublished?: Record<string, Unpublished>;
   /** Missing if its Karm is too old for columns of your own. */
   columns?: Column[];
+  /** Its Karm can keep epics. */
+  grouping?: boolean;
 }
+
+/** A card on any board seen since the app started, to show what an id is. */
+export const seenTitle = (cardId: string): string | undefined => {
+  for (const { cards } of seen.values()) {
+    const card = cards.find((c) => c.id === cardId);
+    if (card) return card.title;
+  }
+  return undefined;
+};
 
 /** The board of a project, kept up to date. */
 export function useBoard(
@@ -389,6 +413,7 @@ export function useBoard(
     unpublished: board?.unpublished,
     columns,
     canHaveColumns: !!board?.columns,
+    canGroup: !!board?.grouping,
     problem,
     move,
     reload,
