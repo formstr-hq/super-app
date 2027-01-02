@@ -36,8 +36,10 @@ import { generateSecretKey, nip19 } from "nostr-tools";
 import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 
+import { ConnectionLost } from "../ai/acp/jsonrpc";
 import { lockKey, unlockKey } from "../auth/recoveryKey";
-import { useAuthStore, useSettingsStore } from "../stores";
+import { useAuthStore } from "../stores";
+import { useSettingsStore } from "../stores/settingsStore";
 
 import { karmRequest, useAgentStore } from "./agentStore";
 import {
@@ -767,43 +769,49 @@ export function useBots(orgId: string | undefined): BoardBot[] {
 
 /**
  * Whether the computer in use is already this account's bot in an organization.
- * `undefined` while asking it; false when none is connected or it can't be told.
+ * `undefined` while asking it or after a lost connection (with no earlier
+ * answer); false when none is connected or it isn't in. A computer too old to
+ * name its bot falls back to the account having any bot in the organization.
  */
 export function useComputerInOrg(orgId: string | undefined): boolean | undefined {
   const version = useOrgsStore((s) => s.version);
   const account = useOrgsStore((s) => s.account);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const trouble = useAgentStore((s) => s.trouble);
   const node = useSettingsStore((s) => s.activeHomeNodeNpub);
   const at = `${orgId}:${account}:${node}:${connected}`;
-  const [asked, setAsked] = useState<{ at: string; pubkey: string | null }>();
+  const [asked, setAsked] = useState<{
+    at: string;
+    answer: { pubkey: string } | "unsupported" | null;
+  }>();
   useEffect(() => {
-    if (!orgId || !account || !connected) {
-      setAsked(undefined);
-      return;
-    }
+    if (!orgId || !account || !connected || trouble) return;
     let over = false;
     void karmRequest<{ pubkey?: string }>("share/org-bot", { org: orgId, account }).then(
       (res) => {
-        if (!over) setAsked({ at, pubkey: res?.pubkey ?? null });
+        if (!over) setAsked({ at, answer: res?.pubkey ? { pubkey: res.pubkey } : null });
       },
-      () => {
-        // An older computer, or one that doesn't have this account.
-        if (!over) setAsked({ at, pubkey: null });
+      (e) => {
+        if (over || e instanceof ConnectionLost) return;
+        setAsked({ at, answer: oldKarm(e) ? "unsupported" : null });
       },
     );
     return () => {
       over = true;
     };
-  }, [at, orgId, account, connected]);
+  }, [at, orgId, account, connected, trouble]);
   return useMemo(() => {
     if (!orgId || !account || !connected) return false;
     if (asked?.at !== at) return undefined;
-    if (!asked.pubkey) return false;
+    const answer = asked.answer;
+    if (answer === null) return false;
     const org = get().orgs.find((o) => o.id === orgId);
     if (!org?.ready) return false;
+    if (answer === "unsupported")
+      return org.members().some((m) => m.bot && m.computerOf === account);
     return org
       .members()
-      .some((m) => m.bot && m.computerOf === account && m.pubkey === asked.pubkey);
+      .some((m) => m.bot && m.computerOf === account && m.pubkey === answer.pubkey);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- it changes in place; the version says when
   }, [orgId, account, connected, at, asked, version]);
 }

@@ -13,6 +13,7 @@ export function AddComputer({ org, boxed }: { org: Org; boxed?: boolean }) {
   useOrgsStore((s) => s.version);
   const me = useOrgsStore((s) => s.account);
   const connected = useAgentStore((s) => s.status === "ready" || s.status === "working");
+  const projects = useAgentStore((s) => s.projects);
   const inOrg = useComputerInOrg(org.id);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -25,16 +26,6 @@ export function AddComputer({ org, boxed }: { org: Org; boxed?: boolean }) {
     ) : (
       <Box sx={{ mt: 2 }}>{children}</Box>
     );
-  if (inOrg) {
-    return wrap(
-      <Typography sx={{ fontSize: 14 }}>
-        {savedHomeNode()?.name ?? "This computer"} is already in {org.name} as your bot.
-      </Typography>,
-    );
-  }
-  // Asking this computer which bot key it uses.
-  if (inOrg === undefined) return null;
-  const removed = org.removedBots().some((b) => b.computerOf === me);
   const add = async () => {
     setBusy(true);
     setProblem(null);
@@ -46,6 +37,45 @@ export function AddComputer({ org, boxed }: { org: Org; boxed?: boolean }) {
       setBusy(false);
     }
   };
+  if (inOrg) {
+    // Projects with changes waiting for the person stay with the app until answered.
+    const left = (projects ?? []).filter(
+      (p) => p.shared?.org === org.id && !p.shared.bot && p.account?.pubkey === me,
+    ).length;
+    return wrap(
+      <>
+        <Typography sx={{ fontSize: 14 }}>
+          {savedHomeNode()?.name ?? "This computer"} is already in {org.name} as your bot.
+        </Typography>
+        {left > 0 && (
+          <>
+            <Typography sx={{ mt: 0.5, fontSize: 13, color: "text.secondary" }}>
+              Your bot doesn’t work on{" "}
+              {left === 1 ? "one of your projects" : `${left} of your projects`} here yet. Answer
+              the changes waiting for your OK, then add it there.
+            </Typography>
+            <Button
+              variant="outlined"
+              size="small"
+              disabled={busy || !connected}
+              onClick={() => void add()}
+              sx={{ mt: 1 }}
+            >
+              {busy
+                ? "Adding your bot…"
+                : left === 1
+                  ? "Add your bot to that project"
+                  : "Add your bot to those projects"}
+            </Button>
+          </>
+        )}
+        <Problem text={problem} />
+      </>,
+    );
+  }
+  // Asking this computer which bot key it uses.
+  if (inOrg === undefined) return null;
+  const removed = org.removedBots().some((b) => b.computerOf === me);
   const inner = (
     <>
       <Button
