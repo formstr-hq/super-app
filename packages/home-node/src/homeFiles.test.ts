@@ -365,3 +365,30 @@ it("says so when a file that goes by way of a server changed, and sends nothing"
   expect(await files.pieces({ id: view.id, numbers: [0], server })).toEqual({ changed: true });
   expect(b.transport.upload).not.toHaveBeenCalled();
 });
+
+it("finds the photos and videos a message names, where the agent works and elsewhere", async () => {
+  const shop = join(dir, ".sites/shop");
+  mkdirSync(join(shop, ".karm/shots"), { recursive: true });
+  mkdirSync(join(shop, ".git"));
+  for (const f of [
+    join(shop, ".karm/shots/new page.png"),
+    join(shop, ".git/a.png"),
+    join(shop, "demo.mp4"),
+    join(home, "Photos/cat.jpg"),
+    join(home, ".ssh/a.png"),
+    join(dir, "other/a.png"),
+  ])
+    writeFileSync(f, "x");
+  const text = [
+    `Saved \`${shop}/.karm/shots/new page.png\` and demo.mp4, again as ./demo.mp4.`,
+    "Also ~/Photos/cat.jpg, gone.png and https://example.com/web.png",
+    `Not .git/a.png, ~/.ssh/a.png or ${dir}/other/a.png`,
+  ].join("\n");
+  const { files: found } = await files.find(text, shop);
+  expect(found.map((f) => f.name).sort()).toEqual(["cat.jpg", "demo.mp4", "new page.png"]);
+  for (const f of found) expect((await files.view(f.path)).size).toBe(1);
+  // A .karm that isn't a project's stays hidden.
+  mkdirSync(join(home, ".karm"));
+  writeFileSync(join(home, ".karm/a.png"), "x");
+  expect(await files.find("~/.karm/a.png", home)).toEqual({ files: [] });
+});

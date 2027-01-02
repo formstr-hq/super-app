@@ -41,7 +41,17 @@ import {
 } from "@formstr/drive-sdk";
 import { finalizeEvent, generateSecretKey, getPublicKey, type EventTemplate } from "nostr-tools";
 
+import { extractMediaPaths } from "./cardMedia.js";
+
 const MAX_LISTED = 500;
+/** Photos and videos looked up for one message. */
+const MAX_FOUND = 12;
+/** What the app can show: TYPES in app/src/karm/viewFile.ts. */
+const SHOWABLE = [
+  ...["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg"],
+  ...["mp4", "m4v", "mov", "webm", "mkv", "ogv"],
+  ...["mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac"],
+];
 /** Copies are encrypted in memory. */
 const MAX_COPY = 100 * 1024 * 1024;
 const CHUNK = 256 * 1024;
@@ -190,6 +200,8 @@ export class HomeFiles {
     switch (method) {
       case "_karm/files/list":
         return this.list(params.path);
+      case "_karm/files/find":
+        return this.find(params.text, params.folder);
       case "_karm/files/offer":
         return this.offer(params.path);
       case "_karm/files/view":
@@ -253,6 +265,29 @@ export class HomeFiles {
         path: this.short(resolve(this.expand(s.path))),
       })),
     };
+  }
+
+  /** The photos, videos and sounds a message names that are here and may be shown. */
+  async find(text: unknown, folder: unknown): Promise<{ files: HomeEntry[] }> {
+    if (typeof text !== "string" || typeof folder !== "string") return { files: [] };
+    const rules = await this.rules();
+    const files = new Map<string, HomeEntry>();
+    for (const named of extractMediaPaths(text.slice(0, 20_000), SHOWABLE).slice(0, MAX_FOUND))
+      try {
+        const { path } = await this.allowed(
+          resolve(this.expand(folder), this.expand(named)),
+          rules,
+        );
+        const info = await stat(path);
+        if (!info.isFile()) continue;
+        files.set(path, {
+          ...{ name: basename(path), path: this.short(path), folder: false },
+          ...{ size: info.size, changedAt: Math.round(info.mtimeMs) },
+        });
+      } catch {
+        /* Not here, or not shown. */
+      }
+    return { files: [...files.values()] };
   }
 
   /** Make a file ready to be fetched from this computer, once. */
@@ -564,6 +599,8 @@ export class HomeFiles {
     for (const root of [home, ...folders]) {
       if (!inside(root, path)) continue;
       const parts = relative(root, path).split(sep).filter(Boolean);
+      // Agents keep their screenshots and recordings in a project's .karm.
+      if (root !== home && parts.length > 1 && parts[0] === ".karm") parts.shift();
       if (parts.some(isPrivateName)) continue;
       if (root === home && PROGRAM_DATA.test(parts[0] ?? "")) continue;
       return { path };

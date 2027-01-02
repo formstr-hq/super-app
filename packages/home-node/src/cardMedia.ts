@@ -29,19 +29,23 @@ const MIME: Record<string, { kind: CardMedia["kind"]; mime: string }> = {
   ".ogg": { kind: "audio", mime: "audio/ogg" },
 };
 
-const EXTENSIONS = Object.keys(MIME)
-  .map((e) => e.slice(1))
-  .join("|");
-/** A path-like token ending in a media extension. Brackets and quotes end it, so markdown links stay clean. */
-const PATH_RE = new RegExp(
-  `(?:file:\\/\\/)?[^\\s\`"'<>|()\\[\\]{}\\u0000]+?\\.(?:${EXTENSIONS})(?![A-Za-z0-9])`,
-  "gi",
-);
-/** Absolute or folder paths may have spaces; they start after a delimiter and end at the extension. */
-const SPACED_PATH_RE = new RegExp(
-  `(?:^|[\\s\`'":(\\[])((?:~?\\/|\\.{1,2}\\/|[A-Za-z]:[\\\\/]|(?:[\\w.-]+\\/)+)[^\\n\`"'<>|]+?\\.(?:${EXTENSIONS}))(?=$|[\\s.,;:!?()\\[\\]{}'"\`<>])`,
-  "gi",
-);
+const EXTENSIONS = Object.keys(MIME).map((e) => e.slice(1));
+
+const patterns = (extensions: string[]) => {
+  const any = extensions.join("|");
+  return {
+    /** A path-like token ending in a media extension. Brackets and quotes end it, so markdown links stay clean. */
+    plain: new RegExp(
+      `(?:file:\\/\\/)?[^\\s\`"'<>|()\\[\\]{}\\u0000]+?\\.(?:${any})(?![A-Za-z0-9])`,
+      "gi",
+    ),
+    /** Absolute or folder paths may have spaces; they start after a delimiter and end at the extension. */
+    spaced: new RegExp(
+      `(?:^|[\\s\`'":(\\[])((?:~?\\/|\\.{1,2}\\/|[A-Za-z]:[\\\\/]|(?:[\\w.-]+\\/)+)[^\\n\`"'<>|]+?\\.(?:${any}))(?=$|[\\s.,;:!?()\\[\\]{}'"\`<>])`,
+      "gi",
+    ),
+  };
+};
 
 /** Same limit as the Drive tools on this computer. */
 export const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
@@ -49,8 +53,9 @@ export const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 const inside = (root: string, path: string) =>
   path.startsWith(root.endsWith(sep) ? root : root + sep);
 
-/** Paths in a comment that look like local recordings, as written. */
-export function extractMediaPaths(text: string): string[] {
+/** Paths in a comment or message that look like local recordings, as written. */
+export function extractMediaPaths(text: string, extensions = EXTENSIONS): string[] {
+  const { plain, spaced: withSpaces } = patterns(extensions);
   const out: string[] = [];
   const add = (value: string) => {
     let raw = value.trim().replace(/[.,;:!?]+$/, "");
@@ -68,13 +73,13 @@ export function extractMediaPaths(text: string): string[] {
   };
   const found: Array<{ raw: string; start: number }> = [];
   const spaced: Array<[number, number]> = [];
-  for (const match of text.matchAll(SPACED_PATH_RE)) {
+  for (const match of text.matchAll(withSpaces)) {
     const raw = match[1] ?? "";
     const start = match.index! + match[0].length - raw.length;
     found.push({ raw, start });
     spaced.push([match.index!, match.index! + match[0].length]);
   }
-  for (const match of text.matchAll(PATH_RE)) {
+  for (const match of text.matchAll(plain)) {
     const start = match.index!;
     const end = start + match[0].length;
     // A fragment of a path with spaces ("space.mp4") isn't a path of its own.

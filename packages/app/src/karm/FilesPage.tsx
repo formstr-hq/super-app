@@ -68,7 +68,8 @@ function closeDownload(): void {
   useDownload.setState({ going: null });
 }
 
-async function download({ npub, entry }: Going, server?: string): Promise<void> {
+/** Goes on, and is shown, on the Files page. */
+export async function download({ npub, entry }: Going, server?: string): Promise<void> {
   const abort = new AbortController();
   stop = abort;
   const show = (change: Partial<Going>) => {

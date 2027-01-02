@@ -49,6 +49,7 @@ import { savedHomeNode } from "./homeNodeLink";
 import { KarmMark } from "./KarmMark";
 import { ConnectPrompt, KarmTabs } from "./KarmScreen";
 import { Markdown } from "./Markdown";
+import { MessageMedia } from "./MessageMedia";
 import { OptionPicker } from "./OptionPicker";
 import { troubleLabel } from "./trouble";
 import { partsOf } from "./voice/spokenReply";
@@ -787,6 +788,8 @@ function Item({ item, last, busy }: { item: AgentItem; last: boolean; busy: bool
                 <Markdown key={i} text={part.text} />
               ),
             )}
+            {/* Once it's all there: half a path names nothing. */}
+            {!(last && busy) && <MessageMedia text={item.text} />}
           </Box>
         </Box>
       );

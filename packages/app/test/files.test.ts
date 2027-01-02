@@ -12,7 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { HomeFiles } from "../../home-node/src/homeFiles";
 import { until } from "../../transport/test/localRelay";
 
-import { connected, relay } from "./computer";
+import { connected, relay, state } from "./computer";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -216,4 +216,45 @@ it("doesn't go on by way of a server with a file that changed", async () => {
   await file.source.read(0, M - 1); // still here from before
   expect(file.trouble()).toBeInstanceOf(viewer.FileChanged);
   file.close();
+}, 20_000);
+
+it("shows small files an agent named, and not a big one by itself", async () => {
+  const { viewer, npub, home, film, store } = await setUp(true, 3_000_000);
+  const cat = randomBytes(300_000);
+  writeFileSync(join(home, "Films/cat.png"), cat);
+  const text = "Done.\nSee ~/Films/cat.png and ~/Films/holiday.mp4\nBye";
+  const lines = viewer.linesWithMedia(text);
+  expect(lines).not.toContain("Done");
+  const files = await viewer.findNamed(npub, state().sessionId!, lines);
+  expect(files).toMatchObject([
+    { name: "cat.png", size: cat.length },
+    { name: "holiday.mp4", size: film.length },
+  ]);
+  const blob = await viewer.smallFile(npub, files[0], "image/png");
+  expect(Buffer.compare(await read(blob), cat)).toBe(0);
+  expect(viewer.smallFile(npub, files[0], "image/png")).toBe(
+    viewer.smallFile(npub, files[0], "image/png"),
+  );
+  await expect(viewer.smallFile(npub, files[1], "video/mp4")).rejects.toThrow();
+  expect(store.size).toBe(0);
+}, 20_000);
+
+it("finds every kind of file the app can show", async () => {
+  const { viewer, npub, home } = await setUp(true);
+  for (const ending of Object.keys(viewer.TYPES)) {
+    writeFileSync(join(home, `one.${ending}`), "x");
+    const files = await viewer.findNamed(npub, state().sessionId!, `See ~/one.${ending}`);
+    expect(files.map((f) => f.name)).toEqual([`one.${ending}`]);
+  }
+}, 20_000);
+
+it("sends nothing by itself through a server you didn't agree to", async () => {
+  const { viewer, npub, home, uploads } = await setUp(false);
+  writeFileSync(join(home, "cat.png"), "cat");
+  const file = { name: "cat.png", path: "~/cat.png", folder: false, size: 3, changedAt: 1 };
+  await expect(viewer.smallFile(npub, file, "image/png")).rejects.toThrow(viewer.NotNearby);
+  expect(uploads).toHaveLength(0);
+  viewer.rememberViewServer(npub, "https://b.example");
+  expect((await viewer.smallFile(npub, file, "image/png")).size).toBe(3);
+  expect(uploads).toHaveLength(1);
 }, 20_000);
