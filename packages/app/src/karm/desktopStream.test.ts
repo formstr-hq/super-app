@@ -60,38 +60,55 @@ it("keeps the address when the same recording is opened again", async () => {
   expect((await openStream(source, first.streamId)).url).toBe(first.url);
 });
 
-it("says how far it's played, and when the player is stuck", async () => {
+it("says where it's playing, and when the player is stuck", async () => {
   vi.useFakeTimers();
-  const playing = await openStream({ ...source, size: 1000 });
+  const playing = await openStream(source);
+  const ask = calls("play_begin")[0].ask as { onmessage(a: Ask): void };
   const el = document.createElement("video");
+  const play = vi.spyOn(el, "play").mockResolvedValue();
+  const pause = vi.spyOn(el, "pause").mockReturnValue();
   el.src = playing.url;
-  Object.defineProperties(el, {
-    duration: { value: 100 },
-    paused: { value: false, writable: true },
-    currentTime: { value: 0, writable: true },
-  });
-  document.body.append(el);
+  const set = (now: object) => {
+    for (const [name, value] of Object.entries(now))
+      Object.defineProperty(el, name, { value, configurable: true });
+  };
   const told = () => {
     invoke.mockClear();
     vi.advanceTimersByTime(500);
-    return calls("play_at").map(({ until, stuck }) => [until, stuck]);
+    return calls("play_at").map(({ at, duration, stuck }) => [at, duration, stuck]);
   };
   try {
-    expect(told()).toEqual([[200, false]]);
-    el.currentTime = 30;
-    expect(told()).toEqual([[500, false]]);
-    expect(told()).toEqual([[500, true]]);
-    expect(told()).toEqual([[500, true]]);
-    Object.assign(el, { paused: true });
-    expect(told()).toEqual([[500, false]]);
     expect(told()).toEqual([]);
-    Object.assign(el, { autoplay: true, currentTime: 0 });
-    expect(told()).toEqual([[200, false]]);
-    expect(told()).toEqual([[200, true]]);
-    el.currentTime = 95;
-    expect(told()).toEqual([[1000, false]]);
+    document.body.append(el);
+    set({ duration: NaN, paused: true, autoplay: true, readyState: 0, currentTime: 0 });
+    expect(told()).toEqual([[0, null, false]]);
+    expect(told()).toEqual([[0, null, true]]);
+    expect(play).not.toHaveBeenCalled();
+    // It has a picture, but doesn't begin by itself. Told once: it may be paused after that.
+    set({ duration: 100, readyState: 2 });
+    expect(told()).toEqual([[0, 100, false]]);
+    expect(told()).toEqual([[0, 100, true]]);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    set({ paused: false, readyState: 4, currentTime: 30 });
+    expect(told()).toEqual([[30, 100, false]]);
+    expect(told()).toEqual([[30, 100, true]]);
+    expect(told()).toEqual([[30, 100, true]]);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    // Data came, but it doesn't go on by itself. Not done again without more data.
+    pause.mockClear();
+    ask.onmessage({ n: 1, start: 0, end: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(told()).toEqual([[30, 100, false]]);
+    expect(told()).toEqual([[30, 100, true]]);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(play).toHaveBeenCalledTimes(2);
+    set({ paused: true });
+    expect(told()).toEqual([[30, 100, false]]);
+    expect(told()).toEqual([]);
     playing.release();
-    el.currentTime = 10;
+    set({ currentTime: 10 });
     expect(told()).toEqual([]);
   } finally {
     el.remove();

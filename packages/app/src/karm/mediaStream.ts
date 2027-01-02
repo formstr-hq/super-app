@@ -176,36 +176,52 @@ function readingAhead(source: MediaSource) {
 }
 
 const LOOK_MS = 500;
-const AHEAD_SECONDS = 20;
 
 /**
- * Tells the desktop app how far its player may read, because it would read all of it
- * right away (see playing.rs). Where in the file it's playing is a guess from the time,
- * so a player that should be going on but isn't gets more.
+ * Tells the desktop app where its player is, because that would read all of the file
+ * right away (see playing.rs).
+ *
+ * Also wakes the player up. WebKitGTK may wait for the whole file, both to begin and
+ * after running out, although it has enough to go on.
  */
-function followPlayer(id: string, url: string, size: number): () => void {
+function followPlayer(id: string, url: string) {
   let before = -1;
   let told = "";
+  let begun = false;
+  let arrived = false;
   const look = () => {
     const el = [...document.querySelectorAll<HTMLMediaElement>("video, audio")].find(
       (e) => e.src === url,
     );
-    const at = el?.currentTime ?? 0;
+    if (!el) return;
+    const at = el.currentTime;
     // It says paused until it has enough to begin by itself.
-    const beginning = !!el && el.autoplay && at === 0 && el.readyState < 4;
-    const stuck = !!el && at === before && !el.ended && (!el.paused || el.seeking || beginning);
+    const beginning = el.autoplay && el.paused && at === 0 && el.readyState < 4;
+    let stuck = at === before && !el.ended && (!el.paused || el.seeking || beginning);
     before = at;
-    const known = !!el && Number.isFinite(el.duration) && el.duration > 0;
-    const until = known
-      ? Math.min(size, Math.ceil((size * (at + AHEAD_SECONDS)) / el.duration))
-      : 0;
-    const now = `${until} ${stuck}`;
+    if (!el.paused) begun = true;
+    if (!stuck) arrived = false;
+    // Only begins it once: after that it may be paused on purpose.
+    const wake = beginning ? !begun && el.readyState >= 2 : arrived && !el.seeking;
+    if (stuck && wake) {
+      begun = true;
+      arrived = false;
+      stuck = false;
+      // Playing alone doesn't do it when it isn't paused.
+      el.pause();
+      void el.play().catch(() => {});
+    }
+    const duration = Number.isFinite(el.duration) ? el.duration : null;
+    const now = `${at} ${duration} ${stuck}`;
     if (now === told && !stuck) return;
     told = now;
-    void invoke("play_at", { id, until, stuck }).catch(() => {});
+    void invoke("play_at", { id, at, duration, stuck }).catch(() => {});
   };
   const timer = setInterval(look, LOOK_MS);
-  return () => clearInterval(timer);
+  return {
+    arrived: () => void (arrived = true),
+    stop: () => clearInterval(timer),
+  };
 }
 
 /**
@@ -221,19 +237,23 @@ async function openDesktopStream(source: MediaSource, id: string): Promise<Media
     void reader
       .read(start, end)
       .then(base64, () => null)
-      .then((data) => (released ? undefined : invoke("play_answer", { id, n, data })))
+      .then(async (data) => {
+        if (released) return;
+        await invoke("play_answer", { id, n, data });
+        if (data !== null) follow.arrived();
+      })
       .catch(() => {});
   };
   const mime = source.type || "application/octet-stream";
   const url = await invoke<string>("play_begin", { id, size: source.size, mime, ask });
-  const unfollow = followPlayer(id, url, source.size);
+  const follow = followPlayer(id, url);
   return {
     url,
     streamId: id,
     release() {
       if (released) return;
       released = true;
-      unfollow();
+      follow.stop();
       reader.stop();
       void invoke("play_end", { id }).catch(() => {});
     },

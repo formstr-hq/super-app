@@ -15,7 +15,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
@@ -28,6 +28,12 @@ const ANSWER: Duration = Duration::from_secs(60);
 const MAX_REQUEST: u64 = 16 * 1024;
 /// What the player gets without playing any of it, from wherever it starts.
 const AHEAD: u64 = 16 * 1024 * 1024;
+/// How much further it may read than what's played.
+const AHEAD_SECONDS: f64 = 20.0;
+/// The most it gets at once after running out.
+const MOST: u64 = 6 * AHEAD;
+/// Without new data for this long, a player that waits isn't waiting for the network.
+const QUIET: Duration = Duration::from_secs(1);
 /// How often an answer that waits looks whether it may go on.
 const LOOK: Duration = Duration::from_millis(100);
 
@@ -47,47 +53,80 @@ struct Stream {
   waiting: Mutex<HashMap<u64, Sender<Option<Vec<u8>>>>>,
   over: AtomicBool,
   open: Mutex<HashMap<u64, TcpStream>>,
+  reach: Mutex<Reach>,
+}
+
+/// How far the player may read. Where in the file something is playing is a guess from
+/// the time, which is far off when some of a video takes much more data than the rest.
+/// When the player runs out at the limit, it's known exactly, and the guess is corrected.
+struct Reach {
   /// Where the player began reading, and how far it got. WebKitGTK asks again every
   /// 4 MB, and that isn't a new beginning.
-  run: Mutex<(u64, u64)>,
-  /// How far the player may read, going by what's played.
-  until: AtomicU64,
-  /// Added to that when it turned out to be too little.
-  extra: AtomicU64,
-  held: AtomicU64,
+  began: u64,
+  got: u64,
+  /// The time in the video when it began there.
+  since: Option<f64>,
+  until: u64,
+  /// How much further than guessed it turned out to be.
+  off: u64,
+  /// It may read up to here in any case, after it ran out.
+  given: u64,
+  held: usize,
+  sent: Instant,
+}
+
+impl Reach {
+  fn new(at: u64) -> Self {
+    let (until, off, given, held) = (0, 0, 0, 0);
+    Self { began: at, got: at, since: None, until, off, given, held, sent: Instant::now() }
+  }
+
+  /// `stuck` when it should be playing but isn't. That's only for lack of data that was
+  /// held back here if nothing was on its way.
+  fn played(&mut self, size: u64, at: f64, duration: Option<f64>, stuck: bool) {
+    let since = *self.since.get_or_insert(at);
+    let duration = duration.filter(|d| *d > 0.0);
+    let guess = |at: f64| duration.map_or(0, |d| (size as f64 * (at / d).clamp(0.0, 1.0)) as u64);
+    if stuck && self.held > 0 && self.sent.elapsed() >= QUIET {
+      let played = at - since;
+      let more = if played >= 1.0 {
+        let a_second = (self.got - self.began) as f64 / played;
+        ((a_second * AHEAD_SECONDS) as u64).clamp(AHEAD, MOST)
+      } else {
+        AHEAD
+      };
+      self.given = self.got.saturating_add(more);
+      self.off = self.got.saturating_sub(guess(at));
+    }
+    self.until = guess(at + AHEAD_SECONDS);
+  }
+
+  fn may_send(&self, began: u64, at: u64) -> bool {
+    at < self.until.saturating_add(self.off).max(began.saturating_add(AHEAD)).max(self.given)
+  }
 }
 
 impl Stream {
-  /// Where in the file something is playing is a guess, so `stuck` gives it more:
-  /// twice as much each time, to not stop again and again where the guess is far off.
-  fn played(&self, until: u64, stuck: bool) {
-    self.until.store(until, Ordering::Relaxed);
-    if stuck && self.held.load(Ordering::Relaxed) > 0 {
-      let extra = self.extra.load(Ordering::Relaxed);
-      self.extra.store(extra.saturating_mul(2).max(AHEAD), Ordering::Relaxed);
-    }
-  }
-
   /// Where what's now read from `start` began.
   fn began(&self, start: u64) -> u64 {
-    let mut run = self.run.lock().unwrap();
-    if start < run.0 || start > run.1 {
-      *run = (start, start);
+    let mut reach = self.reach.lock().unwrap();
+    if start < reach.began || start > reach.got {
+      // Skipped. What was learned was about another part of the file.
+      *reach = Reach { held: reach.held, until: reach.until, ..Reach::new(start) };
     }
-    run.0
+    reach.began
   }
 
   fn got_to(&self, at: u64, next: u64) {
-    let mut run = self.run.lock().unwrap();
+    let mut reach = self.reach.lock().unwrap();
     // Otherwise it's an old answer, from before skipping.
-    if (run.0..=run.1).contains(&at) {
-      run.1 = run.1.max(next);
+    if (reach.began..=reach.got).contains(&at) {
+      reach.got = reach.got.max(next);
     }
   }
 
   fn may_send(&self, began: u64, at: u64) -> bool {
-    let until = self.until.load(Ordering::Relaxed).max(began.saturating_add(AHEAD));
-    at < until.saturating_add(self.extra.load(Ordering::Relaxed))
+    self.reach.lock().unwrap().may_send(began, at)
   }
 
   /// False once the player hung up or the file was closed.
@@ -95,7 +134,7 @@ impl Stream {
     if self.may_send(began, at) {
       return true;
     }
-    self.held.fetch_add(1, Ordering::Relaxed);
+    self.reach.lock().unwrap().held += 1;
     let go_on = loop {
       if self.over.load(Ordering::SeqCst) || hung_up(socket) {
         break false;
@@ -105,7 +144,7 @@ impl Stream {
       }
       std::thread::sleep(LOOK);
     };
-    self.held.fetch_sub(1, Ordering::Relaxed);
+    self.reach.lock().unwrap().held -= 1;
     go_on
   }
 
@@ -196,10 +235,7 @@ impl Playing {
       waiting: Mutex::default(),
       over: AtomicBool::new(false),
       open: Mutex::default(),
-      run: Mutex::default(),
-      until: AtomicU64::new(0),
-      extra: AtomicU64::new(0),
-      held: AtomicU64::new(0),
+      reach: Mutex::new(Reach::new(0)),
     });
     let old = self.streams.lock().unwrap().insert(id, stream);
     if let Some(old) = old {
@@ -215,9 +251,9 @@ impl Playing {
     }
   }
 
-  fn at(&self, id: &str, until: u64, stuck: bool) {
+  fn at(&self, id: &str, at: f64, duration: Option<f64>, stuck: bool) {
     if let Some(stream) = self.streams.lock().unwrap().get(id) {
-      stream.played(until, stuck);
+      stream.reach.lock().unwrap().played(stream.size, at, duration, stuck);
     }
   }
 
@@ -324,6 +360,7 @@ fn send(socket: &mut TcpStream, stream: &Stream, head: &str, start: u64, end: u6
       return socket.shutdown(Shutdown::Both);
     }
     let to = end.min(at + AT_ONCE - 1);
+    // Before it's sent: the player may hang up and ask for the rest of it.
     stream.got_to(at, to + 1);
     let Some(bytes) = stream.read(at, to) else {
       if at == start {
@@ -335,7 +372,9 @@ fn send(socket: &mut TcpStream, stream: &Stream, head: &str, start: u64, end: u6
     if at == start {
       socket.write_all(head.as_bytes())?;
     }
-    socket.write_all(&bytes)?;
+    let sent = socket.write_all(&bytes);
+    stream.reach.lock().unwrap().sent = Instant::now();
+    sent?;
     at = to + 1;
   }
   Ok(())
@@ -358,10 +397,16 @@ pub fn play_end(playing: State<'_, Playing>, id: String) {
   playing.end(&id);
 }
 
-/// The player may read up to `until`. `stuck` when it should be playing but isn't.
+/// Where it's playing, in seconds. `stuck` when it should be playing but isn't.
 #[tauri::command]
-pub fn play_at(playing: State<'_, Playing>, id: String, until: u64, stuck: bool) {
-  playing.at(&id, until, stuck);
+pub fn play_at(
+  playing: State<'_, Playing>,
+  id: String,
+  at: f64,
+  duration: Option<f64>,
+  stuck: bool,
+) {
+  playing.at(&id, at, duration, stuck);
 }
 
 /// No data means that it couldn't be fetched.
@@ -503,41 +548,106 @@ mod tests {
     }
   }
 
+  const MB: u64 = 1024 * 1024;
+
   #[test]
   fn stays_a_bit_ahead_of_what_is_played() {
-    const MB: usize = 1024 * 1024;
-    let (playing, url) = start_with(vec![7; 100 * MB], true);
+    // A megabyte a second.
+    let (playing, url) = start_with(vec![7; 100 * MB as usize], true);
     let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
-    let ask = |from: usize| {
+    let ask = |from: u64| {
       let mut socket = TcpStream::connect(host).unwrap();
       write!(socket, "GET /{path} HTTP/1.1\r\nRange: bytes={from}-\r\n\r\n").unwrap();
       socket
     };
     // The head of the answer comes on top.
-    let about = |got: usize, mb: usize| assert!(got >= mb * MB && got < mb * MB + 1000, "{got}");
-    let held = || playing.streams.lock().unwrap()[ID].held.load(Ordering::Relaxed);
+    let about = |got: usize, mb: u64| {
+      let mb = (mb * MB) as usize;
+      assert!(got >= mb && got < mb + 1000, "{got}");
+    };
+    let held = || playing.streams.lock().unwrap()[ID].reach.lock().unwrap().held;
+    let at = |at: f64, stuck: bool| playing.at(ID, at, Some(100.0), stuck);
 
     let mut socket = ask(0);
     about(read_on(&mut socket), 16);
-    playing.at(ID, 24 * MB as u64, false);
+    at(4.0, false);
     about(read_on(&mut socket), 8);
-    playing.at(ID, 24 * MB as u64, true);
-    about(read_on(&mut socket), 16);
+    std::thread::sleep(QUIET);
+    // It's at 24 MB and not 4, so 20 s more are up to 44.
+    at(4.0, true);
+    about(read_on(&mut socket), 20);
 
     // Hanging up and asking for what comes next, as WebKitGTK does, doesn't get it more.
     drop(socket);
-    let mut socket = ask(40 * MB);
+    let mut socket = ask(44 * MB);
     about(read_on(&mut socket), 0);
 
     // Skipping ahead: starts at once, and the old one is let go.
     assert_eq!(held(), 1);
     drop(socket);
     until_true(|| held() == 0);
-    // Nothing waits, so it's not for lack of data.
-    playing.at(ID, 0, true);
     let mut socket = ask(60 * MB);
-    about(read_on(&mut socket), 32);
+    about(read_on(&mut socket), 16);
     playing.end(ID);
     assert_eq!(read_on(&mut socket), 0);
+  }
+
+  /// 1000 MB, 1000 s. Played from the start, and held back at `got`.
+  fn ran_out(got: u64, ago: Duration) -> Reach {
+    let mut reach = Reach::new(0);
+    reach.played(1000 * MB, 0.0, Some(1000.0), false);
+    Reach { got, held: 1, sent: Instant::now().checked_sub(ago).unwrap(), ..reach }
+  }
+
+  fn limit(reach: &Reach) -> u64 {
+    (0..=1000).find(|mb| !reach.may_send(0, mb * MB)).unwrap()
+  }
+
+  #[test]
+  fn a_slow_network_gets_it_no_more() {
+    for (held, ago) in [(1, Duration::ZERO), (0, QUIET)] {
+      let mut reach = Reach { held, ..ran_out(20 * MB, ago) };
+      for _ in 0..20 {
+        reach.played(1000 * MB, 5.0, Some(1000.0), true);
+      }
+      assert_eq!(limit(&reach), 25);
+    }
+  }
+
+  #[test]
+  fn running_out_corrects_the_guess() {
+    // 20 MB took 10 s, so 20 s more are 40 MB. Saying so again changes nothing.
+    let mut reach = ran_out(20 * MB, QUIET);
+    for _ in 0..20 {
+      reach.played(1000 * MB, 10.0, Some(1000.0), true);
+      assert_eq!(limit(&reach), 60);
+    }
+    // Later it's 10 MB further than the time says, and not twice as far.
+    reach.played(1000 * MB, 100.0, Some(1000.0), false);
+    assert_eq!(limit(&reach), 130);
+
+    // Never more than this at once, and little when it can't be told.
+    let mut reach = ran_out(20 * MB, QUIET);
+    reach.played(1000 * MB, 1.0, Some(1000.0), true);
+    assert_eq!(limit(&reach), 20 + 96);
+    for (at, duration) in [(0.0, Some(1000.0)), (0.0, None), (0.5, Some(0.0))] {
+      let mut reach = ran_out(20 * MB, QUIET);
+      reach.played(1000 * MB, at, duration, true);
+      assert!((36..=41).contains(&limit(&reach)), "{}", limit(&reach));
+    }
+  }
+
+  #[test]
+  fn skipping_forgets_what_was_learned() {
+    let playing = Playing::default();
+    playing.begin(ID.into(), 1000 * MB, "video/mp4", |_| true).unwrap();
+    let stream = playing.streams.lock().unwrap()[ID].clone();
+    *stream.reach.lock().unwrap() = ran_out(20 * MB, QUIET);
+    playing.at(ID, 1.0, Some(1000.0), true);
+    assert_eq!(stream.began(10 * MB), 0);
+    assert!(stream.may_send(0, 115 * MB));
+    assert_eq!(stream.began(500 * MB), 500 * MB);
+    assert!(stream.may_send(500 * MB, 515 * MB));
+    assert!(!stream.may_send(500 * MB, 516 * MB));
   }
 }

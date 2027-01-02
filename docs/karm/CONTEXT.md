@@ -907,7 +907,9 @@ app, so nobody downloads anything**, even if that means only English.
 - **Playing in the desktop app** (`src-tauri/src/playing.rs`): there are no service workers on `tauri://`, and WebKitGTK's player
   only reads from http. So the app gives the player an address on 127.0.0.1 with a random id, and asks the window for each
   part. Gone when closed. WebKitGTK would read the whole file at once, so an answer stops 16 MB or 20 s ahead of what's
-  played, whichever is more; `followPlayer` says how far that is. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
+  played, whichever is more. `followPlayer` says where it's playing, and the place in the file is guessed from that; when the
+  player runs out at the limit (not for lack of network), the guess is corrected and it gets 20 s more at the rate measured.
+  WebKitGTK may also wait for the whole file to begin or go on, so `followPlayer` wakes it. Recordings on cards play this way too. `pnpm tauri dev` takes the same path as the built app.
 - **Who:** paired devices only, like everything in the hub. Agents have no tool for it, and teammates allowed to run agents
   don't get it.
 - **What's shown:** the home folder, work folder and projects' folders, without hidden files, usual names of keys and
